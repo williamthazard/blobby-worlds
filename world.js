@@ -6,7 +6,7 @@
 //   WATER_Y, CHUNK, VIEW_RADIUS, DAY_SKY_MAX_LIT,
 //   hash2, noise2, smoothstep, heightAt, terrainNormalAt,
 //   climateAt, surfaceAt, terrainColor,
-//   getNearbyColliders, setTotemCollider, clearTotemCollider,
+//   MAX_CANOPY_R, getNearbyColliders, setTotemCollider, clearTotemCollider,
 //   scene, camera, renderer, sun, hemiLight,
 //   updateChunks, setQuality, getQuality,
 //   setSkyProgress, updateEnvironment,
@@ -251,6 +251,24 @@ let worldLandmarks = null;
 // ChromeOS and software-GPU boots: a cheaper look chosen once at boot (shaders, maps, lights).
 // Never switched later, because changing any of these recompiles every shader.
 let lowEndBoot = false;
+
+// Leaf volume per tree kind as fractions of tree height; used only by the camera occlusion test (physics.js computeCameraDistance).
+const TREE_CANOPY = {
+  oak: { bottom: 0.52, radius: 0.72 },
+  birch: { bottom: 0.27, radius: 0.59 },
+  pine: { bottom: 0.10, radius: 0.51, cone: true },
+  palm: { bottom: 0.52, radius: 0.54 },
+  willow: { bottom: 0.055, radius: 0.72 }
+};
+const CANOPY_RADIUS_SCALE = 0.85; // leaf-card tips are sparse; tuning value
+function canopyOf(kind, h, tall) {
+  const t = TREE_CANOPY[kind];
+  return { canopyY0: h + t.bottom * tall, canopyR: t.radius * tall * CANOPY_RADIUS_SCALE, canopyCone: !!t.cone };
+}
+
+// Upper bound of any canopyR (camera collider query margin). Keep TREE_MAX_* in step with treeS (max 0.85+0.40) and the tallest k below.
+const TREE_MAX_SCALE = 1.25, TREE_MAX_HEIGHT_K = 11.4;
+const MAX_CANOPY_R = Math.max(...Object.values(TREE_CANOPY).map((t) => t.radius)) * TREE_MAX_HEIGHT_K * TREE_MAX_SCALE * CANOPY_RADIUS_SCALE;
 
 if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
   // ---------- scene, renderer & lighting ----------
@@ -1863,29 +1881,29 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
 
           if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p1) {
             byType.pine.push({ x, y: h - 0.08, z, s: treeS });
-            colliders.push({ x, z, r: 0.42 * treeS, topY: h + 11.4 * treeS, standable: false });
+            colliders.push({ x, z, r: 0.42 * treeS, topY: h + 11.4 * treeS, standable: false, ...canopyOf('pine', h, 11.4 * treeS) });
             byType.fern.push({ x: x + (hash2(x, z + 3) - 0.5) * 1.6, y: h - 0.03, z: z + (hash2(x + 3, z) - 0.5) * 1.6, s: 0.75 + sRand * 0.45 });
           } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p2) {
             if (birchPatch > 0.50) {
               byType.birch.push({ x, y: h - 0.08, z, s: treeS });
-              colliders.push({ x, z, r: 0.44 * treeS, topY: h + 9.2 * treeS, standable: false });
+              colliders.push({ x, z, r: 0.44 * treeS, topY: h + 9.2 * treeS, standable: false, ...canopyOf('birch', h, 9.2 * treeS) });
             } else {
               byType.tree.push({ x, y: h - 0.08, z, s: treeS });
-              colliders.push({ x, z, r: 0.48 * treeS, topY: h + 9.8 * treeS, standable: false });
+              colliders.push({ x, z, r: 0.48 * treeS, topY: h + 9.8 * treeS, standable: false, ...canopyOf('oak', h, 9.8 * treeS) });
             }
             byType.fern.push({ x: x + (hash2(x, z + 7) - 0.5) * 1.7, y: h - 0.03, z: z + (hash2(x + 7, z) - 0.5) * 1.7, s: 0.72 + sRand * 0.42 });
           } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p3) {
             byType.palm.push({ x, y: h - 0.08, z, s: treeS });
-            colliders.push({ x, z, r: 0.40 * treeS, topY: h + 8.4 * treeS, standable: false });
+            colliders.push({ x, z, r: 0.40 * treeS, topY: h + 8.4 * treeS, standable: false, ...canopyOf('palm', h, 8.4 * treeS) });
           } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p4) {
             byType.willow.push({ x, y: h - 0.08, z, s: treeS });
-            colliders.push({ x, z, r: 0.58 * treeS, topY: h + 8.8 * treeS, standable: false });
+            colliders.push({ x, z, r: 0.58 * treeS, topY: h + 8.8 * treeS, standable: false, ...canopyOf('willow', h, 8.8 * treeS) });
           } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p5) {
             byType.cactus.push({ x, y: h - 0.05, z, s });
             colliders.push({ x, z, r: 0.65 * s, topY: h + 1.85 * s, standable: false });
           } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p6) {
             byType.pineSnow.push({ x, y: h - 0.08, z, s: treeS });
-            colliders.push({ x, z, r: 0.42 * treeS, topY: h + 11.4 * treeS, standable: false });
+            colliders.push({ x, z, r: 0.42 * treeS, topY: h + 11.4 * treeS, standable: false, ...canopyOf('pine', h, 11.4 * treeS) });
           } else if (!onTrail && !onPlaza && r > 0.992) {
             byType.runeStone.push({ x, y: h - 0.08, z, s });
             colliders.push({ x, z, r: 0.52 * s, topY: h + 2.25 * s, standable: true });
