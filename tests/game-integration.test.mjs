@@ -2544,3 +2544,59 @@ test('first-person view (V) keeps the point-light count constant, so no shader r
   assert.equal(dbg.player.visible, true);
   assert.equal(visibleLights(), before);
 });
+
+// ---------- Pause feature (game.js setPaused; P / Esc / Pause & Resume buttons) ----------
+const pressKey = (win, code, key) => win.dispatchEvent({ type: 'keydown', code, key, repeat: false, preventDefault() {} });
+
+test('P toggles pause and shows the Paused overlay; P again resumes', () => {
+  const { dbg, win, doc } = loadGameHarness({ hash: '#test' });
+  const overlay = doc.getElementById('pauseOverlay');
+  assert.equal(dbg.isPaused(), false, 'starts unpaused');
+  pressKey(win, 'KeyP', 'p');
+  assert.equal(dbg.isPaused(), true, 'P pauses a started game');
+  assert.equal(overlay.classList.contains('show'), true, 'the Paused overlay shows');
+  pressKey(win, 'KeyP', 'p');
+  assert.equal(dbg.isPaused(), false, 'P again resumes');
+  assert.equal(overlay.classList.contains('show'), false, 'the overlay hides on resume');
+});
+
+test('a paused frame does not move the player; the first frame after resume does', () => {
+  const { dbg, win, rafQueue } = loadGameHarness({ hash: '#test' });
+  let t = 1000;
+  const frame = () => rafQueue[rafQueue.length - 1](t += 1000 / 60);
+  pressKey(win, 'KeyP', 'p');
+  dbg.P.y = 30; // airborne, so gravity moves it while unpaused
+  for (let i = 0; i < 30; i++) frame();
+  assert.equal(dbg.P.y, 30, 'a paused world does not advance');
+  pressKey(win, 'KeyP', 'p');
+  frame();
+  assert.ok(dbg.P.y < 30, 'play resumes and gravity acts again');
+});
+
+test('Escape with the controls panel open only closes the panel and does not pause', () => {
+  const { dbg, win, doc } = loadGameHarness({ hash: '#test' });
+  pressKey(win, 'KeyH', 'h');
+  assert.equal(doc.getElementById('controlsPanel').classList.contains('open'), true, 'H opens the panel');
+  pressKey(win, 'Escape', 'Escape');
+  assert.equal(doc.getElementById('controlsPanel').classList.contains('open'), false, 'Escape closes the panel');
+  assert.equal(dbg.isPaused(), false, 'that Escape must not pause');
+  pressKey(win, 'Escape', 'Escape');
+  assert.equal(dbg.isPaused(), true, 'Escape with the panel closed pauses');
+});
+
+test('pausing before the game has started does nothing', () => {
+  const { dbg, win } = loadGameHarness({ hash: '' });
+  pressKey(win, 'KeyP', 'p');
+  assert.equal(dbg.isPaused(), false, 'setPaused is a no-op before Begin');
+});
+
+test('mouse wheel zoom is ignored while paused and works again after resume', () => {
+  const { dbg, win } = loadGameHarness({ hash: '#test' });
+  pressKey(win, 'KeyP', 'p');
+  const paused0 = dbg.Physics.camDist;
+  win.dispatchEvent({ type: 'wheel', deltaY: 100, preventDefault() {} });
+  assert.equal(dbg.Physics.camDist, paused0, 'wheel must not zoom while paused');
+  pressKey(win, 'KeyP', 'p');
+  win.dispatchEvent({ type: 'wheel', deltaY: 100, preventDefault() {} });
+  assert.notEqual(dbg.Physics.camDist, paused0, 'wheel zooms again after resume');
+});

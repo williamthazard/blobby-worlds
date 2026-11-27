@@ -974,10 +974,11 @@ const Physics = (() => {
   }
 
   function onKeyDown(e) {
+    // Gate before preventDefault so a paused game leaves Tab/Space free (Tab to Resume, Space on a focused button).
+    if (!isStarted()) return;
     if (PREVENT_KEYS[e.code] && typeof e.preventDefault === 'function') {
       e.preventDefault();
     }
-    if (!isStarted()) return;
     if (e.code === 'KeyF' && !e.repeat) {
       if (typeof callbacks.onShoot === 'function') {
         const res = callbacks.onShoot();
@@ -1030,7 +1031,7 @@ const Physics = (() => {
   }
 
   function onMouseMove(e) {
-    if (!mouse.down || mouse.button !== 0) return;
+    if (!isStarted() || !mouse.down || mouse.button !== 0) return;
     const dx = e.clientX - mouse.lastX;
     const dy = e.clientY - mouse.lastY;
     mouse.moved += Math.abs(dx) + Math.abs(dy);
@@ -1177,6 +1178,7 @@ const Physics = (() => {
   }
 
   function onWheel(e) {
+    if (!isStarted()) return;
     camDist = clamp(camDist + e.deltaY * 0.01, 4.5, 18);
   }
 
@@ -2778,6 +2780,7 @@ const Physics = (() => {
     init,
     setTouchMove,
     setTouchJump,
+    clearInput: onBlur, // Pause: drops held keys, mouse-drag and touch sticks
     orbitCamera,
     resolveColliders,
     getSupportHeight,

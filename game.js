@@ -60,6 +60,8 @@ function pickUniqueCritterName(sp) {
 
 let unlockedLand = 3; // grows as totems are lit
 let started = false;
+// Pause feature: while true the loop early-returns and inputs are ignored (see setPaused).
+let paused = false;
 
 const P = Physics.P;
 const AIR_MAX = Physics.AIR_MAX;
@@ -3880,9 +3882,52 @@ if (typeof addEventListener === 'function' && controlsPanel) {
     if (e.repeat) return;
     if (e.code === 'KeyH' || e.key === '?') {
       setControlsOpen(!controlsPanel.classList.contains('open'));
+    } else if (e.code === 'KeyP' || (e.code === 'Escape' && !controlsPanel.classList.contains('open'))) {
+      setPaused(!paused);
     } else if (e.code === 'Escape' && controlsPanel.classList.contains('open')) {
       setControlsOpen(false);
     }
+  });
+}
+
+// ---------- Pause (feature: P / Esc / Pause button / Resume button; auto-pause on tab hide) ----------
+const pauseOverlayEl = document.getElementById('pauseOverlay');
+const pauseBtnEl = document.getElementById('pauseBtn');
+const resumeBtnEl = document.getElementById('resumeBtn');
+// Single entry point for every pause source. No-op before Begin, and when the state is unchanged.
+function setPaused(next) {
+  const want = !!next;
+  if (want === paused) return;
+  if (want && !started) return;
+  paused = want;
+  if (document.body && document.body.classList) document.body.classList.toggle('paused', paused);
+  if (pauseOverlayEl) {
+    if (pauseOverlayEl.classList) pauseOverlayEl.classList.toggle('show', paused);
+    pauseOverlayEl.inert = !paused; // hidden overlay is neither clickable nor focusable
+    if (pauseOverlayEl.setAttribute) pauseOverlayEl.setAttribute('aria-hidden', paused ? 'false' : 'true');
+  }
+  if (pauseBtnEl) pauseBtnEl.textContent = paused ? 'Resume (P)' : 'Pause (P)';
+  if (typeof Sound !== 'undefined') {
+    if (paused) Sound.pause(); else Sound.resume();
+  }
+  if (paused) {
+    // Focus Resume so Space/Enter cannot re-trigger the Pause button that was just clicked.
+    if (resumeBtnEl && resumeBtnEl.focus) resumeBtnEl.focus({ preventScroll: true });
+    if (typeof Physics.setTouchMove === 'function') {
+      Physics.setTouchMove(0, 0, false);
+      if (typeof Physics.setTouchJump === 'function') Physics.setTouchJump(false);
+    }
+    if (typeof Physics.clearInput === 'function') Physics.clearInput(); // drops held keys and mouse-drag
+  } else if (document.activeElement && document.activeElement.blur) {
+    document.activeElement.blur(); // no button left focused, so a stray Space cannot click it
+  }
+}
+if (pauseBtnEl) pauseBtnEl.addEventListener('click', () => setPaused(!paused));
+if (resumeBtnEl) resumeBtnEl.addEventListener('click', () => setPaused(false));
+if (typeof document !== 'undefined' && document.addEventListener) {
+  // Hiding the tab pauses; returning does NOT resume (the Paused screen waits for the player).
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) setPaused(true);
   });
 }
 
@@ -4221,7 +4266,7 @@ bindTouchBtn('touchLock', () => { if (!P.dead) Physics.toggleLockOn(); });
 let firstPersonLightStandIn = null;
 
 Physics.init(renderer.domElement, {
-  isStarted: () => started,
+  isStarted: () => started && !paused,
   onShoot: shoot,
   onMelee: meleeAttack,
   onPlungeImpact: handlePlungeImpact,
@@ -4306,7 +4351,8 @@ function loop(now) {
   requestAnimationFrame(loop);
   const frameSec = (now - lastTime) / 1000;
   const dt = Math.min(frameSec, 0.05);
-  lastTime = now;
+  lastTime = now; // keeps ticking while paused, so resume has no dt jump
+  if (paused) return; // nothing moves or renders; watchdog never sees the pause
   // Uncapped time: dt tops out at 0.05s (20 FPS), above the watchdog's threshold
   if (started) perfWatchdog.tick(frameSec);
   if (!started) {
@@ -4478,6 +4524,8 @@ const debugHandle = {
   claimBreathRelic,
   getSecretsFound: () => secretsFound,
   getCurrentRegion: () => currentRegion,
+  isPaused: () => paused,
+  setPaused,
   aquaticCritters,
   worldLandmarks: typeof worldLandmarks !== 'undefined' ? worldLandmarks : null,
 };
