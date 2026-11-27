@@ -3495,6 +3495,50 @@ function updateTotem(dt, nowTime) {
   }
 }
 
+// One-time ending card shown after 8/8 lit. endingShown guards the lightTotem trigger;
+// endingDone guards showEnding so the card never appears a second time in a session.
+let endingShown = false;
+let endingDone = false;
+let endingShownNow = false;
+let playSec = 0; // real seconds of play; `time` advances by the capped dt and undercounts on slow devices
+const ENDING_SECRET_TOTAL = 6;
+const endOverlayEl = document.getElementById('endOverlay');
+const endBtnEl = document.getElementById('endBtn');
+const endStatsEl = document.getElementById('endStats');
+
+function formatPlayTime(sec) {
+  const s = Math.floor(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function setEndingVisible(open) {
+  if (!endOverlayEl || !endOverlayEl.classList) return;
+  endOverlayEl.classList.toggle('show', open);
+  endOverlayEl.inert = !open;
+  if (endOverlayEl.setAttribute) endOverlayEl.setAttribute('aria-hidden', String(!open));
+}
+
+function showEnding() {
+  if (!started || endingDone) return;
+  // wait out a death or a pause (pause exists once the pause feature is merged)
+  if (P.dead || (typeof paused !== 'undefined' && paused)) { setTimeout(showEnding, 1000); return; } // wait for respawn; do not cover the death overlay
+  endingDone = true;
+  endingShownNow = true;
+  if (endStatsEl) {
+    endStatsEl.textContent = `Friends ${followers.length} · Secrets ${secretsFound}/${ENDING_SECRET_TOTAL} · Time ${formatPlayTime(playSec)}`;
+  }
+  setEndingVisible(true);
+  // shortcut: the world keeps running behind the card, upgrade to a pause later
+  if (endBtnEl && endBtnEl.focus) endBtnEl.focus({ preventScroll: true });
+}
+
+function hideEnding() {
+  if (!endingShownNow) return;
+  endingShownNow = false;
+  setEndingVisible(false);
+  if (endBtnEl && endBtnEl.blur) endBtnEl.blur();
+}
+
 function lightTotem() {
   if (!totem) return;
   stars = Math.max(0, stars - totem.need);
@@ -3529,11 +3573,12 @@ function lightTotem() {
     : null;
   toast(
     done
-      ? 'The sky blazes with all 8 constellations! Daylight returns to every realm!'
+      ? 'The sky blazes with all 8 constellations!'
       : nextStep
         ? `${constellationNameFor(lit)} relights! (${lit}/${DAY_SKY_MAX_LIT}) ${nextStep.hint}`
         : `${constellationNameFor(lit)} relights! Look up - the world grows brighter. (${lit} of ${DAY_SKY_MAX_LIT})`
   );
+  if (done && !endingShown) { endingShown = true; setTimeout(showEnding, 2500); }
   questEvent('totem');
   clearTotemCollider();
   const totemLight = totem.mesh.children.find((c) => c.isPointLight);
@@ -3879,7 +3924,8 @@ if (closeControlsBtn && controlsPanel) {
 }
 if (typeof addEventListener === 'function' && controlsPanel) {
   addEventListener('keydown', e => {
-    if (e.repeat) return;
+    // the ending card owns the keys while it is up, except while paused (P and Escape resume)
+    if (e.repeat || (endingShownNow && !(typeof paused !== 'undefined' && paused))) return;
     if (e.code === 'KeyH' || e.key === '?') {
       setControlsOpen(!controlsPanel.classList.contains('open'));
     } else if (e.code === 'KeyP' || (e.code === 'Escape' && !controlsPanel.classList.contains('open'))) {
@@ -3888,6 +3934,19 @@ if (typeof addEventListener === 'function' && controlsPanel) {
       setControlsOpen(false);
     }
   });
+}
+if (endBtnEl) endBtnEl.addEventListener('click', hideEnding);
+if (typeof addEventListener === 'function') {
+  // Capture phase on window runs before physics and controls listeners, so the card owns the keyboard while up.
+  const endingKeyHandler = e => {
+    // stand aside while paused, so P and Escape reach the Paused screen above the card
+    if (!endingShownNow || (typeof paused !== 'undefined' && paused)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.type === 'keydown' && !e.repeat && (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ')) hideEnding();
+  };
+  addEventListener('keydown', endingKeyHandler, true);
+  addEventListener('keyup', endingKeyHandler, true);
 }
 
 // ---------- Pause (feature: P / Esc / Pause button / Resume button; auto-pause on tab hide) ----------
@@ -4361,6 +4420,7 @@ function loop(now) {
     return;
   }
   time += dt;
+  playSec += Math.min(frameSec, 1);
 
   if (hitStopT > 0) {
     hitStopT = Math.max(0, hitStopT - dt);
@@ -4523,6 +4583,9 @@ const debugHandle = {
   updateGrassTramplers,
   claimBreathRelic,
   getSecretsFound: () => secretsFound,
+  isEndingShown: () => endingShownNow,
+  showEnding,
+  hideEnding,
   getCurrentRegion: () => currentRegion,
   isPaused: () => paused,
   setPaused,

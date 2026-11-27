@@ -1210,6 +1210,37 @@ test('lightTotem enforces cooldown without double-spawning and stops spawning at
   assert.equal(countTotemsInScene(), 0, 'scene must have 0 totems at 8/8');
 });
 
+test('ending card stays hidden until 8/8, then shows once with stats and dismisses cleanly', () => {
+  const { dbg, doc, rafQueue } = loadGameHarness({ hash: '#test' });
+  const overlay = doc.getElementById('endOverlay');
+  const stats = doc.getElementById('endStats');
+
+  for (let n = 1; n < 8; n++) {
+    dbg.lightTotem();
+    rafQueue[rafQueue.length - 1](1000 + n * 500 + 30);
+    for (let k = 1; k <= 8; k++) rafQueue[rafQueue.length - 1](1000 + n * 500 + 30 + k * 40);
+  }
+  assert.equal(overlay.classList.contains('show'), false, 'no ending card after 7 lights');
+  assert.equal(dbg.isEndingShown(), false);
+
+  dbg.lightTotem(); // 8th totem; the 2.5 s timer is a no-op stub in this harness
+  assert.equal(dbg.isEndingShown(), false, 'card waits for the 2.5 s timer');
+
+  dbg.showEnding(); // stands in for the timer firing
+  assert.equal(overlay.classList.contains('show'), true, 'ending card shows at 8/8');
+  assert.equal(overlay.inert, false, 'shown card is interactive');
+  assert.match(stats.textContent, /^Friends \d+ · Secrets 0\/6 · Time \d+:\d{2}$/, 'stats line format');
+
+  dbg.hideEnding();
+  assert.equal(overlay.classList.contains('show'), false, 'dismiss hides the card');
+  assert.equal(overlay.inert, true, 'hidden card is inert');
+  assert.equal(Number(doc.getElementById('litCount').textContent), 8, 'lit stays 8 after dismiss');
+
+  dbg.showEnding(); // a second trigger must not re-show it
+  assert.equal(overlay.classList.contains('show'), false, 'ending card never shows twice');
+  assert.equal(dbg.isEndingShown(), false);
+});
+
 test('magnetized uphill stars never stall above player head and Controls HUD panel toggles cleanly', () => {
   const { dbg, doc, rafQueue } = loadGameHarness({ hash: '#test' });
 
