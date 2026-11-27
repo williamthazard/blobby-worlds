@@ -1011,6 +1011,13 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
   assert.ok(scripts.every(u => !/^https?:/.test(u)), 'no remote scripts');
   const three = fs.readFileSync(new URL('../vendor/three.min.js', import.meta.url), 'utf8');
   assert.ok(three.includes('const e="128"'), 'vendored three.js must be r128');
+
+  // Players see "Lock-on", never "Z-Target" (comments may keep the old term)
+  const visible = html.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--[\s\S]*?-->/g, '');
+  assert.ok(!/z-?target/i.test(visible), 'no Z-Target in player-visible text');
+  assert.ok(html.includes('<span class="ctrlDesc">Lock-on</span>'), 'controls row reads Lock-on');
+  assert.ok(html.includes('Lock-on: Tab / Right-Click'), 'start screen line reads Lock-on');
+  assert.ok(html.includes('aria-label="Toggle lock-on"'), 'touch Lock button label reads Toggle lock-on');
 });
 
 test('game.js exposes window.__GAME_DEBUG__, wires Physics/Models, and toggles quality button', () => {
