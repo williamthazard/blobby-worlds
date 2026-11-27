@@ -1108,7 +1108,8 @@
   </div>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="vendor/three.min.js"></script>
+<script>if(typeof THREE==='undefined')document.body.insertAdjacentHTML('afterbegin','<div role="alert" style="position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:16px;background:#111;color:#fff;font:20px/1.4 sans-serif;text-align:center">Could not load the game engine (three.js). Please reload the page.</div>');</script>
 <script src="vendor/GLTFLoader.js"></script>
 <script src="vendor/SkeletonUtils.js"></script>
 <script src="audio.js"></script>

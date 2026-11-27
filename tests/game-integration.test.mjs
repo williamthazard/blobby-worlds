@@ -992,7 +992,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
 
   const scripts = [...html.matchAll(/<script\s+src="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(scripts, [
-    'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js',
+    'vendor/three.min.js',
     'vendor/GLTFLoader.js',
     'vendor/SkeletonUtils.js',
     'audio.js',
@@ -1008,6 +1008,9 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'enemies.js',
     'game.js',
   ]);
+  assert.ok(scripts.every(u => !/^https?:/.test(u)), 'no remote scripts');
+  const three = fs.readFileSync(new URL('../vendor/three.min.js', import.meta.url), 'utf8');
+  assert.ok(three.includes('const e="128"'), 'vendored three.js must be r128');
 });
 
 test('game.js exposes window.__GAME_DEBUG__, wires Physics/Models, and toggles quality button', () => {
