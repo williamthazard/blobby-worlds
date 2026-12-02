@@ -21,6 +21,8 @@ function swallowRejection(p) {
 const MUSIC_LOOKAHEAD = 0.15;
 const MUSIC_TICK_MS = 25;
 const MUSIC_LATE_TOL = 0.02;
+// Story 009: seconds of audio-clock time one region's music takes to become the next region's.
+const MORPH_SECONDS = 16;
 
 const Sound = {
   ctx: null,
@@ -39,6 +41,10 @@ const Sound = {
   _nextAmb: 0,
   _tickBound: null,      // () => this._tick(), created once so each timer reuses it
   _paused: false,        // Pause feature: true while pause() holds the music loops stopped
+  // Story 009: a transformation in progress from region `from` to activeRegion, or null.
+  // p runs 0..1 on the audio clock (t = when p was last advanced); useTo says whether the
+  // groove, metre, timbres, pads and ambient already follow the new theme (switched on a bar line).
+  _morph: null,
 
   // Legacy defaults preserved (C Ionian — Star Sanctuary)
   chords: [
@@ -216,26 +222,84 @@ const Sound = {
     return this.activeRegion;
   },
 
+  /**
+   * Sets the region whose music should play and returns its id (unknown ids mean the Sanctuary).
+   * Before the music has started this switches at once. Once it is playing, the current music
+   * transforms into the new region's over MORPH_SECONDS (story 009): no cut, no restart. Asking
+   * for the region it is coming from turns it back from where it is.
+   */
   setRegion(regionId) {
     const next = this.REGIONS[regionId] ? regionId : 'sanctuary';
     if (next === this.activeRegion) return this.activeRegion;
-    this.activeRegion = next;
-    // Reset phrase & groove indices so the new biome's signature theme enters IMMEDIATELY & unmistakably!
-    this.chordIndex = 0;
-    this.melodyStep = 2;
-    this.phraseLeft = 4;
-    this.beatIndex = 0;
-    this.barIndex = 0;
-    if (this.ctx && !this.muted && !this._paused) {
-      // Notes already queued for the old region (at most MUSIC_LOOKAHEAD) finish naturally;
-      // the schedule below replaces the old one, so nothing doubles.
-      const now = this.ctx.currentTime;
-      this.playRegionIntro(next);
-      this._nextChord = now + 0.26;
-      this._nextBeat = now + 0.32;
-      this._nextAmb = now + 0.65;
+    if (!this.ctx) {
+      this.activeRegion = next;
+      this.chordIndex = 0;
+      this.melodyStep = 2;
+      this.phraseLeft = 4;
+      this.beatIndex = 0;
+      this.barIndex = 0;
+      return next;
     }
-    return this.activeRegion;
+    const m = this._morph;
+    const now = this.ctx.currentTime;
+    if (m && m.from === next) {
+      // Turning back: the same two themes, roles swapped, from the same point between them.
+      this._morph = { from: this.activeRegion, p: 1 - Math.min(1, m.p), t: now, useTo: !m.useTo };
+    } else {
+      // A new transformation starts from the theme whose groove is playing (the whole of it if none).
+      const from = m && !m.useTo ? m.from : this.activeRegion;
+      this._morph = { from, p: 0, t: now, useTo: false };
+    }
+    this.activeRegion = next;
+    return next;
+  },
+
+  /**
+   * The theme the music plays from right now. Without a transformation it is the region's own.
+   * During one it is the theme whose groove has the floor (useTo), with tempo and chord length
+   * between the two by progress, and _from/_to/_p so chords and melody can hand over note by note.
+   */
+  _musicTheme() {
+    const to = this.getRegionTheme(this.activeRegion);
+    const m = this._morph;
+    if (!m) return to;
+    const from = this.getRegionTheme(m.from);
+    const p = Math.min(1, m.p);
+    return Object.assign({}, m.useTo ? to : from, {
+      chordMs: from.chordMs + (to.chordMs - from.chordMs) * p,
+      stepMs: from.stepMs + (to.stepMs - from.stepMs) * p,
+      _from: from, _to: to, _p: p,
+    });
+  },
+
+  /**
+   * The melody note for one beat while one motif becomes another: frequency in Hz, or null for a rest.
+   * Each slot of the motif changes over at its own point of progress p, in a fixed order that
+   * walks the phrase by sevens, so the new motif takes over note by note (rests included), and
+   * at p = 1 it is exactly the new motif. Each note comes from its own theme's scale, so it stays in key.
+   */
+  morphMotifNote(fromTheme, toTheme, p, step) {
+    const len = Math.max(fromTheme.motif.length, toTheme.motif.length);
+    const slot = step % len;
+    const handover = (((slot * 7) % len) + 0.5) / len;
+    const theme = p >= handover ? toTheme : fromTheme;
+    const deg = theme.motif[slot % theme.motif.length];
+    return deg >= 0 ? theme.scale[Math.min(theme.scale.length - 1, deg)] : null;
+  },
+
+  /**
+   * The chord and bass for chord slot idx while one mode becomes another: voice i takes the new
+   * theme's tone once p passes (i + 0.5) / 4, and the bass, the home note, moves at the halfway point.
+   */
+  morphChord(fromTheme, toTheme, p, idx) {
+    const a = fromTheme.chords[idx % fromTheme.chords.length];
+    const b = toTheme.chords[idx % toTheme.chords.length];
+    const chord = [];
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      chord.push(p > (i + 0.5) / 4 ? b[i % b.length] : a[i % a.length]);
+    }
+    const bassTheme = p >= 0.5 ? toTheme : fromTheme;
+    return { chord, bass: bassTheme.bass[idx % bassTheme.bass.length] };
   },
 
   start() {
@@ -313,7 +377,15 @@ const Sound = {
     if (!this.ctx || this._paused) return;
     const now = this.ctx.currentTime;
     const horizon = now + MUSIC_LOOKAHEAD;
-    const theme = this.getRegionTheme(this.activeRegion);
+    const m = this._morph;
+    if (m) {
+      // Progress on the audio clock: a suspended (paused) clock holds it. It ends once the new
+      // theme's groove has taken over on a bar line (see playBeatStep).
+      m.p += Math.max(0, now - m.t) / MORPH_SECONDS;
+      m.t = now;
+      if (m.p >= 1 && m.useTo) this._morph = null;
+    }
+    const theme = this._musicTheme();
     const chordSec = theme.chordMs / 1000;
     const stepSec = (theme.stepMs || 320) / 1000;
     const spb = theme.stepsPerBar || 8;
@@ -370,29 +442,42 @@ const Sound = {
 
   // dur (seconds) is optional: a chord picked up mid-span after a stall lasts only the rest of its span.
   playChord(t = this.ctx && this.ctx.currentTime, dur) {
-    const theme = this.getRegionTheme(this.activeRegion);
+    const theme = this._musicTheme();
     const len = theme.chords.length;
     const idx = this.chordIndex % len;
     this.chordIndex = (idx + 1) % len;
     if (!this.ctx || this.muted) return;
 
     const durSec = dur !== undefined ? dur : theme.chordMs / 1000;
-    const chord = theme.chords[idx];
-    for (let i = 0; i < chord.length; i++) {
-      this.padTone(chord[i], t, theme.padVol, durSec, theme.padWaveA, theme.padWaveB, theme.padDetune);
+    const h = theme._from
+      ? this.morphChord(theme._from, theme._to, theme._p, idx)
+      : { chord: theme.chords[idx], bass: theme.bass[idx % theme.bass.length] };
+    for (let i = 0; i < h.chord.length; i++) {
+      this.padTone(h.chord[i], t, theme.padVol, durSec, theme.padWaveA, theme.padWaveB, theme.padDetune);
     }
-    this.padTone(theme.bass[idx % theme.bass.length], t, theme.padVol * 1.38, durSec, 'sine', 'triangle', 3);
+    this.padTone(h.bass, t, theme.padVol * 1.38, durSec, 'sine', 'triangle', 3);
   },
 
   playBeatStep(t = this.ctx && this.ctx.currentTime) {
     if (!this.ctx || this.muted) return;
-    const theme = this.getRegionTheme(this.activeRegion);
+    let theme = this._musicTheme();
+    const m = this._morph;
+    if (m && !m.useTo && m.p >= 0.5 && this.beatIndex % (theme.stepsPerBar || 8) === 0) {
+      // Halfway through a transformation, on a bar line: the new groove, metre and timbres take
+      // over, starting their own bar and phrase from the top.
+      m.useTo = true;
+      this.beatIndex = 0;
+      theme = this._musicTheme();
+    }
     const step = this.beatIndex;
     const spb = theme.stepsPerBar || 8;
     const inBar = step % spb;
     const chordIdx = ((this.chordIndex - 1) + theme.chords.length) % theme.chords.length;
-    const chord = theme.chords[chordIdx];
-    const bassF = theme.bass[chordIdx % theme.bass.length];
+    const h = theme._from
+      ? this.morphChord(theme._from, theme._to, theme._p, chordIdx)
+      : { chord: theme.chords[chordIdx], bass: theme.bass[chordIdx % theme.bass.length] };
+    const chord = h.chord;
+    const bassF = h.bass;
 
     // 1. Distinct Regional Accompaniment Groove & Percussion (makes every biome unmistakable in 1-2s!)
     const gKind = theme.groove;
@@ -456,7 +541,10 @@ const Sound = {
     // 2. Signature Composed Melodic Hook (3 bars of recognizable theme + 1 gentle breathing bar)
     const motif = theme.motif;
     const cycleBar = Math.floor(step / spb) % 4;
-    if (motif && motif.length > 0 && cycleBar < 3) {
+    if (theme._from && cycleBar < 3) {
+      const freq = this.morphMotifNote(theme._from, theme._to, theme._p, step);
+      if (freq !== null) this.playLeadNote(freq, t, theme.melodyTimbre, theme.melodyVol, theme.melodyDur);
+    } else if (motif && motif.length > 0 && cycleBar < 3) {
       const mIdx = motif[step % motif.length];
       if (mIdx >= 0) {
         const vary = this.barIndex >= 4 && Math.random() < 0.14 ? (Math.random() < 0.5 ? -1 : 1) : 0;
@@ -599,7 +687,7 @@ const Sound = {
 
   playAmbientCue(t = this.ctx && this.ctx.currentTime) {
     if (!this.ctx || this.muted) return;
-    const theme = this.getRegionTheme(this.activeRegion);
+    const theme = this._musicTheme();
     const kind = theme.ambient;
 
     if (kind === 'ocean') {
