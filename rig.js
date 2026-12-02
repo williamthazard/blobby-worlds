@@ -27,6 +27,7 @@ const CharacterRig = (() => {
   const _axisY = typeof THREE !== 'undefined' && THREE.Vector3 ? new THREE.Vector3(0, 1, 0) : { x: 0, y: 1, z: 0 };
   const _qYaw = typeof THREE !== 'undefined' && THREE.Quaternion ? new THREE.Quaternion() : null;
   const _qPitch = typeof THREE !== 'undefined' && THREE.Quaternion ? new THREE.Quaternion() : null;
+  const _qRoll = typeof THREE !== 'undefined' && THREE.Quaternion ? new THREE.Quaternion() : null;
 
   function clamp(v, a, b) {
     return v < a ? a : v > b ? b : v;
@@ -170,6 +171,8 @@ const CharacterRig = (() => {
     let morphMeshes = [];
     let gripFingerSpecs = [];
     let restResetBones = [];
+    let hipsRest = null;
+    let hipsRestInv = null;
     let glbRoot = null;
     let staffSpinPivot = null;
     let staffHalo = null;
@@ -484,6 +487,21 @@ const CharacterRig = (() => {
       // Advance AnimationMixer across all active normal + additive tracks
       mixer.update(stepDt);
 
+      // 3a. Roll direction (brief feature 16): the Roll clip only tumbles forward. Turn only the hip rotation away from
+      // its rest pose (L*Lr^-1) about the vertical by the travel angle in the facing frame, so the body keeps facing the
+      // same way and the rest lean never swings: L' = B*(L*Lr^-1)*B^-1*Lr, B = P^-1*A*P (A = yaw by phi, P = parent world).
+      // Gated on the Roll clip actually being the base clip, so a swim or death switch mid-roll is left alone.
+      const bHips = state.bones.Hips;
+      if (s.rollT > 0 && !s.dead && activeBaseName === 'Roll' && bHips && bHips.parent && _qRoll && hipsRest) {
+        const phi = Math.atan2(s.rollLocalSide || 0, s.rollLocalFwd === undefined ? 1 : s.rollLocalFwd);
+        if (Math.abs(phi) > 0.001) {
+          bHips.parent.getWorldQuaternion(_qPitch);
+          _qYaw.setFromAxisAngle(_axisY, phi).premultiply(_qPitch.invert()).multiply(_qPitch.invert());
+          _qRoll.copy(bHips.quaternion).multiply(hipsRestInv).premultiply(_qYaw);
+          bHips.quaternion.copy(_qRoll.multiply(_qYaw.invert()).multiply(hipsRest));
+        }
+      }
+
       // 3b. Post-mixer additive bone offsets: live head look-at + cast aim pitch!
       if (_qYaw && _qPitch) {
         const bNeck = state.bones.Neck;
@@ -704,6 +722,7 @@ const CharacterRig = (() => {
       });
 
       state.bones = bones;
+      if (bones.Hips && _qRoll && bones.Hips.quaternion && bones.Hips.quaternion.clone) { hipsRest = bones.Hips.quaternion.clone(); hipsRestInv = hipsRest.clone().invert(); }
       const isUbcNative = armScale < 10 && !!(bones.ToeR || bones['Toe.R'] || hasTexturedGlbEyes);
       // Right-hand ergonomic staff-grip finger wrap:
       //   UBC/Ranger native 1.0m rig: +X local curls fingers into palm (-Y world)
