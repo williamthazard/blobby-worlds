@@ -1251,6 +1251,14 @@ test('ending card stays hidden until 8/8, then shows once with stats and dismiss
   assert.equal(dbg.isEndingShown(), false);
 });
 
+test('a key held when the ending card opens is dropped, so it is not stuck after the card closes', () => {
+  const { dbg, win } = loadGameHarness({ hash: '#test' });
+  win.dispatchEvent({ type: 'keydown', code: 'KeyW', key: 'w', repeat: false, preventDefault() {} });
+  assert.equal(dbg.Physics.keys.KeyW, true, 'W is held before the card');
+  dbg.showEnding(); // the card swallows the keyup that would release W
+  assert.ok(!dbg.Physics.keys.KeyW, 'opening the card drops held keys');
+});
+
 test('magnetized uphill stars never stall above player head and Controls HUD panel toggles cleanly', () => {
   const { dbg, doc, rafQueue } = loadGameHarness({ hash: '#test' });
 

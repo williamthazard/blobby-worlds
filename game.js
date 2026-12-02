@@ -3528,6 +3528,8 @@ function showEnding() {
     endStatsEl.textContent = `Friends ${followers.length} · Secrets ${secretsFound}/${ENDING_SECRET_TOTAL} · Time ${formatPlayTime(playSec)}`;
   }
   setEndingVisible(true);
+  // the card swallows key releases, so drop held keys now or they stay held after it closes
+  if (typeof Physics.clearInput === 'function') Physics.clearInput();
   // shortcut: the world keeps running behind the card, upgrade to a pause later
   if (endBtnEl && endBtnEl.focus) endBtnEl.focus({ preventScroll: true });
 }
