@@ -1613,7 +1613,9 @@ test('hearts are only absorbed when needed, heal injured companions when player 
   dbg.P.x = -86;
   dbg.P.z = -14;
   tick(2);
-  assert.equal(dbg.Sound.getRegion(), 'canyonOasis', 'Entering Canyon Oasis must switch generative soundtrack region');
+  assert.notEqual(dbg.Sound.getRegion(), 'canyonOasis', 'The soundtrack must not follow a region the player has only just entered (story 009 hold-off)');
+  tick(135); // 40 ms frames: past the 5 s MUSIC_HOLD_SECONDS
+  assert.equal(dbg.Sound.getRegion(), 'canyonOasis', 'Staying in Canyon Oasis must switch generative soundtrack region');
 
   // 6. Firing a Star Bolt while facing AWAY from camera aim immediately turns Starkeeper toward shot AND spawns bolt at Staff-Lantern tip ahead!
   dbg.Physics.clearLockOn();

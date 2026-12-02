@@ -13,6 +13,17 @@ function swallowRejection(p) {
   if (p && typeof p.catch === 'function') p.catch(() => {});
 }
 
+// Look-ahead music scheduler (story 008). Music notes are created up to MUSIC_LOOKAHEAD seconds
+// before they sound, on the audio clock, so a main-thread stall shorter than that window does not
+// touch them. 150 ms covers typical frame stalls and keeps Pause/region-change tails short; the
+// 25 ms tick is far inside it. A note already more than MUSIC_LATE_TOL in the past is skipped to
+// the part's next grid point, never played late in a burst.
+const MUSIC_LOOKAHEAD = 0.15;
+const MUSIC_TICK_MS = 25;
+const MUSIC_LATE_TOL = 0.02;
+// Story 009: seconds of audio-clock time one region's music takes to become the next region's.
+const MORPH_SECONDS = 16;
+
 const Sound = {
   ctx: null,
   master: null,   // volume
@@ -24,11 +35,16 @@ const Sound = {
   phraseLeft: 4,
   beatIndex: 0,
   barIndex: 0,
-  _chordTimer: null,
-  _pluckTimer: null,
-  _beatTimer: null,
-  _ambTimer: null,
+  _timer: null,          // the one look-ahead scheduler tick (see _tick)
+  _nextChord: 0,         // audio-clock time of each music part's next note
+  _nextBeat: 0,
+  _nextAmb: 0,
+  _tickBound: null,      // () => this._tick(), created once so each timer reuses it
   _paused: false,        // Pause feature: true while pause() holds the music loops stopped
+  // Story 009: a transformation in progress from region `from` to activeRegion, or null.
+  // p runs 0..1 on the audio clock (t = when p was last advanced); useTo says whether the
+  // groove, metre, timbres, pads and ambient already follow the new theme (switched on a bar line).
+  _morph: null,
 
   // Legacy defaults preserved (C Ionian — Star Sanctuary)
   chords: [
@@ -206,38 +222,84 @@ const Sound = {
     return this.activeRegion;
   },
 
+  /**
+   * Sets the region whose music should play and returns its id (unknown ids mean the Sanctuary).
+   * Before the music has started this switches at once. Once it is playing, the current music
+   * transforms into the new region's over MORPH_SECONDS (story 009): no cut, no restart. Asking
+   * for the region it is coming from turns it back from where it is.
+   */
   setRegion(regionId) {
     const next = this.REGIONS[regionId] ? regionId : 'sanctuary';
     if (next === this.activeRegion) return this.activeRegion;
-    this.activeRegion = next;
-    // Reset phrase & groove indices so the new biome's signature theme enters IMMEDIATELY & unmistakably!
-    this.chordIndex = 0;
-    this.melodyStep = 2;
-    this.phraseLeft = 4;
-    this.beatIndex = 0;
-    this.barIndex = 0;
-    if (this.ctx && !this.muted && !this._paused) {
-      if (typeof clearTimeout === 'function') {
-        if (this._chordTimer) clearTimeout(this._chordTimer);
-        if (this._beatTimer) clearTimeout(this._beatTimer);
-        if (this._pluckTimer) clearTimeout(this._pluckTimer);
-        if (this._ambTimer) clearTimeout(this._ambTimer);
-      }
-      this.playRegionIntro(next);
-      this._chordTimer = setTimeout(() => {
-        this.playChord();
-        this.scheduleChord();
-      }, 260);
-      this._beatTimer = setTimeout(() => {
-        this.playBeatStep();
-        this.scheduleBeat();
-      }, 320);
-      this._ambTimer = setTimeout(() => {
-        this.playAmbientCue();
-        this.scheduleAmbient();
-      }, 650);
+    if (!this.ctx) {
+      this.activeRegion = next;
+      this.chordIndex = 0;
+      this.melodyStep = 2;
+      this.phraseLeft = 4;
+      this.beatIndex = 0;
+      this.barIndex = 0;
+      return next;
     }
-    return this.activeRegion;
+    const m = this._morph;
+    const now = this.ctx.currentTime;
+    if (m && m.from === next) {
+      // Turning back: the same two themes, roles swapped, from the same point between them.
+      this._morph = { from: this.activeRegion, p: 1 - Math.min(1, m.p), t: now, useTo: !m.useTo };
+    } else {
+      // A new transformation starts from the theme whose groove is playing (the whole of it if none).
+      const from = m && !m.useTo ? m.from : this.activeRegion;
+      this._morph = { from, p: 0, t: now, useTo: false };
+    }
+    this.activeRegion = next;
+    return next;
+  },
+
+  /**
+   * The theme the music plays from right now. Without a transformation it is the region's own.
+   * During one it is the theme whose groove has the floor (useTo), with tempo and chord length
+   * between the two by progress, and _from/_to/_p so chords and melody can hand over note by note.
+   */
+  _musicTheme() {
+    const to = this.getRegionTheme(this.activeRegion);
+    const m = this._morph;
+    if (!m) return to;
+    const from = this.getRegionTheme(m.from);
+    const p = Math.min(1, m.p);
+    return Object.assign({}, m.useTo ? to : from, {
+      chordMs: from.chordMs + (to.chordMs - from.chordMs) * p,
+      stepMs: from.stepMs + (to.stepMs - from.stepMs) * p,
+      _from: from, _to: to, _p: p,
+    });
+  },
+
+  /**
+   * The melody note for one beat while one motif becomes another: frequency in Hz, or null for a rest.
+   * Each slot of the motif changes over at its own point of progress p, in a fixed order that
+   * walks the phrase by sevens, so the new motif takes over note by note (rests included), and
+   * at p = 1 it is exactly the new motif. Each note comes from its own theme's scale, so it stays in key.
+   */
+  morphMotifNote(fromTheme, toTheme, p, step) {
+    const len = Math.max(fromTheme.motif.length, toTheme.motif.length);
+    const slot = step % len;
+    const handover = (((slot * 7) % len) + 0.5) / len;
+    const theme = p >= handover ? toTheme : fromTheme;
+    const deg = theme.motif[slot % theme.motif.length];
+    return deg >= 0 ? theme.scale[Math.min(theme.scale.length - 1, deg)] : null;
+  },
+
+  /**
+   * The chord and bass for chord slot idx while one mode becomes another: voice i takes the new
+   * theme's tone once p passes (i + 0.5) / 4, and the bass, the home note, moves at the halfway point.
+   */
+  morphChord(fromTheme, toTheme, p, idx) {
+    const a = fromTheme.chords[idx % fromTheme.chords.length];
+    const b = toTheme.chords[idx % toTheme.chords.length];
+    const chord = [];
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      chord.push(p > (i + 0.5) / 4 ? b[i % b.length] : a[i % a.length]);
+    }
+    const bassTheme = p >= 0.5 ? toTheme : fromTheme;
+    return { chord, bass: bassTheme.bass[idx % bassTheme.bass.length] };
   },
 
   start() {
@@ -250,36 +312,33 @@ const Sound = {
     this.tone.frequency.value = 16000;              // open air
     this.master.connect(this.tone);
     this.tone.connect(this.ctx.destination);
+    this._tickBound = () => this._tick();
 
-    this.playChord();
-    this.scheduleChord();
-    this.playBeatStep();
-    this.scheduleBeat();
-    this.scheduleAmbient();
+    const now = this.ctx.currentTime;
+    this._nextChord = now;
+    this._nextBeat = now;
+    this._nextAmb = now + this._ambientDelay();
+    this._tick();
   },
 
-  // Pause feature (game.js setPaused): stop music loops and suspend the context.
+  // Pause feature (game.js setPaused): stop the scheduler and suspend the context. The suspended
+  // clock holds queued-ahead notes in place, so they play on time after Resume.
   // Idempotent; no-op before start() so a stale flag cannot leak into the first run.
   pause() {
     if (!this.ctx || this._paused) return;
     this._paused = true;
-    if (typeof clearTimeout === 'function') {
-      clearTimeout(this._chordTimer);
-      clearTimeout(this._beatTimer);
-      clearTimeout(this._pluckTimer);
-      clearTimeout(this._ambTimer);
-    }
+    if (typeof clearTimeout === 'function') clearTimeout(this._timer);
+    this._timer = null;
     if (typeof this.ctx.suspend === 'function') swallowRejection(this.ctx.suspend());
   },
 
-  // Re-arms each loop exactly once. schedulePluck has no start call site, so it is not re-armed here.
+  // The audio clock was frozen while suspended, so _nextChord/_nextBeat/_nextAmb are left as they
+  // were: the schedule continues exactly where it stopped.
   resume() {
     if (!this._paused) return;
     this._paused = false;
     if (typeof this.ctx.resume === 'function') swallowRejection(this.ctx.resume());
-    this.scheduleChord();
-    this.scheduleBeat();
-    this.scheduleAmbient();
+    this._tick();
   },
 
   toggle() {
@@ -306,54 +365,119 @@ const Sound = {
       const f = theme.scale[intro[i] % theme.scale.length];
       this.playLeadNote(f, t0 + i * gap, theme.melodyTimbre, theme.melodyVol * 1.12, Math.min(1.1, theme.melodyDur));
     }
-    this.playAmbientCue();
+    this.playAmbientCue(t0);
   },
 
-  scheduleChord() {
-    if (this._paused) return;
-    const theme = this.getRegionTheme(this.activeRegion);
-    this._chordTimer = setTimeout(() => {
-      this.playChord();
-      this.scheduleChord();
-    }, theme.chordMs);
+  // Look-ahead scheduler (story 008). Runs on its own timer, never from the game loop. Tops up
+  // each part's notes that fall within MUSIC_LOOKAHEAD of ctx.currentTime, each at its own time.
+  // A part whose next note is already past (a stall longer than the window) skips to its next
+  // grid point and advances its counters, so missed notes are never played in a burst.
+  _tick() {
+    this._timer = null;
+    if (!this.ctx || this._paused) return;
+    const now = this.ctx.currentTime;
+    const horizon = now + MUSIC_LOOKAHEAD;
+    const m = this._morph;
+    if (m) {
+      // Progress on the audio clock: a suspended (paused) clock holds it. It ends once the new
+      // theme's groove has taken over on a bar line (see playBeatStep).
+      m.p += Math.max(0, now - m.t) / MORPH_SECONDS;
+      m.t = now;
+      if (m.p >= 1 && m.useTo) this._morph = null;
+    }
+    const theme = this._musicTheme();
+    const chordSec = theme.chordMs / 1000;
+    const stepSec = (theme.stepMs || 320) / 1000;
+    const spb = theme.stepsPerBar || 8;
+    const beatLen = theme.motif ? theme.motif.length : spb * 4;
+    const chordLen = theme.chords.length;
+
+    // One loop in time order: a beat is played before a chord boundary that comes after it,
+    // because playBeatStep reads chordIndex - 1. Ties go chord, beat, ambient.
+    for (;;) {
+      const earliest = Math.min(this._nextChord, this._nextBeat, this._nextAmb);
+      if (earliest >= horizon) break;
+      if (this._nextChord === earliest) {
+        if (this._nextChord < now - MUSIC_LATE_TOL) {
+          const k = Math.floor((now - this._nextChord) / chordSec) + 1;
+          this._nextChord += k * chordSec;
+          this.chordIndex = (this.chordIndex + k) % chordLen;
+          // The chord sounding now began one interval before the new slot: start it at now for the rest of its span.
+          const left = this._nextChord - now;
+          if (left >= 0.5) {
+            this.chordIndex = (this.chordIndex - 1 + chordLen) % chordLen; // playChord advances it back
+            this.playChord(now, left);
+          }
+        } else {
+          this.playChord(this._nextChord);
+          this._nextChord += chordSec;
+        }
+      } else if (this._nextBeat === earliest) {
+        if (this._nextBeat < now - MUSIC_LATE_TOL) {
+          const k = Math.floor((now - this._nextBeat) / stepSec) + 1;
+          this._nextBeat += k * stepSec;
+          for (let j = 0; j < k; j++) { // advance the groove counters over the skipped steps, no sound
+            const s = this.beatIndex;
+            this.beatIndex = (s + 1) % beatLen;
+            if (s % spb === spb - 1) this.barIndex++;
+          }
+        } else {
+          this.playBeatStep(this._nextBeat);
+          this._nextBeat += stepSec;
+        }
+      } else if (this._nextAmb < now - MUSIC_LATE_TOL) {
+        this._nextAmb = now + this._ambientDelay(); // a missed cue is dropped, not bunched
+      } else {
+        this.playAmbientCue(this._nextAmb);
+        this._nextAmb += this._ambientDelay();
+      }
+    }
+    this._timer = setTimeout(this._tickBound, MUSIC_TICK_MS);
   },
 
-  playChord() {
-    const theme = this.getRegionTheme(this.activeRegion);
+  // Seconds until the next ambient cue: 2.2 to 4.2 s, as the old timer did (2200 + rand * 2000 ms).
+  _ambientDelay() {
+    return 2.2 + Math.random() * 2.0;
+  },
+
+  // dur (seconds) is optional: a chord picked up mid-span after a stall lasts only the rest of its span.
+  playChord(t = this.ctx && this.ctx.currentTime, dur) {
+    const theme = this._musicTheme();
     const len = theme.chords.length;
     const idx = this.chordIndex % len;
     this.chordIndex = (idx + 1) % len;
     if (!this.ctx || this.muted) return;
 
-    const t = this.ctx.currentTime;
-    const durSec = theme.chordMs / 1000;
-    const chord = theme.chords[idx];
-    for (let i = 0; i < chord.length; i++) {
-      this.padTone(chord[i], t, theme.padVol, durSec, theme.padWaveA, theme.padWaveB, theme.padDetune);
+    const durSec = dur !== undefined ? dur : theme.chordMs / 1000;
+    const h = theme._from
+      ? this.morphChord(theme._from, theme._to, theme._p, idx)
+      : { chord: theme.chords[idx], bass: theme.bass[idx % theme.bass.length] };
+    for (let i = 0; i < h.chord.length; i++) {
+      this.padTone(h.chord[i], t, theme.padVol, durSec, theme.padWaveA, theme.padWaveB, theme.padDetune);
     }
-    this.padTone(theme.bass[idx % theme.bass.length], t, theme.padVol * 1.38, durSec, 'sine', 'triangle', 3);
+    this.padTone(h.bass, t, theme.padVol * 1.38, durSec, 'sine', 'triangle', 3);
   },
 
-  scheduleBeat() {
-    if (this._paused) return;
-    const theme = this.getRegionTheme(this.activeRegion);
-    const ms = theme.stepMs || 320;
-    this._beatTimer = setTimeout(() => {
-      this.playBeatStep();
-      this.scheduleBeat();
-    }, ms);
-  },
-
-  playBeatStep() {
+  playBeatStep(t = this.ctx && this.ctx.currentTime) {
     if (!this.ctx || this.muted) return;
-    const theme = this.getRegionTheme(this.activeRegion);
+    let theme = this._musicTheme();
+    const m = this._morph;
+    if (m && !m.useTo && m.p >= 0.5 && this.beatIndex % (theme.stepsPerBar || 8) === 0) {
+      // Halfway through a transformation, on a bar line: the new groove, metre and timbres take
+      // over, starting their own bar and phrase from the top.
+      m.useTo = true;
+      this.beatIndex = 0;
+      theme = this._musicTheme();
+    }
     const step = this.beatIndex;
     const spb = theme.stepsPerBar || 8;
     const inBar = step % spb;
     const chordIdx = ((this.chordIndex - 1) + theme.chords.length) % theme.chords.length;
-    const chord = theme.chords[chordIdx];
-    const bassF = theme.bass[chordIdx % theme.bass.length];
-    const t = this.ctx.currentTime;
+    const h = theme._from
+      ? this.morphChord(theme._from, theme._to, theme._p, chordIdx)
+      : { chord: theme.chords[chordIdx], bass: theme.bass[chordIdx % theme.bass.length] };
+    const chord = h.chord;
+    const bassF = h.bass;
 
     // 1. Distinct Regional Accompaniment Groove & Percussion (makes every biome unmistakable in 1-2s!)
     const gKind = theme.groove;
@@ -370,9 +494,9 @@ const Sound = {
       } else if (inBar === 2 || inBar === 6) {
         this.bling(chord[1], t, 0.042, 0.16, 'triangle');
         this.bling(chord[2], t + 0.018, 0.042, 0.16, 'triangle');
-        this.noiseBurst(3800, 1.8, 'highpass', 0.045, 0.024);
+        this.noiseBurst(3800, 1.8, 'highpass', 0.045, 0.024, 0, 0.012, t);
       } else if (inBar % 2 === 1) {
-        this.noiseBurst(5200, 2.0, 'bandpass', 0.03, 0.012);
+        this.noiseBurst(5200, 2.0, 'bandpass', 0.03, 0.012, 0, 0.012, t);
       }
     } else if (gKind === 'forestBounce') {
       if (inBar === 0 || inBar === 3 || inBar === 6) {
@@ -381,7 +505,7 @@ const Sound = {
       if (inBar === 2 || inBar === 5) {
         this.woodTick(t, inBar === 2 ? 880 : 1174.66, 0.048);
       } else if (inBar === 7) {
-        this.noiseBurst(2600, 2.5, 'bandpass', 0.035, 0.018);
+        this.noiseBurst(2600, 2.5, 'bandpass', 0.035, 0.018, 0, 0.012, t);
       }
     } else if (gKind === 'coastalSway') {
       const arpMap = [0, 1, 2, 3, 2, 1];
@@ -392,7 +516,7 @@ const Sound = {
         this.softDrum(t, inBar === 0 ? 82.41 : 98.0, inBar === 0 ? 0.105 : 0.075);
       }
       if (inBar === 2 || inBar === 4 || inBar === 7) {
-        this.noiseBurst(2200, 2.2, 'bandpass', 0.048, 0.042);
+        this.noiseBurst(2200, 2.2, 'bandpass', 0.048, 0.042, 0, 0.012, t);
         this.softDrum(t, 164.81, 0.042);
       }
       if (inBar === 0 || inBar === 4) {
@@ -400,7 +524,7 @@ const Sound = {
       }
     } else if (gKind === 'frostBells') {
       if (inBar === 0 || inBar === 4) {
-        this.noiseBurst(6400, 3.0, 'bandpass', 0.075, 0.022);
+        this.noiseBurst(6400, 3.0, 'bandpass', 0.075, 0.022, 0, 0.012, t);
       }
       if (inBar === 2 || inBar === 6) {
         this.bling(chord[3] * 2, t, 0.030, 0.95, 'sine');
@@ -417,7 +541,10 @@ const Sound = {
     // 2. Signature Composed Melodic Hook (3 bars of recognizable theme + 1 gentle breathing bar)
     const motif = theme.motif;
     const cycleBar = Math.floor(step / spb) % 4;
-    if (motif && motif.length > 0 && cycleBar < 3) {
+    if (theme._from && cycleBar < 3) {
+      const freq = this.morphMotifNote(theme._from, theme._to, theme._p, step);
+      if (freq !== null) this.playLeadNote(freq, t, theme.melodyTimbre, theme.melodyVol, theme.melodyDur);
+    } else if (motif && motif.length > 0 && cycleBar < 3) {
       const mIdx = motif[step % motif.length];
       if (mIdx >= 0) {
         const vary = this.barIndex >= 4 && Math.random() < 0.14 ? (Math.random() < 0.5 ? -1 : 1) : 0;
@@ -525,7 +652,7 @@ const Sound = {
       gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
       osc.connect(flt); flt.connect(gain); gain.connect(this.master);
       osc.start(t); osc.stop(t + dur + 0.05);
-      this.noiseBurst(freq * 2, 4.5, 'bandpass', 0.06, vol * 0.16);
+      this.noiseBurst(freq * 2, 4.5, 'bandpass', 0.06, vol * 0.16, 0, 0.012, t);
     } else if (timbre === 'reed') {
       // Twilight Coast expressive sea-shanty concertina / accordion reed with warm detuned pair
       const o1 = this.ctx.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = freq;
@@ -546,19 +673,7 @@ const Sound = {
     }
   },
 
-  schedulePluck() {
-    if (this._paused) return;
-    const theme = this.getRegionTheme(this.activeRegion);
-    const phraseRest = this.phraseLeft <= 0 ? 1100 + Math.random() * 900 : 0;
-    if (this.phraseLeft <= 0) this.phraseLeft = 3 + Math.floor(Math.random() * 4);
-    const delay = theme.pluckMin + Math.random() * theme.pluckSpan + phraseRest;
-    this._pluckTimer = setTimeout(() => {
-      this.pluck();
-      this.schedulePluck();
-    }, delay);
-  },
-
-  pluck() {
+  pluck(t = this.ctx && this.ctx.currentTime) {
     if (!this.ctx || this.muted) return;
     const theme = this.getRegionTheme(this.activeRegion);
     const scale = theme.scale;
@@ -567,38 +682,28 @@ const Sound = {
       : (Math.random() < 0.5 ? -1 : 1);
     this.melodyStep = Math.max(0, Math.min(scale.length - 1, this.melodyStep + delta));
     this.phraseLeft--;
-    this.playLeadNote(scale[this.melodyStep], this.ctx.currentTime, theme.melodyTimbre, theme.melodyVol, theme.melodyDur);
+    this.playLeadNote(scale[this.melodyStep], t, theme.melodyTimbre, theme.melodyVol, theme.melodyDur);
   },
 
-  scheduleAmbient() {
-    if (this._paused) return;
-    const delay = 2200 + Math.random() * 2000;
-    this._ambTimer = setTimeout(() => {
-      this.playAmbientCue();
-      this.scheduleAmbient();
-    }, delay);
-  },
-
-  playAmbientCue() {
+  playAmbientCue(t = this.ctx && this.ctx.currentTime) {
     if (!this.ctx || this.muted) return;
-    const theme = this.getRegionTheme(this.activeRegion);
+    const theme = this._musicTheme();
     const kind = theme.ambient;
-    const t = this.ctx.currentTime;
 
     if (kind === 'ocean') {
       // Unmistakable rolling coastal surf wave wash onto Twilight Basalt Coast
-      this.noiseBurst(420, 0.7, 'lowpass', 2.6, 0.062, 0, 0.85);
-      this.noiseBurst(1180, 0.9, 'bandpass', 1.6, 0.028, 0.55, 0.45);
+      this.noiseBurst(420, 0.7, 'lowpass', 2.6, 0.062, 0, 0.85, t);
+      this.noiseBurst(1180, 0.9, 'bandpass', 1.6, 0.028, 0.55, 0.45, t);
     } else if (kind === 'forest') {
       // Crisp woodland canopy breeze + bright playful songbird/firefly twinkles (D6 -> E6)
-      this.noiseBurst(940, 1.4, 'bandpass', 1.5, 0.030, 0, 0.48);
+      this.noiseBurst(940, 1.4, 'bandpass', 1.5, 0.030, 0, 0.48, t);
       if (Math.random() < 0.72) {
         this.bling(1174.66, t + 0.10, 0.040, 0.18, 'sine');
         this.bling(1318.51, t + 0.22, 0.036, 0.28, 'sine');
       }
     } else if (kind === 'meadow') {
       // Bright sunlit meadow breeze + joyful skylark chirp (G6 -> A6 -> C7)
-      this.noiseBurst(700, 1.0, 'bandpass', 1.4, 0.026, 0, 0.44);
+      this.noiseBurst(700, 1.0, 'bandpass', 1.4, 0.026, 0, 0.44, t);
       if (Math.random() < 0.70) {
         this.bling(1567.98, t + 0.08, 0.036, 0.14, 'sine');
         this.bling(1760.00, t + 0.18, 0.036, 0.14, 'sine');
@@ -606,17 +711,17 @@ const Sound = {
       }
     } else if (kind === 'canyon') {
       // Warm resonant desert canyon wind howl
-      this.noiseBurst(1180, 3.6, 'bandpass', 2.2, 0.038, 0, 0.70);
+      this.noiseBurst(1180, 3.6, 'bandpass', 2.2, 0.038, 0, 0.70, t);
     } else if (kind === 'alpine') {
       // Crisp icy high-altitude Frostpeak gale + shimmering wind-chime glints
-      this.noiseBurst(1950, 3.0, 'bandpass', 2.3, 0.042, 0, 0.72);
+      this.noiseBurst(1950, 3.0, 'bandpass', 2.3, 0.042, 0, 0.72, t);
       if (Math.random() < 0.65) {
         this.bling(1567.98, t + 0.25, 0.030, 0.65, 'sine');
         this.bling(1760.00, t + 0.42, 0.024, 0.72, 'sine');
       }
     } else if (kind === 'sunken') {
       // Deep underwater current swell + signature rising harmonic bubble triad (C5 -> E5 -> G5 -> C6)
-      this.noiseBurst(320, 0.8, 'lowpass', 2.1, 0.052, 0, 0.65);
+      this.noiseBurst(320, 0.8, 'lowpass', 2.1, 0.052, 0, 0.65, t);
       if (Math.random() < 0.78) {
         this.bling(523.25, t + 0.08, 0.038, 0.16, 'sine');
         this.bling(659.25, t + 0.18, 0.036, 0.18, 'sine');
@@ -625,7 +730,7 @@ const Sound = {
       }
     } else {
       // Star Sanctuary gentle starlight night breeze
-      this.noiseBurst(540, 1.0, 'lowpass', 1.8, 0.024, 0, 0.55);
+      this.noiseBurst(540, 1.0, 'lowpass', 1.8, 0.024, 0, 0.55, t);
     }
   },
 
@@ -722,9 +827,9 @@ const Sound = {
     return buf;
   },
 
-  noiseBurst(freq, q, filterType, duration, volume, delay = 0, attack = 0.012) {
+  noiseBurst(freq, q, filterType, duration, volume, delay = 0, attack = 0.012, at = this.ctx && this.ctx.currentTime) {
     if (!this.ctx || this.muted) return;
-    const t = this.ctx.currentTime + delay;
+    const t = at + delay;
     const src = this.ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer();
     if (duration > 1.5) src.loop = true;

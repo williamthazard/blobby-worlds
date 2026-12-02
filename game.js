@@ -3640,6 +3640,12 @@ let currentRegion = (typeof Regions !== 'undefined' && Regions && Regions.region
   ? Regions.regionAt(P.x, P.z)
   : { id: 'sanctuary', name: 'Star Sanctuary', subtitle: '' };
 let regionBannerTimer = null;
+// Story 009: the music follows the player's region only after they have stayed in it this long,
+// so walking a border or cutting a corner does not flip it; the wilds keep the current theme.
+const MUSIC_HOLD_SECONDS = 5;
+let musicRegionId = null;   // the region the music is set to (or turning into)
+let musicPendingId = null;  // a region the player is in but the music has not followed yet
+let musicPendingT = 0;      // seconds of game time spent in musicPendingId
 let lastRegionBannerAt = -9999;
 let secretsFound = 0;
 let moteAcc = 0;
@@ -3740,9 +3746,19 @@ function updateRegionsAndDiscovery(dt, nowTime) {
       if (reg && (!currentRegion || reg.id !== currentRegion.id)) {
         currentRegion = reg;
         showRegionBanner(reg);
-        if (typeof Sound !== 'undefined' && typeof Sound.setRegion === 'function') {
-          Sound.setRegion(reg.id);
+      }
+      if (reg && reg.id !== 'wilds' && reg.id !== musicRegionId) {
+        if (reg.id !== musicPendingId) { musicPendingId = reg.id; musicPendingT = 0; }
+        musicPendingT += dt;
+        if (musicPendingT >= MUSIC_HOLD_SECONDS) {
+          musicRegionId = reg.id;
+          musicPendingId = null;
+          if (typeof Sound !== 'undefined' && typeof Sound.setRegion === 'function') {
+            Sound.setRegion(reg.id);
+          }
         }
+      } else {
+        musicPendingId = null;
       }
     }
 
@@ -4556,7 +4572,8 @@ function beginGame() {
     document.body.classList.toggle('game-started', true);
   }
   if (typeof Sound !== 'undefined' && typeof Sound.setRegion === 'function' && currentRegion) {
-    Sound.setRegion(currentRegion.id);
+    musicRegionId = Sound.setRegion(currentRegion.id);
+    musicPendingId = null;
   }
   Sound.start();
   renderHeartsUI();
