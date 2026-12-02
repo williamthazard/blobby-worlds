@@ -992,7 +992,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
 
   const scripts = [...html.matchAll(/<script\s+src="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(scripts, [
-    'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js',
+    'vendor/three.min.js',
     'vendor/GLTFLoader.js',
     'vendor/SkeletonUtils.js',
     'audio.js',
@@ -1008,6 +1008,16 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'enemies.js',
     'game.js',
   ]);
+  assert.ok(scripts.every(u => !/^https?:/.test(u)), 'no remote scripts');
+  const three = fs.readFileSync(new URL('../vendor/three.min.js', import.meta.url), 'utf8');
+  assert.ok(three.includes('const e="128"'), 'vendored three.js must be r128');
+
+  // Players see "Lock-on", never "Z-Target" (comments may keep the old term)
+  const visible = html.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--[\s\S]*?-->/g, '');
+  assert.ok(!/z-?target/i.test(visible), 'no Z-Target in player-visible text');
+  assert.ok(html.includes('<span class="ctrlDesc">Lock-on</span>'), 'controls row reads Lock-on');
+  assert.ok(html.includes('Lock-on: Tab / Right-Click'), 'start screen line reads Lock-on');
+  assert.ok(html.includes('aria-label="Toggle lock-on"'), 'touch Lock button label reads Toggle lock-on');
 });
 
 test('game.js exposes window.__GAME_DEBUG__, wires Physics/Models, and toggles quality button', () => {
@@ -1208,6 +1218,45 @@ test('lightTotem enforces cooldown without double-spawning and stops spawning at
   for (let k = 1; k <= 20; k++) rafQueue[rafQueue.length - 1](6000 + k * 40);
   assert.equal(dbg.getTotem() === null, true, 'totem must not respawn once lit >= 8');
   assert.equal(countTotemsInScene(), 0, 'scene must have 0 totems at 8/8');
+});
+
+test('ending card stays hidden until 8/8, then shows once with stats and dismisses cleanly', () => {
+  const { dbg, doc, rafQueue } = loadGameHarness({ hash: '#test' });
+  const overlay = doc.getElementById('endOverlay');
+  const stats = doc.getElementById('endStats');
+
+  for (let n = 1; n < 8; n++) {
+    dbg.lightTotem();
+    rafQueue[rafQueue.length - 1](1000 + n * 500 + 30);
+    for (let k = 1; k <= 8; k++) rafQueue[rafQueue.length - 1](1000 + n * 500 + 30 + k * 40);
+  }
+  assert.equal(overlay.classList.contains('show'), false, 'no ending card after 7 lights');
+  assert.equal(dbg.isEndingShown(), false);
+
+  dbg.lightTotem(); // 8th totem; the 2.5 s timer is a no-op stub in this harness
+  assert.equal(dbg.isEndingShown(), false, 'card waits for the 2.5 s timer');
+
+  dbg.showEnding(); // stands in for the timer firing
+  assert.equal(overlay.classList.contains('show'), true, 'ending card shows at 8/8');
+  assert.equal(overlay.inert, false, 'shown card is interactive');
+  assert.match(stats.textContent, /^Friends \d+ · Secrets 0\/6 · Time \d+:\d{2}$/, 'stats line format');
+
+  dbg.hideEnding();
+  assert.equal(overlay.classList.contains('show'), false, 'dismiss hides the card');
+  assert.equal(overlay.inert, true, 'hidden card is inert');
+  assert.equal(Number(doc.getElementById('litCount').textContent), 8, 'lit stays 8 after dismiss');
+
+  dbg.showEnding(); // a second trigger must not re-show it
+  assert.equal(overlay.classList.contains('show'), false, 'ending card never shows twice');
+  assert.equal(dbg.isEndingShown(), false);
+});
+
+test('a key held when the ending card opens is dropped, so it is not stuck after the card closes', () => {
+  const { dbg, win } = loadGameHarness({ hash: '#test' });
+  win.dispatchEvent({ type: 'keydown', code: 'KeyW', key: 'w', repeat: false, preventDefault() {} });
+  assert.equal(dbg.Physics.keys.KeyW, true, 'W is held before the card');
+  dbg.showEnding(); // the card swallows the keyup that would release W
+  assert.ok(!dbg.Physics.keys.KeyW, 'opening the card drops held keys');
 });
 
 test('magnetized uphill stars never stall above player head and Controls HUD panel toggles cleanly', () => {
@@ -2543,4 +2592,60 @@ test('first-person view (V) keeps the point-light count constant, so no shader r
   pressV();
   assert.equal(dbg.player.visible, true);
   assert.equal(visibleLights(), before);
+});
+
+// ---------- Pause feature (game.js setPaused; P / Esc / Pause & Resume buttons) ----------
+const pressKey = (win, code, key) => win.dispatchEvent({ type: 'keydown', code, key, repeat: false, preventDefault() {} });
+
+test('P toggles pause and shows the Paused overlay; P again resumes', () => {
+  const { dbg, win, doc } = loadGameHarness({ hash: '#test' });
+  const overlay = doc.getElementById('pauseOverlay');
+  assert.equal(dbg.isPaused(), false, 'starts unpaused');
+  pressKey(win, 'KeyP', 'p');
+  assert.equal(dbg.isPaused(), true, 'P pauses a started game');
+  assert.equal(overlay.classList.contains('show'), true, 'the Paused overlay shows');
+  pressKey(win, 'KeyP', 'p');
+  assert.equal(dbg.isPaused(), false, 'P again resumes');
+  assert.equal(overlay.classList.contains('show'), false, 'the overlay hides on resume');
+});
+
+test('a paused frame does not move the player; the first frame after resume does', () => {
+  const { dbg, win, rafQueue } = loadGameHarness({ hash: '#test' });
+  let t = 1000;
+  const frame = () => rafQueue[rafQueue.length - 1](t += 1000 / 60);
+  pressKey(win, 'KeyP', 'p');
+  dbg.P.y = 30; // airborne, so gravity moves it while unpaused
+  for (let i = 0; i < 30; i++) frame();
+  assert.equal(dbg.P.y, 30, 'a paused world does not advance');
+  pressKey(win, 'KeyP', 'p');
+  frame();
+  assert.ok(dbg.P.y < 30, 'play resumes and gravity acts again');
+});
+
+test('Escape with the controls panel open only closes the panel and does not pause', () => {
+  const { dbg, win, doc } = loadGameHarness({ hash: '#test' });
+  pressKey(win, 'KeyH', 'h');
+  assert.equal(doc.getElementById('controlsPanel').classList.contains('open'), true, 'H opens the panel');
+  pressKey(win, 'Escape', 'Escape');
+  assert.equal(doc.getElementById('controlsPanel').classList.contains('open'), false, 'Escape closes the panel');
+  assert.equal(dbg.isPaused(), false, 'that Escape must not pause');
+  pressKey(win, 'Escape', 'Escape');
+  assert.equal(dbg.isPaused(), true, 'Escape with the panel closed pauses');
+});
+
+test('pausing before the game has started does nothing', () => {
+  const { dbg, win } = loadGameHarness({ hash: '' });
+  pressKey(win, 'KeyP', 'p');
+  assert.equal(dbg.isPaused(), false, 'setPaused is a no-op before Begin');
+});
+
+test('mouse wheel zoom is ignored while paused and works again after resume', () => {
+  const { dbg, win } = loadGameHarness({ hash: '#test' });
+  pressKey(win, 'KeyP', 'p');
+  const paused0 = dbg.Physics.camDist;
+  win.dispatchEvent({ type: 'wheel', deltaY: 100, preventDefault() {} });
+  assert.equal(dbg.Physics.camDist, paused0, 'wheel must not zoom while paused');
+  pressKey(win, 'KeyP', 'p');
+  win.dispatchEvent({ type: 'wheel', deltaY: 100, preventDefault() {} });
+  assert.notEqual(dbg.Physics.camDist, paused0, 'wheel zooms again after resume');
 });

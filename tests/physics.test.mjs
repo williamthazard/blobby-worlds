@@ -215,6 +215,35 @@ test('computeCameraDistance keeps full desired distance on flat open terrain', (
   assert.equal(dist, 10);
 });
 
+// Tree canopy occlusion (story-001)
+const canopyTree = { x: 0, z: 5, r: 0.4, topY: 10, canopyY0: 5, canopyR: 3, standable: false };
+test('computeCameraDistance: canopy between focus and camera shortens distance', () => {
+  const Ph = loadPhysics();
+  const d = Ph.computeCameraDistance({ x: 0, y: 7, z: 0 }, { x: 0, y: 0, z: -1 }, 10, () => 0, [canopyTree]);
+  assert.ok(d < 5, `got ${d}`);
+});
+test('computeCameraDistance: ray under the canopy is not blocked', () => {
+  const Ph = loadPhysics();
+  const d = Ph.computeCameraDistance({ x: 0, y: 2, z: 0 }, { x: 0, y: 0, z: -1 }, 10, () => 0, [canopyTree]);
+  assert.equal(d, 10);
+});
+test('computeCameraDistance: focus inside canopy ignores it', () => {
+  const Ph = loadPhysics();
+  const d = Ph.computeCameraDistance({ x: 0, y: 7, z: 5 }, { x: 0, y: 0, z: -1 }, 10, () => 0, [canopyTree]);
+  assert.equal(d, 10);
+});
+test('computeCameraDistance: cone narrows so a high ray passes near the top', () => {
+  const Ph = loadPhysics();
+  const f = { x: 1, y: 9.5, z: 0 };
+  const dir = { x: 0, y: 0, z: -1 };
+  assert.equal(Ph.computeCameraDistance(f, dir, 10, () => 0, [{ ...canopyTree, canopyCone: true }]), 10);
+  assert.ok(Ph.computeCameraDistance(f, dir, 10, () => 0, [canopyTree]) < 5);
+});
+test('computeCameraDistance: 4-argument call is unchanged', () => {
+  const Ph = loadPhysics();
+  assert.equal(Ph.computeCameraDistance({ x: 0, y: 7, z: 0 }, { x: 0, y: 0, z: -1 }, 10, () => 0), 10);
+});
+
 // 4. Coyote time (0.12s grace) & jump buffer (0.12s pre-landing)
 test('coyote time allows jumping within 0.12s after walking off a ledge', () => {
   const Vec3 = makeVec3Class();

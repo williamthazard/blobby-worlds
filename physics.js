@@ -213,6 +213,7 @@ const Physics = (() => {
   const _stepOut = { x: 0, z: 0, sliding: false, slideVx: 0, slideVz: 0, blocked: false, blockNx: 0, blockNz: 0 };
   const _colOut = { x: 0, z: 0, hit: false };
   const _colliderBuf = [];
+  const _camColliderBuf = []; // tree canopies near the camera ray
   const _reticleOut = { visible: false, x: 0, y: 0, scale: 1 };
   const _inDir = { x: 0, z: 0 };
   const _prevPose = {
@@ -431,11 +432,29 @@ const Physics = (() => {
     return out;
   }
 
+  const _camCanopyBuf = []; // canopies not containing the camera focus
+
+  function inCanopyVol(c, x, y, z) {
+    if (y <= c.canopyY0 || y >= c.topY) return false;
+    const r = c.canopyCone ? c.canopyR * (c.topY - y) / (c.topY - c.canopyY0) : c.canopyR;
+    return Math.hypot(x - c.x, z - c.z) < r;
+  }
+
+  function inCanopy(x, y, z) {
+    for (let k = 0; k < _camCanopyBuf.length; k++) {
+      if (inCanopyVol(_camCanopyBuf[k], x, y, z)) return true;
+    }
+    return false;
+  }
+
   /**
    * 6-sample terrain ray-march from focus along -dir to keep the camera
    * from dipping into intervening ridges or cliffs.
+   * Optional `colliders`: samples inside a tree canopy volume (c.canopyY0..c.topY,
+   * radius c.canopyR, narrowing to a point at topY if c.canopyCone) also block.
+   * Canopies containing the focus point are ignored; colliders without canopyR too.
    */
-  function computeCameraDistance(focus, dir, desiredDist, heightFn) {
+  function computeCameraDistance(focus, dir, desiredDist, heightFn, colliders) {
     if (desiredDist <= 0) return 0;
     const hFn = heightFn || (typeof heightAt === 'function' ? heightAt : defaultHeightZero);
     const dLen = Math.hypot(dir.x, dir.y, dir.z) || 1;
@@ -444,6 +463,13 @@ const Physics = (() => {
     const dz = dir.z / dLen;
     const minDist = Math.min(desiredDist, 0.9);
     let prevClear = 0;
+    // keep only canopies that do not contain the focus (once per call, no allocation)
+    let nc = 0;
+    for (let k = 0; colliders && k < colliders.length; k++) {
+      const c = colliders[k];
+      if (c.canopyR && !inCanopyVol(c, focus.x, focus.y, focus.z)) _camCanopyBuf[nc++] = c;
+    }
+    _camCanopyBuf.length = nc;
 
     for (let i = 0; i < 6; i++) {
       const t = 0.2 + (i / 5) * 0.8;
@@ -451,7 +477,7 @@ const Physics = (() => {
       const sx = focus.x - dx * d;
       const sy = focus.y - dy * d;
       const sz = focus.z - dz * d;
-      if (sy < hFn(sx, sz) + 0.65) {
+      if (sy < hFn(sx, sz) + 0.65 || inCanopy(sx, sy, sz)) {
         let lo = i === 0 ? Math.min(minDist, d * 0.5) : prevClear;
         let hi = d;
         for (let b = 0; b < 5; b++) {
@@ -459,7 +485,7 @@ const Physics = (() => {
           const mx = focus.x - dx * mid;
           const my = focus.y - dy * mid;
           const mz = focus.z - dz * mid;
-          if (my < hFn(mx, mz) + 0.65) {
+          if (my < hFn(mx, mz) + 0.65 || inCanopy(mx, my, mz)) {
             hi = mid;
           } else {
             lo = mid;
@@ -948,10 +974,11 @@ const Physics = (() => {
   }
 
   function onKeyDown(e) {
+    // Gate before preventDefault so a paused game leaves Tab/Space free (Tab to Resume, Space on a focused button).
+    if (!isStarted()) return;
     if (PREVENT_KEYS[e.code] && typeof e.preventDefault === 'function') {
       e.preventDefault();
     }
-    if (!isStarted()) return;
     if (e.code === 'KeyF' && !e.repeat) {
       if (typeof callbacks.onShoot === 'function') {
         const res = callbacks.onShoot();
@@ -1004,7 +1031,7 @@ const Physics = (() => {
   }
 
   function onMouseMove(e) {
-    if (!mouse.down || mouse.button !== 0) return;
+    if (!isStarted() || !mouse.down || mouse.button !== 0) return;
     const dx = e.clientX - mouse.lastX;
     const dy = e.clientY - mouse.lastY;
     mouse.moved += Math.abs(dx) + Math.abs(dy);
@@ -1151,6 +1178,7 @@ const Physics = (() => {
   }
 
   function onWheel(e) {
+    if (!isStarted()) return;
     camDist = clamp(camDist + e.deltaY * 0.01, 4.5, 18);
   }
 
@@ -2053,7 +2081,9 @@ const Physics = (() => {
       _camFocus.set(P.x, P.y + 1.75, P.z);
       _camDir.set(Math.sin(camYaw) * 0.96, -0.26, Math.cos(camYaw) * 0.96).normalize();
 
-      const safeDist = computeCameraDistance(_camFocus, _camDir, duelDist, hFn);
+      if (typeof getNearbyColliders === 'function') getNearbyColliders(_camFocus.x - _camDir.x * duelDist * 0.5, _camFocus.z - _camDir.z * duelDist * 0.5, duelDist * 0.5 + (typeof MAX_CANOPY_R === 'number' ? MAX_CANOPY_R : 8) + 1, _camColliderBuf);
+      else _camColliderBuf.length = 0;
+      const safeDist = computeCameraDistance(_camFocus, _camDir, duelDist, hFn, _camColliderBuf);
       const distRate = safeDist < effCamDist ? 12 : 5;
       effCamDist += (safeDist - effCamDist) * Math.min(1, dt * distRate);
       const duelKick = camKick;
@@ -2099,7 +2129,9 @@ const Physics = (() => {
     const rayLen = Math.hypot(backX, backY, backZ) || 1;
     _camRayDir.set(backX / rayLen, backY / rayLen, backZ / rayLen);
 
-    const safeDist = computeCameraDistance(_camFocus, _camRayDir, rayLen, hFn);
+    if (typeof getNearbyColliders === 'function') getNearbyColliders(_camFocus.x - _camRayDir.x * rayLen * 0.5, _camFocus.z - _camRayDir.z * rayLen * 0.5, rayLen * 0.5 + (typeof MAX_CANOPY_R === 'number' ? MAX_CANOPY_R : 8) + 1, _camColliderBuf);
+    else _camColliderBuf.length = 0;
+    const safeDist = computeCameraDistance(_camFocus, _camRayDir, rayLen, hFn, _camColliderBuf);
     const distRate = safeDist < effCamDist ? 14 : 5;
     effCamDist += (safeDist - effCamDist) * Math.min(1, dt * distRate);
     const kickPull = camKick;
@@ -2748,6 +2780,7 @@ const Physics = (() => {
     init,
     setTouchMove,
     setTouchJump,
+    clearInput: onBlur, // Pause: drops held keys, mouse-drag and touch sticks
     orbitCamera,
     resolveColliders,
     getSupportHeight,

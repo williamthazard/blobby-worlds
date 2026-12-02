@@ -60,6 +60,8 @@ function pickUniqueCritterName(sp) {
 
 let unlockedLand = 3; // grows as totems are lit
 let started = false;
+// Pause feature: while true the loop early-returns and inputs are ignored (see setPaused).
+let paused = false;
 
 const P = Physics.P;
 const AIR_MAX = Physics.AIR_MAX;
@@ -3493,6 +3495,52 @@ function updateTotem(dt, nowTime) {
   }
 }
 
+// One-time ending card shown after 8/8 lit. endingShown guards the lightTotem trigger;
+// endingDone guards showEnding so the card never appears a second time in a session.
+let endingShown = false;
+let endingDone = false;
+let endingShownNow = false;
+let playSec = 0; // real seconds of play; `time` advances by the capped dt and undercounts on slow devices
+const ENDING_SECRET_TOTAL = 6;
+const endOverlayEl = document.getElementById('endOverlay');
+const endBtnEl = document.getElementById('endBtn');
+const endStatsEl = document.getElementById('endStats');
+
+function formatPlayTime(sec) {
+  const s = Math.floor(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function setEndingVisible(open) {
+  if (!endOverlayEl || !endOverlayEl.classList) return;
+  endOverlayEl.classList.toggle('show', open);
+  endOverlayEl.inert = !open;
+  if (endOverlayEl.setAttribute) endOverlayEl.setAttribute('aria-hidden', String(!open));
+}
+
+function showEnding() {
+  if (!started || endingDone) return;
+  // wait out a death or a pause (pause exists once the pause feature is merged)
+  if (P.dead || (typeof paused !== 'undefined' && paused)) { setTimeout(showEnding, 1000); return; } // wait for respawn; do not cover the death overlay
+  endingDone = true;
+  endingShownNow = true;
+  if (endStatsEl) {
+    endStatsEl.textContent = `Friends ${followers.length} · Secrets ${secretsFound}/${ENDING_SECRET_TOTAL} · Time ${formatPlayTime(playSec)}`;
+  }
+  setEndingVisible(true);
+  // the card swallows key releases, so drop held keys now or they stay held after it closes
+  if (typeof Physics.clearInput === 'function') Physics.clearInput();
+  // shortcut: the world keeps running behind the card, upgrade to a pause later
+  if (endBtnEl && endBtnEl.focus) endBtnEl.focus({ preventScroll: true });
+}
+
+function hideEnding() {
+  if (!endingShownNow) return;
+  endingShownNow = false;
+  setEndingVisible(false);
+  if (endBtnEl && endBtnEl.blur) endBtnEl.blur();
+}
+
 function lightTotem() {
   if (!totem) return;
   stars = Math.max(0, stars - totem.need);
@@ -3527,11 +3575,12 @@ function lightTotem() {
     : null;
   toast(
     done
-      ? 'The sky blazes with all 8 constellations! Daylight returns to every realm!'
+      ? 'The sky blazes with all 8 constellations!'
       : nextStep
         ? `${constellationNameFor(lit)} relights! (${lit}/${DAY_SKY_MAX_LIT}) ${nextStep.hint}`
         : `${constellationNameFor(lit)} relights! Look up - the world grows brighter. (${lit} of ${DAY_SKY_MAX_LIT})`
   );
+  if (done && !endingShown) { endingShown = true; setTimeout(showEnding, 2500); }
   questEvent('totem');
   clearTotemCollider();
   const totemLight = totem.mesh.children.find((c) => c.isPointLight);
@@ -3877,12 +3926,69 @@ if (closeControlsBtn && controlsPanel) {
 }
 if (typeof addEventListener === 'function' && controlsPanel) {
   addEventListener('keydown', e => {
-    if (e.repeat) return;
+    // the ending card owns the keys while it is up, except while paused (P and Escape resume)
+    if (e.repeat || (endingShownNow && !(typeof paused !== 'undefined' && paused))) return;
     if (e.code === 'KeyH' || e.key === '?') {
       setControlsOpen(!controlsPanel.classList.contains('open'));
+    } else if (e.code === 'KeyP' || (e.code === 'Escape' && !controlsPanel.classList.contains('open'))) {
+      setPaused(!paused);
     } else if (e.code === 'Escape' && controlsPanel.classList.contains('open')) {
       setControlsOpen(false);
     }
+  });
+}
+if (endBtnEl) endBtnEl.addEventListener('click', hideEnding);
+if (typeof addEventListener === 'function') {
+  // Capture phase on window runs before physics and controls listeners, so the card owns the keyboard while up.
+  const endingKeyHandler = e => {
+    // stand aside while paused, so P and Escape reach the Paused screen above the card
+    if (!endingShownNow || (typeof paused !== 'undefined' && paused)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.type === 'keydown' && !e.repeat && (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ')) hideEnding();
+  };
+  addEventListener('keydown', endingKeyHandler, true);
+  addEventListener('keyup', endingKeyHandler, true);
+}
+
+// ---------- Pause (feature: P / Esc / Pause button / Resume button; auto-pause on tab hide) ----------
+const pauseOverlayEl = document.getElementById('pauseOverlay');
+const pauseBtnEl = document.getElementById('pauseBtn');
+const resumeBtnEl = document.getElementById('resumeBtn');
+// Single entry point for every pause source. No-op before Begin, and when the state is unchanged.
+function setPaused(next) {
+  const want = !!next;
+  if (want === paused) return;
+  if (want && !started) return;
+  paused = want;
+  if (document.body && document.body.classList) document.body.classList.toggle('paused', paused);
+  if (pauseOverlayEl) {
+    if (pauseOverlayEl.classList) pauseOverlayEl.classList.toggle('show', paused);
+    pauseOverlayEl.inert = !paused; // hidden overlay is neither clickable nor focusable
+    if (pauseOverlayEl.setAttribute) pauseOverlayEl.setAttribute('aria-hidden', paused ? 'false' : 'true');
+  }
+  if (pauseBtnEl) pauseBtnEl.textContent = paused ? 'Resume (P)' : 'Pause (P)';
+  if (typeof Sound !== 'undefined') {
+    if (paused) Sound.pause(); else Sound.resume();
+  }
+  if (paused) {
+    // Focus Resume so Space/Enter cannot re-trigger the Pause button that was just clicked.
+    if (resumeBtnEl && resumeBtnEl.focus) resumeBtnEl.focus({ preventScroll: true });
+    if (typeof Physics.setTouchMove === 'function') {
+      Physics.setTouchMove(0, 0, false);
+      if (typeof Physics.setTouchJump === 'function') Physics.setTouchJump(false);
+    }
+    if (typeof Physics.clearInput === 'function') Physics.clearInput(); // drops held keys and mouse-drag
+  } else if (document.activeElement && document.activeElement.blur) {
+    document.activeElement.blur(); // no button left focused, so a stray Space cannot click it
+  }
+}
+if (pauseBtnEl) pauseBtnEl.addEventListener('click', () => setPaused(!paused));
+if (resumeBtnEl) resumeBtnEl.addEventListener('click', () => setPaused(false));
+if (typeof document !== 'undefined' && document.addEventListener) {
+  // Hiding the tab pauses; returning does NOT resume (the Paused screen waits for the player).
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) setPaused(true);
   });
 }
 
@@ -4221,7 +4327,7 @@ bindTouchBtn('touchLock', () => { if (!P.dead) Physics.toggleLockOn(); });
 let firstPersonLightStandIn = null;
 
 Physics.init(renderer.domElement, {
-  isStarted: () => started,
+  isStarted: () => started && !paused,
   onShoot: shoot,
   onMelee: meleeAttack,
   onPlungeImpact: handlePlungeImpact,
@@ -4306,7 +4412,8 @@ function loop(now) {
   requestAnimationFrame(loop);
   const frameSec = (now - lastTime) / 1000;
   const dt = Math.min(frameSec, 0.05);
-  lastTime = now;
+  lastTime = now; // keeps ticking while paused, so resume has no dt jump
+  if (paused) return; // nothing moves or renders; watchdog never sees the pause
   // Uncapped time: dt tops out at 0.05s (20 FPS), above the watchdog's threshold
   if (started) perfWatchdog.tick(frameSec);
   if (!started) {
@@ -4315,6 +4422,7 @@ function loop(now) {
     return;
   }
   time += dt;
+  playSec += Math.min(frameSec, 1);
 
   if (hitStopT > 0) {
     hitStopT = Math.max(0, hitStopT - dt);
@@ -4477,7 +4585,12 @@ const debugHandle = {
   updateGrassTramplers,
   claimBreathRelic,
   getSecretsFound: () => secretsFound,
+  isEndingShown: () => endingShownNow,
+  showEnding,
+  hideEnding,
   getCurrentRegion: () => currentRegion,
+  isPaused: () => paused,
+  setPaused,
   aquaticCritters,
   worldLandmarks: typeof worldLandmarks !== 'undefined' ? worldLandmarks : null,
 };

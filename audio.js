@@ -8,6 +8,11 @@
 // star shots, lock-on, hearts) remains 100% on-key in every realm!
 // ============================================================
 
+// Pause feature: ctx.suspend()/resume() return promises that can reject; a rejected resume must not be unhandled.
+function swallowRejection(p) {
+  if (p && typeof p.catch === 'function') p.catch(() => {});
+}
+
 const Sound = {
   ctx: null,
   master: null,   // volume
@@ -23,6 +28,7 @@ const Sound = {
   _pluckTimer: null,
   _beatTimer: null,
   _ambTimer: null,
+  _paused: false,        // Pause feature: true while pause() holds the music loops stopped
 
   // Legacy defaults preserved (C Ionian — Star Sanctuary)
   chords: [
@@ -210,7 +216,7 @@ const Sound = {
     this.phraseLeft = 4;
     this.beatIndex = 0;
     this.barIndex = 0;
-    if (this.ctx && !this.muted) {
+    if (this.ctx && !this.muted && !this._paused) {
       if (typeof clearTimeout === 'function') {
         if (this._chordTimer) clearTimeout(this._chordTimer);
         if (this._beatTimer) clearTimeout(this._beatTimer);
@@ -252,6 +258,30 @@ const Sound = {
     this.scheduleAmbient();
   },
 
+  // Pause feature (game.js setPaused): stop music loops and suspend the context.
+  // Idempotent; no-op before start() so a stale flag cannot leak into the first run.
+  pause() {
+    if (!this.ctx || this._paused) return;
+    this._paused = true;
+    if (typeof clearTimeout === 'function') {
+      clearTimeout(this._chordTimer);
+      clearTimeout(this._beatTimer);
+      clearTimeout(this._pluckTimer);
+      clearTimeout(this._ambTimer);
+    }
+    if (typeof this.ctx.suspend === 'function') swallowRejection(this.ctx.suspend());
+  },
+
+  // Re-arms each loop exactly once. schedulePluck has no start call site, so it is not re-armed here.
+  resume() {
+    if (!this._paused) return;
+    this._paused = false;
+    if (typeof this.ctx.resume === 'function') swallowRejection(this.ctx.resume());
+    this.scheduleChord();
+    this.scheduleBeat();
+    this.scheduleAmbient();
+  },
+
   toggle() {
     this.muted = !this.muted;
     if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.56, this.ctx.currentTime, 0.1);
@@ -280,6 +310,7 @@ const Sound = {
   },
 
   scheduleChord() {
+    if (this._paused) return;
     const theme = this.getRegionTheme(this.activeRegion);
     this._chordTimer = setTimeout(() => {
       this.playChord();
@@ -304,6 +335,7 @@ const Sound = {
   },
 
   scheduleBeat() {
+    if (this._paused) return;
     const theme = this.getRegionTheme(this.activeRegion);
     const ms = theme.stepMs || 320;
     this._beatTimer = setTimeout(() => {
@@ -515,6 +547,7 @@ const Sound = {
   },
 
   schedulePluck() {
+    if (this._paused) return;
     const theme = this.getRegionTheme(this.activeRegion);
     const phraseRest = this.phraseLeft <= 0 ? 1100 + Math.random() * 900 : 0;
     if (this.phraseLeft <= 0) this.phraseLeft = 3 + Math.floor(Math.random() * 4);
@@ -538,6 +571,7 @@ const Sound = {
   },
 
   scheduleAmbient() {
+    if (this._paused) return;
     const delay = 2200 + Math.random() * 2000;
     this._ambTimer = setTimeout(() => {
       this.playAmbientCue();
