@@ -653,8 +653,8 @@ function makeMockDocument({ withCanvas = false } = {}) {
       },
       getListeners: (ev) => listeners[ev] || [],
       getBoundingClientRect: () => el._rect || { left: 20, top: 400, width: 120, height: 120 },
-      click: () => {
-        for (const entry of (listeners.click || [])) entry.fn({ target: el });
+      click: (extra) => {
+        for (const entry of (listeners.click || [])) entry.fn({ target: el, ...extra });
       },
     };
     elements.set(id, el);
@@ -2648,4 +2648,86 @@ test('mouse wheel zoom is ignored while paused and works again after resume', ()
   pressKey(win, 'KeyP', 'p');
   win.dispatchEvent({ type: 'wheel', deltaY: 100, preventDefault() {} });
   assert.notEqual(dbg.Physics.camDist, paused0, 'wheel zooms again after resume');
+});
+
+// ---------- Mouse capture (story-006) ----------
+function lockHarness() {
+  const h = loadGameHarness({ hash: '#test' });
+  const canvas = h.dbg.renderer.domElement;
+  const log = { requests: 0, exits: 0, rejectRequest: false };
+  h.doc.pointerLockElement = null;
+  canvas.requestPointerLock = () => { log.requests++; h.doc.pointerLockElement = canvas; return log.rejectRequest ? Promise.reject(new Error('no')) : undefined; };
+  h.doc.exitPointerLock = () => { log.exits++; h.doc.pointerLockElement = null; };
+  const changed = () => h.doc.dispatchEvent({ type: 'pointerlockchange' });
+  const mouse = (type, button = 0, pointerType = 'mouse') => {
+    for (const t of type === 'mousedown' ? ['pointerdown', 'mousedown'] : [type]) {
+      for (const fn of (canvas.listeners[t] || [])) fn({ button, pointerType, clientX: 10, clientY: 10, preventDefault() {} });
+    }
+  };
+  return { ...h, canvas, log, changed, mouse };
+}
+
+test('Esc that frees the cursor does not pause, in either event order; Esc with a free cursor still pauses', () => {
+  const a = lockHarness();
+  a.mouse('mousedown'); // captures
+  assert.equal(a.log.requests, 1);
+  a.doc.pointerLockElement = null; a.changed(); // lock released first
+  pressKey(a.win, 'Escape', 'Escape');
+  assert.equal(a.dbg.isPaused(), false, 'change-then-keydown: keeps running');
+  pressKey(a.win, 'Escape', 'Escape');
+  assert.equal(a.dbg.isPaused(), true, 'the next Esc pauses as today');
+  const b = lockHarness();
+  b.mouse('mousedown');
+  pressKey(b.win, 'Escape', 'Escape'); // keydown while still locked
+  assert.equal(b.dbg.isPaused(), false, 'keydown-then-change: keeps running');
+});
+
+test('the capturing click does not strike; the next locked click does; pause frees the cursor; a rejected lock is swallowed', () => {
+  const h = lockHarness();
+  h.log.rejectRequest = true;
+  let strikes = 0;
+  h.dbg.Physics.startMelee = () => { strikes++; return 0; };
+  const click = () => { h.mouse('mousedown'); h.win.dispatchEvent({ type: 'mouseup', button: 0 }); };
+  click();
+  assert.equal(h.log.requests, 1, 'a click on the free world requests the lock');
+  assert.equal(strikes, 0, 'the capturing click does not strike');
+  h.doc.pointerLockElement = h.canvas; // lock granted
+  click();
+  assert.equal(strikes, 1, 'the next click strikes');
+  pressKey(h.win, 'KeyP', 'p');
+  assert.equal(h.log.exits, 1, 'pause releases the cursor');
+  assert.equal(h.dbg.isPaused(), true);
+});
+
+test('Begin and Resume clicks request the lock; touch-type clicks never do; mouse-type does even with touch-ui', () => {
+  const h = lockHarness();
+  h.doc.getElementById('playBtn').click({ pointerType: 'mouse' });
+  assert.equal(h.log.requests, 1, 'Begin captures');
+  pressKey(h.win, 'KeyP', 'p');
+  h.doc.getElementById('resumeBtn').click({ pointerType: 'mouse' });
+  assert.equal(h.log.requests, 2, 'Resume captures');
+  assert.equal(h.dbg.isPaused(), false);
+  const t = lockHarness();
+  t.doc.getElementById('playBtn').click({ pointerType: 'touch' });
+  t.mouse('mousedown', 0, 'touch');
+  assert.equal(t.log.requests, 0, 'taps never lock');
+  t.doc.body.classList.toggle('touch-ui', true);
+  t.mouse('mousedown', 0, 'mouse');
+  assert.equal(t.log.requests, 1, 'a mouse click captures even with touch-ui on');
+});
+
+test('a free click strikes when the lock is refused; the click that captures does not', () => {
+  const h = lockHarness();
+  let strikes = 0;
+  h.dbg.Physics.startMelee = () => { strikes++; return 0; };
+  const click = () => { h.mouse('mousedown'); h.win.dispatchEvent({ type: 'mouseup', button: 0 }); };
+  h.canvas.requestPointerLock = () => { h.log.requests++; return Promise.reject(new Error('no')); };
+  click();
+  assert.equal(strikes, 1, 'refused lock: the click strikes');
+  delete h.canvas.requestPointerLock;
+  click();
+  assert.equal(strikes, 2, 'no requestPointerLock: the click strikes');
+  h.canvas.requestPointerLock = () => { h.doc.pointerLockElement = h.canvas; };
+  click();
+  assert.equal(strikes, 2, 'the click that captured does not strike');
 });

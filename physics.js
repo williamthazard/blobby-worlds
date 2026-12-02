@@ -527,15 +527,25 @@ const Physics = (() => {
     touchJumpHeld = next;
   }
 
+  // Camera radians per pixel: one value for drag, pointer-lock movement and touch look.
+  const LOOK_SENS_X = 0.006;
+  const LOOK_SENS_Y = 0.004;
+  // Some browsers emit one huge movementX/Y when the lock engages; ignore anything past this per event.
+  const LOOK_MAX_STEP_PX = 200;
+
+  function pointerLocked() {
+    return typeof document !== 'undefined' && !!document.pointerLockElement;
+  }
+
   function orbitCamera(dx, dy) {
     const ddx = Number(dx) || 0;
     const ddy = Number(dy) || 0;
     if (firstPerson) {
-      P.facing -= ddx * 0.006;
-      lookPitch = clamp(lookPitch - ddy * 0.004, -1.25, 1.3);
+      P.facing -= ddx * LOOK_SENS_X;
+      lookPitch = clamp(lookPitch - ddy * LOOK_SENS_Y, -1.25, 1.3);
     } else {
-      camYaw -= ddx * 0.006;
-      camPitch = clamp(camPitch - ddy * 0.004, -0.88, 1.25);
+      camYaw -= ddx * LOOK_SENS_X;
+      camPitch = clamp(camPitch - ddy * LOOK_SENS_Y, -0.88, 1.25);
     }
   }
 
@@ -1031,6 +1041,15 @@ const Physics = (() => {
   }
 
   function onMouseMove(e) {
+    if (pointerLocked()) {
+      // Captured: raw movement turns the camera with no button held; it never counts toward a click-vs-drag.
+      if (!isStarted()) return;
+      orbitCamera(
+        clamp(Number(e.movementX) || 0, -LOOK_MAX_STEP_PX, LOOK_MAX_STEP_PX),
+        clamp(Number(e.movementY) || 0, -LOOK_MAX_STEP_PX, LOOK_MAX_STEP_PX)
+      );
+      return;
+    }
     if (!isStarted() || !mouse.down || mouse.button !== 0) return;
     const dx = e.clientX - mouse.lastX;
     const dy = e.clientY - mouse.lastY;

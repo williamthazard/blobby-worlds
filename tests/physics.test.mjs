@@ -1834,3 +1834,60 @@ test('Isolated canvas touch IDs keep camera orbit smooth during joystick + butto
 
 
 
+
+// ---------- Mouse look (story-006): Pointer Lock movementX/Y turns the camera ----------
+function makeLockedPhysics(locked) {
+  const Vec3 = makeVec3Class();
+  const winListeners = new Map();
+  const domListeners = new Map();
+  const doc = { pointerLockElement: locked ? {} : null };
+  const domEl = { addEventListener(t, fn) { domListeners.set(t, fn); }, removeEventListener() {} };
+  const Ph = loadPhysics({
+    THREE: { Vector3: Vec3, MathUtils: { clamp: (v, a, b) => Math.max(a, Math.min(b, v)), smoothstep: (x) => x } },
+    document: doc,
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    Sound: { lockOn: () => {}, step: () => {}, land: () => {}, splash: () => {}, roll: () => {}, jump: () => {} },
+    heightAt: () => 0,
+    terrainNormalAt: (x, z, out) => { out.x = 0; out.y = 1; out.z = 0; return out; },
+    surfaceAt: () => 'grass',
+    getNearbyColliders: (x, z, r, out) => { out.length = 0; return out; },
+    camera: makeMockCamera(Vec3),
+  });
+  const calls = { melees: 0 };
+  Ph.init(domEl, { isStarted: () => true, onMelee: () => { calls.melees++; } });
+  return { Ph, doc, win: winListeners, dom: domListeners, calls };
+}
+
+test('mouse look: while pointer-locked, movement turns the camera with no button held and never strikes', () => {
+  const { Ph, win, calls } = makeLockedPhysics(true);
+  const yaw0 = Ph.camYaw;
+  const pitch0 = Ph.camPitch;
+  win.get('mousemove')({ movementX: 50, movementY: 0 });
+  assert.ok(Ph.camYaw < yaw0 - 0.25, `+movementX must turn the camera, got ${yaw0} -> ${Ph.camYaw}`);
+  win.get('mousemove')({ movementX: 0, movementY: 50 });
+  assert.ok(Ph.camPitch < pitch0 - 0.15, 'movementY must tilt the camera');
+  win.get('mousemove')({ movementX: 0, movementY: -100000 });
+  assert.ok(Ph.camPitch <= 1.25, 'pitch stays clamped');
+  assert.equal(calls.melees, 0, 'moving the mouse never strikes');
+});
+
+test('mouse look: a huge movementX spike is clamped per event', () => {
+  const { Ph, win } = makeLockedPhysics(true);
+  const yaw0 = Ph.camYaw;
+  win.get('mousemove')({ movementX: 5000, movementY: 0 });
+  assert.ok(Math.abs(Ph.camYaw - yaw0) <= 200 * 0.006 + 1e-9, 'spike limited to 200 px');
+});
+
+test('mouse look: a locked left-click (no clientX) strikes; a free mouse still needs drag', () => {
+  const { Ph, win, dom, calls } = makeLockedPhysics(true);
+  dom.get('mousedown')({ button: 0 });
+  win.get('mouseup')({ button: 0 });
+  assert.equal(calls.melees, 1, 'locked left-click strikes');
+  const free = makeLockedPhysics(false);
+  const yaw0 = free.Ph.camYaw;
+  free.win.get('mousemove')({ movementX: 50, clientX: 5, clientY: 5 });
+  assert.equal(free.Ph.camYaw, yaw0, 'no lock and no button: mouse movement does nothing');
+  free.dom.get('mousedown')({ button: 0, clientX: 0, clientY: 0 });
+  free.win.get('mousemove')({ clientX: 50, clientY: 0 });
+  assert.ok(free.Ph.camYaw < yaw0 - 0.25, 'drag still orbits without the lock');
+});

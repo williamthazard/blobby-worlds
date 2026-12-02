@@ -3518,6 +3518,45 @@ function setEndingVisible(open) {
   if (endOverlayEl.setAttribute) endOverlayEl.setAttribute('aria-hidden', String(!open));
 }
 
+// ---------- Mouse capture (Pointer Lock; design/game-brief.md feature 15, story-006) ----------
+// Desktop only. A failed request (embedded frame, Chrome's ~1 s wait after Esc) is ignored: drag still looks.
+function capturePointer(e) {
+  try {
+    // Only a mouse captures. No pointerType (old Safari, keyboard-activated button): fall back to a fine pointer and no touch UI.
+    const t = e && e.pointerType;
+    const mouseLike = t ? t === 'mouse'
+      : !(document.body && document.body.classList.contains('touch-ui')) &&
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(any-pointer: fine)').matches;
+    if (!mouseLike) return;
+    const c = renderer.domElement;
+    if (document.pointerLockElement || !c || typeof c.requestPointerLock !== 'function') return;
+    const r = c.requestPointerLock();
+    if (r && typeof r.catch === 'function') r.catch(() => {});
+  } catch (err) { /* stay in drag mode */ }
+}
+function releasePointer() {
+  try { if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock(); } catch (err) {}
+}
+// Esc that frees the lock: the browser may send the keydown after pointerlockchange, so remember it briefly.
+let lockFreedAt = -1e9;
+function escapeFreedCursor() {
+  const hit = performance.now() - lockFreedAt < 400;
+  lockFreedAt = -1e9;
+  return hit;
+}
+document.addEventListener('pointerlockchange', () => {
+  if (!document.pointerLockElement && !paused && !endingShownNow) lockFreedAt = performance.now();
+});
+// Click on the world while free captures; that click must not strike.
+let swallowCaptureClick = false;
+document.addEventListener('pointerlockerror', () => { swallowCaptureClick = false; });
+renderer.domElement.addEventListener('pointerdown', e => {
+  swallowCaptureClick = false;
+  if (e.button !== 0 || e.pointerType !== 'mouse' || !started || paused || document.pointerLockElement) return;
+  swallowCaptureClick = true;
+  capturePointer(e);
+});
+
 function showEnding() {
   if (!started || endingDone) return;
   // wait out a death or a pause (pause exists once the pause feature is merged)
@@ -3528,6 +3567,7 @@ function showEnding() {
     endStatsEl.textContent = `Friends ${followers.length} · Secrets ${secretsFound}/${ENDING_SECRET_TOTAL} · Time ${formatPlayTime(playSec)}`;
   }
   setEndingVisible(true);
+  releasePointer();
   // the card swallows key releases, so drop held keys now or they stay held after it closes
   if (typeof Physics.clearInput === 'function') Physics.clearInput();
   // shortcut: the world keeps running behind the card, upgrade to a pause later
@@ -3930,6 +3970,8 @@ if (typeof addEventListener === 'function' && controlsPanel) {
     if (e.repeat || (endingShownNow && !(typeof paused !== 'undefined' && paused))) return;
     if (e.code === 'KeyH' || e.key === '?') {
       setControlsOpen(!controlsPanel.classList.contains('open'));
+    } else if (e.code === 'Escape' && (document.pointerLockElement || escapeFreedCursor())) {
+      // this Escape is the one that frees the cursor: the game keeps running
     } else if (e.code === 'KeyP' || (e.code === 'Escape' && !controlsPanel.classList.contains('open'))) {
       setPaused(!paused);
     } else if (e.code === 'Escape' && controlsPanel.classList.contains('open')) {
@@ -3937,7 +3979,7 @@ if (typeof addEventListener === 'function' && controlsPanel) {
     }
   });
 }
-if (endBtnEl) endBtnEl.addEventListener('click', hideEnding);
+if (endBtnEl) endBtnEl.addEventListener('click', e => { hideEnding(); capturePointer(e); });
 if (typeof addEventListener === 'function') {
   // Capture phase on window runs before physics and controls listeners, so the card owns the keyboard while up.
   const endingKeyHandler = e => {
@@ -3972,6 +4014,7 @@ function setPaused(next) {
     if (paused) Sound.pause(); else Sound.resume();
   }
   if (paused) {
+    releasePointer();
     // Focus Resume so Space/Enter cannot re-trigger the Pause button that was just clicked.
     if (resumeBtnEl && resumeBtnEl.focus) resumeBtnEl.focus({ preventScroll: true });
     if (typeof Physics.setTouchMove === 'function') {
@@ -3984,7 +4027,7 @@ function setPaused(next) {
   }
 }
 if (pauseBtnEl) pauseBtnEl.addEventListener('click', () => setPaused(!paused));
-if (resumeBtnEl) resumeBtnEl.addEventListener('click', () => setPaused(false));
+if (resumeBtnEl) resumeBtnEl.addEventListener('click', e => { setPaused(false); capturePointer(e); });
 if (typeof document !== 'undefined' && document.addEventListener) {
   // Hiding the tab pauses; returning does NOT resume (the Paused screen waits for the player).
   document.addEventListener('visibilitychange', () => {
@@ -4329,7 +4372,12 @@ let firstPersonLightStandIn = null;
 Physics.init(renderer.domElement, {
   isStarted: () => started && !paused,
   onShoot: shoot,
-  onMelee: meleeAttack,
+  onMelee: () => {
+    // swallow only the click that really captured the mouse; a refused lock must not eat strikes
+    const swallow = swallowCaptureClick && !!document.pointerLockElement;
+    swallowCaptureClick = false;
+    if (!swallow) meleeAttack();
+  },
   onPlungeImpact: handlePlungeImpact,
   onPlungeTrail: (x, y, z) => burst(x, y, z, 0xffe476, 2, true),
   onFallDamage: (dmg) => damagePlayer(dmg, 'fall'),
@@ -4495,8 +4543,9 @@ requestAnimationFrame(loop);
 
 const playBtn = document.getElementById('playBtn');
 if (playBtn) {
-  playBtn.addEventListener('click', () => {
+  playBtn.addEventListener('click', e => {
     beginGame();
+    capturePointer(e);
   });
 }
 
