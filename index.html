@@ -875,6 +875,33 @@
     background: #ffe480;
     transform: translateY(-1px);
   }
+  /* Booting: the star and line stand where Begin will appear (Game flow Rule 2) */
+  #bootNote {
+    margin: 20px 0 0;
+    min-block-size: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: #ffe9a8;
+    font-size: clamp(1rem, 0.95rem + 0.35vw, 1.2rem);
+  }
+  .bootStar {
+    color: #ffd93b;
+    font-size: 1.4em;
+  }
+  #overlay.booting #playBtn,
+  #overlay:not(.booting) #bootNote {
+    display: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    /* transform and opacity only: the compositor keeps it pulsing while a shader links */
+    .bootStar { animation: bootStarPulse 2.4s ease-in-out infinite; }
+  }
+  @keyframes bootStarPulse {
+    0%, 100% { opacity: 0.55; transform: scale(0.9); }
+    50% { opacity: 1; transform: scale(1.1); }
+  }
   #controls {
     margin-top: 18px;
     font-size: clamp(0.76rem, 0.72rem + 0.25vw, 0.88rem);
@@ -1089,7 +1116,7 @@
   </div>
 </div>
 
-<div id="overlay">
+<div id="overlay" class="booting">
   <h1>Blobby Worlds</h1>
   <h2>The Starkeeper</h2>
   <p class="story">One night, every star fell from the sky, and the world slipped into gloom.
@@ -1100,6 +1127,7 @@
   <p class="story">Wild Starlings are shy: they'll bolt when you come near. Chase one gently
      until it tires, stay close, and it will join your band. Friends fight beside you and
      defend themselves &mdash; protect them, because Gloomblobs strike back!</p>
+  <p id="bootNote" role="status"><span class="bootStar" aria-hidden="true">&#9733;</span> Waking the sky&hellip;</p>
   <button id="playBtn">Begin</button>
   <div id="controls">
     Move &amp; swim: W A S D / Arrows &nbsp;&nbsp; Sprint: Hold Shift &nbsp;&nbsp; Directional Roll: Hold C / X + Direction &nbsp;&nbsp; Jump / Swim up: Space<br>

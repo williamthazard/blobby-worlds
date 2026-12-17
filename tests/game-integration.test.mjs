@@ -194,8 +194,10 @@ function makeMockThree() {
     }
     setY(i, y) { this.array[i * this.itemSize + 1] = y; }
   }
+  let nextUuid = 1; // real three gives every geometry and material a uuid
   class BufferGeometry {
     constructor(kind = 'buffer') {
+      this.uuid = 'geo-' + nextUuid++;
       this.kind = kind;
       this.attributes = {};
       this.index = null;
@@ -431,6 +433,7 @@ function makeMockThree() {
   }
   class Mat {
     constructor(opts = {}) {
+      this.uuid = 'mat-' + nextUuid++;
       this.color = new Color(opts.color !== undefined ? opts.color : 0xffffff);
       this.emissive = new Color(opts.emissive !== undefined ? opts.emissive : 0x000000);
       this.emissiveIntensity = opts.emissiveIntensity !== undefined ? opts.emissiveIntensity : 1;
@@ -541,11 +544,13 @@ function makeMockThree() {
       };
       this.shadowMap = { enabled: false, type: null };
       this.capabilities = { maxTextureSize: 4096, getMaxAnisotropy: () => 4 };
+      this.info = { programs: [] };
       this._pixelRatio = 1;
     }
     setSize() {}
     setPixelRatio(r) { this._pixelRatio = r; }
     getPixelRatio() { return this._pixelRatio; }
+    compile() {}
     render() {}
   }
   class PMREMGenerator {
@@ -924,8 +929,10 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
       isChunkCulled: () => false,
       updateChunkCulling: () => {},
       setSkyProgress: (lit) => { skyProgress = lit; },
-      updateChunks: () => {},
+      updateChunks: () => false,
       updateEnvironment: () => {},
+      propsLoaded: true,
+      buildWarmProps: () => () => {},
       scene: mockScene,
       camera: mockCamera,
       renderer: mockRenderer,
@@ -2732,4 +2739,86 @@ test('a free click strikes when the lock is refused; the click that captures doe
   h.canvas.requestPointerLock = () => { h.doc.pointerLockElement = h.canvas; };
   click();
   assert.equal(strikes, 2, 'the click that captured does not strike');
+});
+
+test('booting compiles every distinct object behind the title, one new shader per frame, then offers Begin', () => {
+  // Arrange: the title loop (no #test hash), the overlay as index.html ships it
+  const { dbg, doc, scene, sandbox, rafQueue } = loadGameHarness();
+  const overlay = doc.getElementById('overlay');
+  overlay.classList.add('booting');
+  const renderer = dbg.renderer;
+  const compiled = [];
+  renderer.compile = (view) => view.traverse((o) => { compiled.push(o); renderer.info.programs.push({}); });
+  let renders = 0;
+  renderer.render = () => { renders++; };
+  let constellations = 0;
+  sandbox.addConstellation = () => { constellations++; };
+  let t = 1000;
+  const frame = () => { t += 16; rafQueue[rafQueue.length - 1](t); };
+  const rigs = () => {
+    const out = [];
+    scene.traverse((o) => { const u = o.userData; const r = u && (u.enemyRig || u.animalRig || u.glbRig); if (r) out.push(r); });
+    return out;
+  };
+
+  // Act 1: the first title frame makes the warm creatures; their models settle
+  frame();
+  assert.ok(rigs().length > 0, 'one hidden creature of every kind is built while booting');
+  assert.equal(dbg.getTotem(), null, 'nothing is compiled before the models settle');
+  for (const r of rigs()) r.ready = true;
+  frame();
+
+  // Assert: the first sky is set before anything compiles, so its lights are the lights of play
+  assert.ok(dbg.getTotem(), 'the first totem (and its light) exists before the warm compiles');
+  assert.equal(constellations, 1);
+  assert.equal(compiled.length, 0);
+
+  // Act 2: compile frames until Begin is offered
+  let frames = 0;
+  while (overlay.classList.contains('booting') && frames < 5000) {
+    const before = compiled.length;
+    frame();
+    frames++;
+    if (overlay.classList.contains('booting')) assert.equal(compiled.length - before, 1, 'at most one new shader links per title frame');
+  }
+
+  // Assert: everything was compiled once, the shadow pass drawn once, the examples removed
+  assert.ok(!overlay.classList.contains('booting'), 'Begin is offered when the warm is done');
+  assert.ok(compiled.length > 10, 'the warm compiles the whole scene, object by object');
+  assert.equal(new Set(compiled).size, compiled.length, 'each distinct object compiles once');
+  assert.equal(renders, 1, 'one hidden full draw links the shadow-depth shaders');
+  assert.equal(rigs().filter((r) => r.enemyRig || r.tier).length, 0, 'warm enemies leave the scene');
+  assert.equal(dbg.glooms.length + dbg.wild.length + dbg.followers.length, 0, 'warm creatures never join the game');
+
+  // Act 3: Begin keeps the totem and does not add a second first constellation
+  const totem = dbg.getTotem();
+  doc.getElementById('playBtn').click();
+  assert.equal(dbg.getTotem(), totem);
+  assert.equal(constellations, 1);
+});
+
+test('booting ends when a model never loads: after the load limit the warm runs and Begin is offered', () => {
+  // Arrange: in this harness no GLB loader exists, so creature and player rigs never settle
+  const { dbg, doc, sandbox, rafQueue } = loadGameHarness();
+  const overlay = doc.getElementById('overlay');
+  overlay.classList.add('booting');
+  const errors = [];
+  sandbox.console = { ...console, error: (...a) => errors.push(a.map(String).join(' ')) };
+  let t = 1000;
+  const frame = () => { t += 100; rafQueue[rafQueue.length - 1](t); };
+
+  // Act 1: 9.5 s of visible title time, inside boot_load_timeout_s (10 s)
+  for (let i = 0; i < 95; i++) frame();
+
+  // Assert: still waiting for the models
+  assert.ok(overlay.classList.contains('booting'), 'Booting waits for models inside the load limit');
+  assert.equal(dbg.getTotem(), null);
+
+  // Act 2: past the limit
+  for (let i = 0; i < 600 && overlay.classList.contains('booting'); i++) frame();
+
+  // Assert: Booting always ends, warmed with what is built, and says which wait ran out
+  assert.ok(!overlay.classList.contains('booting'), 'Begin is offered after the load limit');
+  assert.ok(dbg.getTotem(), 'the warm still ran');
+  assert.equal(errors.filter((e) => /models still loading/.test(e)).length, 1, 'one error names the missing wait');
 });
