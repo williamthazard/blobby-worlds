@@ -202,3 +202,192 @@ test('a non-object record is reported without throwing', () => {
   assert.ok(r.errors.some((e) => /record 0 is not an object/.test(e.message)));
   assert.doesNotThrow(() => WorldDef.check(null));
 });
+
+// Story 013: plain values only, real colours only, kind and field mismatch.
+
+// Deep copy of `base` with the value at a dotted path replaced (e.g. 'sky.day.top').
+function recordWith(base, path, value) {
+  const r = clone(base);
+  const keys = path.split('.');
+  const last = keys.pop();
+  keys.reduce((o, k) => o[k], r)[last] = value;
+  return r;
+}
+
+const BAD_COLOURS = ['red', '#5c8438', null, NaN, undefined, 1.5, '12', 0x1000000, -1];
+const PALETTE_PATHS = ['ground', 'stone', 'foliage', 'water', 'path', 'accent'].map((s) => `palette.${s}`);
+const STOPS = ['night', 'dawn', 'day'];
+const STOP_COLOUR_PATHS = STOPS.flatMap((s) => ['top', 'middle', 'horizon'].map((k) => `sky.${s}.${k}`));
+const TINT_PATHS = STOPS.flatMap((s) => ['sun', 'hemi'].map((k) => `sky.${s}.${k}`));
+const MOON_PATHS = ['sky.moon'];
+const ALL_COLOUR_PATHS = [...PALETTE_PATHS, ...STOP_COLOUR_PATHS, ...TINT_PATHS, ...MOON_PATHS];
+
+test('AC 4: a function at a top-level field is rejected, naming the field', () => {
+  const r = WorldDef.check([clone(HUB), recordWith(WORLD, 'name', () => 'Ruins')]);
+  assert.equal(r.ok, false);
+  const e = r.errors.find((x) => x.field === 'name');
+  assert.ok(e, 'expected an error naming name');
+  assert.match(e.message, /function/);
+});
+
+test('AC 4: a function nested in a record is rejected, naming the full path', () => {
+  const nested = WorldDef.check([clone(HUB), recordWith(WORLD, 'terrain.deep', { fn: () => 1 })]);
+  assert.equal(nested.ok, false);
+  assert.ok(nested.errors.find((x) => x.field === 'terrain.deep.fn'), 'expected terrain.deep.fn');
+
+  const inList = WorldDef.check([clone(HUB), recordWith(WORLD, 'motif', ['colonnade', () => 1])]);
+  assert.equal(inList.ok, false);
+  assert.ok(inList.errors.find((x) => x.field === 'motif[1]'), 'expected motif[1]');
+});
+
+test('AC 4: a function in a hub sky colour slot is rejected, naming that field', () => {
+  const r = WorldDef.check([recordWith(HUB, 'sky.day.sun', () => 1), clone(WORLD)]);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.find((x) => x.field === 'sky.day.sun'), 'expected sky.day.sun');
+});
+
+test('AC 4: a cyclic record is checked without looping forever', () => {
+  const cyc = clone(WORLD);
+  cyc.self = cyc;
+  let r;
+  assert.doesNotThrow(() => { r = WorldDef.check([clone(HUB), cyc]); });
+  assert.equal(r.ok, false);
+});
+
+test('AC 19: a bad value in any palette slot is rejected, naming that slot', () => {
+  for (const path of PALETTE_PATHS) {
+    for (const bad of BAD_COLOURS) {
+      const r = WorldDef.check([clone(HUB), recordWith(WORLD, path, bad)]);
+      assert.equal(r.ok, false, `${path} = ${String(bad)} should fail`);
+      const e = r.errors.find((x) => x.field === path);
+      assert.ok(e, `expected an error naming ${path} for ${String(bad)}`);
+    }
+  }
+});
+
+test('AC 19: a bad value in any sky stop top, middle or horizon is rejected, naming that field', () => {
+  for (const path of STOP_COLOUR_PATHS) {
+    for (const bad of BAD_COLOURS) {
+      const r = WorldDef.check([clone(HUB), recordWith(WORLD, path, bad)]);
+      assert.equal(r.ok, false, `${path} = ${String(bad)} should fail`);
+      assert.ok(r.errors.find((x) => x.field === path), `expected an error naming ${path}`);
+    }
+  }
+});
+
+test('AC 19: a bad value in any sun or hemisphere tint is rejected, naming that field', () => {
+  for (const path of TINT_PATHS) {
+    for (const bad of BAD_COLOURS) {
+      const r = WorldDef.check([clone(HUB), recordWith(WORLD, path, bad)]);
+      assert.equal(r.ok, false, `${path} = ${String(bad)} should fail`);
+      assert.ok(r.errors.find((x) => x.field === path), `expected an error naming ${path}`);
+    }
+  }
+});
+
+test('AC 19: a bad value in the moon colour is rejected, naming sky.moon', () => {
+  for (const bad of BAD_COLOURS) {
+    const r = WorldDef.check([clone(HUB), recordWith(WORLD, 'sky.moon', bad)]);
+    assert.equal(r.ok, false, `moon = ${String(bad)} should fail`);
+    assert.ok(r.errors.find((x) => x.field === 'sky.moon'), 'expected an error naming sky.moon');
+  }
+});
+
+test('AC 19: a bad sky colour in a hub record is rejected, naming the field', () => {
+  const r = WorldDef.check([recordWith(HUB, 'sky.day.top', '#87ceeb'), clone(WORLD)]);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.find((x) => x.field === 'sky.day.top'), 'expected sky.day.top');
+});
+
+test('AC 19: 0x000000 and 0xFFFFFF pass in every colour location', () => {
+  for (const path of ALL_COLOUR_PATHS) {
+    for (const edge of [0x000000, 0xFFFFFF]) {
+      const r = WorldDef.check([clone(HUB), recordWith(WORLD, path, edge)]);
+      assert.equal(r.ok, true, `${path} = ${edge} should pass`);
+      assert.equal(r.errors.length, 0);
+    }
+  }
+});
+
+test('AC 19: a missing optional sky or moon is skipped without throwing', () => {
+  const noMoon = clone(WORLD);
+  delete noMoon.sky.moon;
+  const noSky = clone(WORLD);
+  delete noSky.sky;
+  for (const rec of [noMoon, noSky]) {
+    let r;
+    assert.doesNotThrow(() => { r = WorldDef.check([clone(HUB), rec]); });
+    assert.equal(r.errors.some((x) => /^sky/.test(x.field)), false, 'no colour error for a missing optional section');
+  }
+});
+
+test('AC 19: odd sky, stop or palette values are rejected, naming the field, without throwing', () => {
+  const empty = Object.create(null);
+  const odd = [null, 5, 'x', [], empty, () => 1, undefined];
+  for (const v of odd) {
+    for (const path of ['sky', 'sky.day', 'palette']) {
+      let r;
+      assert.doesNotThrow(() => { r = WorldDef.check([clone(HUB), recordWith(WORLD, path, v)]); }, `${path} = ${typeof v}`);
+      // An empty sky object has no stops, and missing stops are not checked yet (no presence check).
+      if (path === 'sky' && v === empty) continue;
+      assert.equal(r.ok, false, `${path} = ${typeof v} should be rejected`);
+      assert.ok(r.errors.some((e) => e.field === path || e.field.startsWith(`${path}.`)), `${path} = ${typeof v} should name ${path}`);
+    }
+  }
+});
+
+test('AC 22: a hub carrying opensAfter or mechanic is rejected, naming the field', () => {
+  for (const f of ['opensAfter', 'mechanic']) {
+    const hub = clone(HUB);
+    hub[f] = f === 'opensAfter' ? null : { verb: 'align-sundial', params: {}, introAt: 'obelisk' };
+    const r = WorldDef.check([hub, clone(WORLD)]);
+    assert.equal(r.ok, false, `hub carrying ${f} should fail`);
+    const e = r.errors.find((x) => x.field === f);
+    assert.ok(e, `expected an error naming ${f}`);
+    assert.match(e.message, /hub/);
+  }
+});
+
+test('AC 22: a world carrying gates is rejected, naming the field', () => {
+  const r = WorldDef.check([clone(HUB), recordWith(WORLD, 'gates', [])]);
+  assert.equal(r.ok, false);
+  const e = r.errors.find((x) => x.field === 'gates');
+  assert.ok(e, 'expected an error naming gates');
+  assert.match(e.message, /world/);
+});
+
+test('AC 4: a very deeply nested record is checked without throwing, and a deep function is still found', () => {
+  let deep = {};
+  for (let i = 0; i < 50000; i++) deep = { c: deep };
+  let r;
+  assert.doesNotThrow(() => { r = WorldDef.check([clone(HUB), { ...clone(WORLD), terrain: deep }]); });
+  assert.equal(r.ok, true);
+  let inner = { fn() {} };
+  for (let i = 0; i < 50000; i++) inner = { c: inner };
+  r = WorldDef.check([clone(HUB), { ...clone(WORLD), terrain: inner }]);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => /is a function/.test(e.message)));
+});
+
+test('AC 4: a Map, Date, class instance, symbol key or hidden function is rejected, naming the path', () => {
+  class Thing { m() {} }
+  const hidden = Object.defineProperty({}, 'h', { value: () => 1, enumerable: false });
+  const cases = [
+    ['terrain.m', { m: new Map([['x', () => 1]]) }],
+    ['terrain.d', { d: new Date(0) }],
+    ['terrain.t', { t: new Thing() }],
+    ['terrain.s', { s: { [Symbol('k')]: 1 } }],
+    ['terrain.h.h', { h: hidden }],
+  ];
+  for (const [field, terrain] of cases) {
+    const r = WorldDef.check([clone(HUB), { ...clone(WORLD), terrain }]);
+    assert.equal(r.ok, false, `${field} should be rejected`);
+    assert.ok(r.errors.some((e) => e.field === field && /rule 4/.test(e.message)), `expected an error naming ${field}`);
+  }
+});
+
+test('AC 4: plain objects with no prototype still pass', () => {
+  const terrain = Object.assign(Object.create(null), { a: 1, b: [1, 2] });
+  const r = WorldDef.check([clone(HUB), { ...clone(WORLD), terrain }]);
+  assert.equal(r.ok, true);
+});

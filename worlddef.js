@@ -18,6 +18,15 @@ const WorldDef = (() => {
   // The six palette slots, exactly. Fog colour is not a slot.
   const PALETTE_SLOTS = ['ground', 'stone', 'foliage', 'water', 'path', 'accent'];
 
+  // Sky stops and the colour fields each stop holds (GDD: top, middle, horizon,
+  // then the sun and hemisphere light tints). `curve` is an exponent, not a colour.
+  const SKY_STOPS = ['night', 'dawn', 'day'];
+  const STOP_FIELDS = ['top', 'middle', 'horizon', 'sun', 'hemi'];
+
+  // AC 22: fields that belong to only one kind. A hub may not carry WORLD_ONLY;
+  // a world may not carry SCHEMA.hubOnly (gates).
+  const WORLD_ONLY = ['opensAfter', 'mechanic'];
+
   // Rule 3: fields that would change the lit-shader signature. Kept out of SCHEMA.
   const FORBIDDEN = ['fogType', 'shadows', 'lightCount', 'defines'];
 
@@ -29,16 +38,6 @@ const WorldDef = (() => {
     return Object.prototype.hasOwnProperty.call(obj, key);
   }
 
-  /**
-   * Checks a list of place records. Pure: no side effects, no throws for
-   * any input. Returns { ok, errors }, where each error is
-   * { id, field, message } and id is null when no record id applies.
-   * `opts` is reserved for story 025 (dev throw vs shipped demotion); unused here.
-   *
-   * Example:
-   *   const r = WorldDef.check([hubRecord, worldRecord]);
-   *   if (!r.ok) console.warn(r.errors);
-   */
   const ALLOWED = new Set([...SCHEMA.core, ...SCHEMA.owners, ...SCHEMA.hubOnly]);
 
   // Rule 1: unique ids; the hub is named `hub` and no world is.
@@ -72,6 +71,102 @@ const WorldDef = (() => {
     }
   }
 
+  /**
+   * A colour is a whole number 0..0xFFFFFF (0xRRGGBB, as world.js and env.js
+   * hold them). Strings, null, NaN, undefined, fractions and out-of-range
+   * numbers are not colours.
+   */
+  function isColour(v) {
+    return Number.isInteger(v) && v >= 0 && v <= 0xFFFFFF;
+  }
+
+  // Describes a bad value for a message without calling String() on it,
+  // which could throw for objects with no prototype or for symbols.
+  function show(v) {
+    if (v === null) return 'null';
+    if (typeof v === 'number') return String(v);
+    if (typeof v === 'string') return JSON.stringify(v);
+    return typeof v;
+  }
+
+  function colourAt(v, path, id, err) {
+    if (!isColour(v)) err(id, path, `${path} must be a whole number 0 to 0xFFFFFF, not ${show(v)} (rule 4)`);
+  }
+
+  // AC 19: every colour location. A missing palette slot is already reported
+  // by checkPalette, so only present slots are checked here. A missing sky,
+  // stop or moon is skipped (no presence check yet); a sky or stop that is
+  // present must be an object, and a present stop must carry all five colours.
+  function checkColours(r, id, err) {
+    if (isRecord(r.palette)) {
+      for (const s of PALETTE_SLOTS) {
+        if (hasOwn(r.palette, s)) colourAt(r.palette[s], `palette.${s}`, id, err);
+      }
+    }
+    if (!hasOwn(r, 'sky')) return;
+    const sky = r.sky;
+    if (!isRecord(sky)) return err(id, 'sky', `sky must be an object of stops, not ${show(sky)} (rule 4)`);
+    for (const stop of SKY_STOPS) {
+      if (!hasOwn(sky, stop)) continue;
+      const s = sky[stop];
+      if (!isRecord(s)) { err(id, `sky.${stop}`, `sky.${stop} must be an object of colours, not ${show(s)} (rule 4)`); continue; }
+      for (const k of STOP_FIELDS) colourAt(s[k], `sky.${stop}.${k}`, id, err);
+    }
+    if (hasOwn(sky, 'moon')) colourAt(sky.moon, 'sky.moon', id, err);
+  }
+
+  // An array, or an object whose prototype is Object.prototype or null. Compared
+  // by chain length, not identity, so objects from another realm still count.
+  function isPlainShape(v) {
+    if (Array.isArray(v)) return true;
+    const p = Object.getPrototypeOf(v);
+    return p === null || Object.getPrototypeOf(p) === null;
+  }
+
+  // AC 4 / rule 4: records hold plain values only. A function anywhere, nested
+  // too, is rejected, and so is any Map, Date, class instance or symbol key.
+  // A loop with its own stack, not recursion, so no depth can overflow and throw;
+  // `seen` stops a cyclic or shared reference from looping forever.
+  function checkPlainValues(r, id, err) {
+    const seen = new Set();
+    const stack = [[r, '']];
+    while (stack.length) {
+      const [v, path] = stack.pop();
+      const where = path || 'record';
+      if (typeof v === 'function') {
+        err(id, where, `"${where}" is a function; records hold plain values only (rule 4)`);
+      } else if (v !== null && typeof v === 'object' && !seen.has(v)) {
+        seen.add(v);
+        if (!isPlainShape(v) || Object.getOwnPropertySymbols(v).length) {
+          err(id, where, `"${where}" is not a plain object or list (a Map, class instance or symbol key); records hold plain values only (rule 4)`);
+          continue;
+        }
+        for (const k of Object.getOwnPropertyNames(v)) {
+          stack.push([v[k], Array.isArray(v) ? `${path}[${k}]` : (path ? `${path}.${k}` : k)]);
+        }
+      }
+    }
+  }
+
+  // AC 22: a hub may not carry world-only fields; a world may not carry hub-only ones.
+  function checkKindFields(r, id, err) {
+    const banned = r.kind === 'hub' ? WORLD_ONLY : r.kind === 'world' ? SCHEMA.hubOnly : [];
+    for (const f of banned) {
+      if (hasOwn(r, f)) err(id, f, `a ${r.kind} record may not carry "${f}" (kind and field mismatch)`);
+    }
+  }
+
+  /**
+   * Checks a list of place records. Pure: no side effects, no throws for
+   * any plain-data input (a getter or Proxy that throws is not plain data).
+   * Returns { ok, errors }, where each error is
+   * { id, field, message } and id is null when no record id applies.
+   * `opts` is reserved for story 025 (dev throw vs shipped demotion); unused here.
+   *
+   * Example:
+   *   const r = WorldDef.check([hubRecord, worldRecord]);
+   *   if (!r.ok) console.warn(r.errors);
+   */
   function check(records, opts) {
     const errors = [];
     const err = (id, field, message) => { errors.push({ id, field, message }); };
@@ -89,6 +184,9 @@ const WorldDef = (() => {
       checkId(r, i, id, seen, err);
       checkFields(r, id, err);
       checkPalette(r.palette, id, err);
+      checkPlainValues(r, id, err);
+      checkKindFields(r, id, err);
+      checkColours(r, id, err);
     });
     if (hubs !== 1) err(null, 'kind', `exactly one hub record is required; found ${hubs}`);
     return { ok: errors.length === 0, errors };
