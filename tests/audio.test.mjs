@@ -245,3 +245,214 @@ test('Martial bo-staff swing() produces Doppler bandpass sweeps and hitImpact() 
     }
   }
 });
+
+// ---------- Story 011: the music makes one change at a time (Music GDD Rules 8, 10, 12; Edge Cases, "third place") ----------
+
+// Runs the look-ahead scheduler on the mock clock for `seconds` of audio time, one 25 ms tick at a time.
+function runClock(Sound, ctx, seconds) {
+  const end = ctx.currentTime + seconds;
+  while (ctx.currentTime < end - 1e-9) {
+    ctx.currentTime = Math.min(end, ctx.currentTime + 0.025);
+    Sound._tick();
+  }
+}
+
+// What the music plays from: { steady: mode } or { from: mode, to: mode, p }.
+function musicState(Sound) {
+  const th = Sound._musicTheme();
+  return th._from ? { from: th._from.mode, to: th._to.mode, p: th._p } : { steady: th.mode };
+}
+
+function modeOf(Sound, id) {
+  return Sound.getRegionTheme(id).mode;
+}
+
+test('a third region asked for while the music is changing waits its turn, then the music changes to it', () => {
+  // Arrange: a quarter of the way from the Sanctuary's music to Sunlit Ruins'
+  const ctx = makeMockAudioContext();
+  const Sound = loadAudio(ctx);
+  Sound.start();
+  Sound.setRegion('sunlitRuins');
+  runClock(Sound, ctx, 4);
+  const before = musicState(Sound);
+  assert.equal(before.to, modeOf(Sound, 'sunlitRuins'));
+  assert.ok(Math.abs(before.p - 0.25) < 0.01, `p is about 0.25 after 4 s (got ${before.p})`);
+
+  // Act: two more regions are asked for while it is still changing
+  Sound.setRegion('whisperingForest');
+  Sound.setRegion('twilightCoast');
+
+  // Assert: the running change carries on untouched, and only the latest request waits
+  assert.deepEqual(musicState(Sound), before, 'the change to Sunlit Ruins carries on from where it was');
+  assert.equal(Sound.getRegion(), 'twilightCoast');
+  runClock(Sound, ctx, 13);
+  const next = musicState(Sound);
+  assert.equal(next.from, modeOf(Sound, 'sunlitRuins'), 'the next change starts from Sunlit Ruins, where the first one ended');
+  assert.equal(next.to, modeOf(Sound, 'twilightCoast'), 'Whispering Forest was replaced in the queue by Twilight Coast');
+  assert.ok(next.p < 0.1, `the next change starts at p = 0 (got ${next.p})`);
+  runClock(Sound, ctx, 17);
+  assert.deepEqual(musicState(Sound), { steady: modeOf(Sound, 'twilightCoast') });
+});
+
+test('turning back mid-change reverses it from where it is, and no voice or melody note already handed over flips', () => {
+  // Arrange: p = 0.25 toward Sunlit Ruins, so chord voice 0 and the early melody slots are already Sunlit Ruins'
+  const ctx = makeMockAudioContext();
+  const Sound = loadAudio(ctx);
+  Sound.start();
+  Sound.setRegion('sunlitRuins');
+  runClock(Sound, ctx, 4);
+  const heard = () => {
+    const th = Sound._musicTheme();
+    return {
+      chords: [0, 1, 2, 3].map((i) => Sound.morphChord(th._from, th._to, th._p, i)),
+      melody: Array.from({ length: 32 }, (_, s) => Sound.morphMotifNote(th._from, th._to, th._p, s)),
+    };
+  };
+  const before = heard();
+
+  // Act: back to the Sanctuary
+  Sound.setRegion('sanctuary');
+
+  // Assert: nothing changes at the turn; the same pair runs back down at the same rate
+  assert.deepEqual(heard(), before, 'every chord voice, bass and melody slot is the same just after the turn');
+  runClock(Sound, ctx, 2);
+  const mid = musicState(Sound);
+  assert.equal(mid.from, modeOf(Sound, 'sanctuary'), 'the roles do not swap');
+  assert.equal(mid.to, modeOf(Sound, 'sunlitRuins'));
+  assert.ok(Math.abs(mid.p - 0.125) < 0.01, `p runs down from 0.25 to 0.125 in 2 s (got ${mid.p})`);
+  runClock(Sound, ctx, 2.1);
+  assert.deepEqual(musicState(Sound), { steady: modeOf(Sound, 'sanctuary') }, 'it ends on the Sanctuary 4 s after the turn');
+});
+
+test('while muted, a change still runs to its end, every counter keeps time, and no note is made', () => {
+  // Arrange and act: the same change twice, once with the sound on and once muted before it starts
+  const run = (muted) => {
+    const ctx = makeMockAudioContext();
+    const Sound = loadAudio(ctx);
+    Sound.start();
+    if (muted) Sound.toggle();
+    const nodesBefore = ctx.calls.length;
+    Sound.setRegion('sunlitRuins');
+    runClock(Sound, ctx, 20);
+    return { Sound, made: ctx.calls.length - nodesBefore };
+  };
+  const loud = run(false);
+  const quiet = run(true);
+
+  // Assert
+  assert.deepEqual(musicState(quiet.Sound), { steady: modeOf(quiet.Sound, 'sunlitRuins') }, 'the change ended while muted');
+  for (const k of ['beatIndex', 'barIndex', 'chordIndex']) {
+    assert.equal(quiet.Sound[k], loud.Sound[k], `${k} matches the run with the sound on`);
+  }
+  assert.ok(loud.made > 0, 'the run with the sound on made notes');
+  assert.equal(quiet.made, 0, 'no sound node is made while muted');
+});
+
+// Runs the scheduler until the music is steady again (no transformation, nothing waiting), at most capSeconds.
+function runUntilSteady(Sound, ctx, capSeconds = 60) {
+  const end = ctx.currentTime + capSeconds;
+  while ((Sound._morph || Sound._queued) && ctx.currentTime < end) runClock(Sound, ctx, 0.025);
+}
+
+test('a turn-back or a request for where the music is heading clears a waiting region', () => {
+  // Arrange: toward Sunlit Ruins with Twilight Coast waiting
+  const make = () => {
+    const ctx = makeMockAudioContext();
+    const Sound = loadAudio(ctx);
+    Sound.start();
+    Sound.setRegion('sunlitRuins');
+    runClock(Sound, ctx, 4);
+    Sound.setRegion('twilightCoast');
+    return { ctx, Sound };
+  };
+  const back = make();
+  const ahead = make();
+
+  // Act: one turns back to the Sanctuary, the other asks again for Sunlit Ruins
+  back.Sound.setRegion('sanctuary');
+  ahead.Sound.setRegion('sunlitRuins');
+  runUntilSteady(back.Sound, back.ctx);
+  runUntilSteady(ahead.Sound, ahead.ctx);
+  runClock(back.Sound, back.ctx, 20);
+  runClock(ahead.Sound, ahead.ctx, 20);
+
+  // Assert: each ends where it was last sent, and Twilight Coast never starts
+  assert.deepEqual(musicState(back.Sound), { steady: modeOf(back.Sound, 'sanctuary') });
+  assert.equal(back.Sound.getRegion(), 'sanctuary');
+  assert.deepEqual(musicState(ahead.Sound), { steady: modeOf(ahead.Sound, 'sunlitRuins') });
+  assert.equal(ahead.Sound.getRegion(), 'sunlitRuins');
+});
+
+test('turned back past the halfway point, the source groove returns on a bar line below 0.5 and the change ends on the source', () => {
+  // Arrange: p = 0.625 toward Sunlit Ruins, so its groove already plays
+  const ctx = makeMockAudioContext();
+  const Sound = loadAudio(ctx);
+  Sound.start();
+  Sound.setRegion('sunlitRuins');
+  runClock(Sound, ctx, 10);
+  const ruinsGroove = Sound.getRegionTheme('sunlitRuins').groove;
+  const homeGroove = Sound.getRegionTheme('sanctuary').groove;
+  assert.equal(Sound._musicTheme().groove, ruinsGroove);
+
+  // Act: back to the Sanctuary
+  Sound.setRegion('sanctuary');
+
+  // Assert: the groove stays Sunlit Ruins' above 0.5, is the Sanctuary's well below it, and the change ends there
+  runClock(Sound, ctx, 1.5); // p = 0.53
+  assert.equal(Sound._musicTheme().groove, ruinsGroove, 'above p 0.5 the groove has not switched back');
+  runClock(Sound, ctx, 4.5); // p = 0.25, more than a bar after p fell below 0.5
+  assert.equal(Sound._musicTheme().groove, homeGroove, 'below p 0.5 the groove switched back on a bar line');
+  runUntilSteady(Sound, ctx);
+  assert.deepEqual(musicState(Sound), { steady: modeOf(Sound, 'sanctuary') });
+});
+
+test('turning back twice keeps the same pair and progress, and asking for where it is heading never turns it', () => {
+  // Arrange: p = 0.25 toward Sunlit Ruins
+  const ctx = makeMockAudioContext();
+  const Sound = loadAudio(ctx);
+  Sound.start();
+  Sound.setRegion('sunlitRuins');
+  runClock(Sound, ctx, 4);
+
+  // Act and assert: a turn half a second after the last tick counts that half second forward first
+  ctx.currentTime += 0.5;
+  Sound.setRegion('sanctuary');
+  runClock(Sound, ctx, 1); // forward 0.5 s to the turn, then back 1 s: p = 0.25 + 0.03125 - 0.0625
+  let s = musicState(Sound);
+  assert.equal(s.from, modeOf(Sound, 'sanctuary'));
+  assert.equal(s.to, modeOf(Sound, 'sunlitRuins'));
+  assert.ok(Math.abs(s.p - 0.21875) < 0.002, `p is 0.21875 (got ${s.p})`);
+
+  // a third region waits, then the place it is heading to (the Sanctuary) is asked for again
+  Sound.setRegion('twilightCoast');
+  Sound.setRegion('sanctuary');
+  runClock(Sound, ctx, 1);
+  s = musicState(Sound);
+  assert.ok(Math.abs(s.p - 0.15625) < 0.002, `still running down (got ${s.p})`);
+
+  // turned forward again: the same pair, p runs up from where it is
+  Sound.setRegion('sunlitRuins');
+  runClock(Sound, ctx, 1);
+  s = musicState(Sound);
+  assert.equal(s.from, modeOf(Sound, 'sanctuary'), 'the roles never swap');
+  assert.ok(Math.abs(s.p - 0.21875) < 0.002, `p runs up again (got ${s.p})`);
+  runUntilSteady(Sound, ctx);
+  assert.deepEqual(musicState(Sound), { steady: modeOf(Sound, 'sunlitRuins') });
+});
+
+test('while muted, the plucked melody still moves through its phrase and makes no note', () => {
+  // Arrange
+  const ctx = makeMockAudioContext();
+  const Sound = loadAudio(ctx);
+  Sound.start();
+  Sound.toggle();
+  Sound.phraseLeft = 10;
+  const nodesBefore = ctx.calls.length;
+
+  // Act
+  for (let i = 0; i < 3; i++) Sound.pluck();
+
+  // Assert
+  assert.equal(Sound.phraseLeft, 7, 'each pluck moves the phrase on');
+  assert.equal(ctx.calls.length, nodesBefore, 'no sound node is made');
+});

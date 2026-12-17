@@ -42,10 +42,13 @@ const Sound = {
   _nextPluck: Infinity,  // the plucked melody's next note; Infinity until start() schedules it
   _tickBound: null,      // () => this._tick(), created once so each timer reuses it
   _paused: false,        // Pause feature: true while pause() holds the music loops stopped
-  // Story 009: a transformation in progress from region `from` to activeRegion, or null.
-  // p runs 0..1 on the audio clock (t = when p was last advanced); useTo says whether the
-  // groove, metre, timbres, pads and ambient already follow the new theme (switched on a bar line).
+  // Story 009: a transformation in progress, or null: { from, to, p, dir, t, useTo }. p runs 0..1
+  // on the audio clock (t = when p was last advanced), up while dir is +1 and down once turned back
+  // (story 011: the roles never swap). useTo says whether the groove, metre, timbres, pads and
+  // ambient follow `to` (switched on a bar line).
   _morph: null,
+  _steadyRegion: 'sanctuary', // the region playing when no transformation runs
+  _queued: null,              // story 011: a third region asked for mid-transformation; it waits its turn
 
   // Legacy defaults preserved (C Ionian — Star Sanctuary)
   chords: [
@@ -224,16 +227,20 @@ const Sound = {
   },
 
   /**
-   * Sets the region whose music should play and returns its id (unknown ids mean the Sanctuary).
-   * Before the music has started this switches at once. Once it is playing, the current music
-   * transforms into the new region's over MORPH_SECONDS (story 009): no cut, no restart. Asking
-   * for the region it is coming from turns it back from where it is.
+   * Asks for the region whose music should play and returns its id (unknown ids mean the Sanctuary);
+   * getRegion() then reports it. Before the music has started this switches at once. Once it is
+   * playing, the music transforms into the new region's over MORPH_SECONDS (story 009), one
+   * transformation at a time (story 011, Music GDD Rule 10 and Edge Cases): asking for the region a
+   * running transformation is heading to changes nothing; asking for the other region of its pair
+   * turns it back from where it is; any other region waits its turn, replacing any region already
+   * waiting, and its transformation starts when the running one ends.
    */
   setRegion(regionId) {
     const next = this.REGIONS[regionId] ? regionId : 'sanctuary';
     if (next === this.activeRegion) return this.activeRegion;
+    this.activeRegion = next;
     if (!this.ctx) {
-      this.activeRegion = next;
+      this._steadyRegion = next;
       this.chordIndex = 0;
       this.melodyStep = 2;
       this.phraseLeft = 4;
@@ -241,31 +248,59 @@ const Sound = {
       this.barIndex = 0;
       return next;
     }
+    this._queued = null; // every request first clears the queue
     const m = this._morph;
-    const now = this.ctx.currentTime;
-    if (m && m.from === next) {
-      // Turning back: the same two themes, roles swapped, from the same point between them.
-      this._morph = { from: this.activeRegion, p: 1 - Math.min(1, m.p), t: now, useTo: !m.useTo };
-    } else {
-      // A new transformation starts from the theme whose groove is playing (the whole of it if none).
-      const from = m && !m.useTo ? m.from : this.activeRegion;
-      this._morph = { from, p: 0, t: now, useTo: false };
+    if (!m) {
+      if (next !== this._steadyRegion) {
+        this._morph = { from: this._steadyRegion, to: next, p: 0, dir: 1, t: this.ctx.currentTime, useTo: false };
+      }
+      return next;
     }
-    this.activeRegion = next;
+    if (next === (m.dir > 0 ? m.to : m.from)) return next;
+    if (next === m.from || next === m.to) {
+      this._advanceMorph(this.ctx.currentTime); // turn at this instant: p is kept, only its direction flips
+      m.dir = -m.dir;
+      return next;
+    }
+    this._queued = next;
     return next;
   },
 
+  // Brings the transformation's progress up to `now` on the audio clock (Music GDD F3).
+  _advanceMorph(now) {
+    const m = this._morph;
+    if (!m) return;
+    m.p = Math.min(1, Math.max(0, m.p + m.dir * Math.max(0, now - m.t) / MORPH_SECONDS));
+    m.t = now;
+  },
+
+  // Ends the transformation once it is all the way to one side with that side's groove playing,
+  // then starts the waiting region's transformation from where it ended, at p = 0.
+  _endMorphIfDone(now) {
+    const m = this._morph;
+    if (!m) return;
+    let ended = null;
+    if (m.dir > 0 && m.p >= 1 && m.useTo) ended = m.to;
+    else if (m.dir < 0 && m.p <= 0 && !m.useTo) ended = m.from;
+    if (!ended) return;
+    this._steadyRegion = ended;
+    this._morph = null;
+    const q = this._queued;
+    this._queued = null;
+    if (q && q !== ended) this._morph = { from: ended, to: q, p: 0, dir: 1, t: now, useTo: false };
+  },
+
   /**
-   * The theme the music plays from right now. Without a transformation it is the region's own.
+   * The theme the music plays from right now. Without a transformation it is the steady region's.
    * During one it is the theme whose groove has the floor (useTo), with tempo and chord length
    * between the two by progress, and _from/_to/_p so chords and melody can hand over note by note.
    */
   _musicTheme() {
-    const to = this.getRegionTheme(this.activeRegion);
     const m = this._morph;
-    if (!m) return to;
+    if (!m) return this.getRegionTheme(this._steadyRegion);
     const from = this.getRegionTheme(m.from);
-    const p = Math.min(1, m.p);
+    const to = this.getRegionTheme(m.to);
+    const p = Math.min(1, Math.max(0, m.p));
     return Object.assign({}, m.useTo ? to : from, {
       chordMs: from.chordMs + (to.chordMs - from.chordMs) * p,
       stepMs: from.stepMs + (to.stepMs - from.stepMs) * p,
@@ -379,14 +414,10 @@ const Sound = {
     if (!this.ctx || this._paused) return;
     const now = this.ctx.currentTime;
     const horizon = now + MUSIC_LOOKAHEAD;
-    const m = this._morph;
-    if (m) {
-      // Progress on the audio clock: a suspended (paused) clock holds it. It ends once the new
-      // theme's groove has taken over on a bar line (see playBeatStep).
-      m.p += Math.max(0, now - m.t) / MORPH_SECONDS;
-      m.t = now;
-      if (m.p >= 1 && m.useTo) this._morph = null;
-    }
+    // Progress on the audio clock: a suspended (paused) clock holds it. A transformation ends once
+    // its groove has followed it to that side on a bar line (see playBeatStep).
+    this._advanceMorph(now);
+    this._endMorphIfDone(now);
     const theme = this._musicTheme();
     const chordSec = theme.chordMs / 1000;
     const stepSec = (theme.stepMs || 320) / 1000;
@@ -480,19 +511,25 @@ const Sound = {
   },
 
   playBeatStep(t = this.ctx && this.ctx.currentTime) {
-    if (!this.ctx || this.muted) return;
+    if (!this.ctx) return;
     let theme = this._musicTheme();
     const m = this._morph;
-    if (m && !m.useTo && m.p >= 0.5 && this.beatIndex % (theme.stepsPerBar || 8) === 0) {
-      // Halfway through a transformation, on a bar line: the new groove, metre and timbres take
-      // over, starting their own bar and phrase from the top.
-      m.useTo = true;
+    const onBar = this.beatIndex % (theme.stepsPerBar || 8) === 0;
+    if (m && onBar && (m.dir > 0 ? !m.useTo && m.p >= 0.5 : m.useTo && m.p < 0.5)) {
+      // On a bar line past the halfway point (turned back: below it), the other side's groove,
+      // metre and timbres take over, starting their own bar and phrase from the top.
+      m.useTo = m.dir > 0;
       this.beatIndex = 0;
       theme = this._musicTheme();
     }
     const step = this.beatIndex;
     const spb = theme.stepsPerBar || 8;
     const inBar = step % spb;
+    const motif = theme.motif;
+    // Counters advance even while muted, so a transformation still ends and unmuting rejoins on the grid (Rule 12).
+    this.beatIndex = (step + 1) % (motif ? motif.length : spb * 4);
+    if (inBar === spb - 1) this.barIndex++;
+    if (this.muted) return;
     const chordIdx = ((this.chordIndex - 1) + theme.chords.length) % theme.chords.length;
     const h = theme._from
       ? this.morphChord(theme._from, theme._to, theme._p, chordIdx)
@@ -560,7 +597,6 @@ const Sound = {
     }
 
     // 2. Signature Composed Melodic Hook (3 bars of recognizable theme + 1 gentle breathing bar)
-    const motif = theme.motif;
     const cycleBar = Math.floor(step / spb) % 4;
     if (theme._from && cycleBar < 3) {
       const freq = this.morphMotifNote(theme._from, theme._to, theme._p, step);
@@ -576,9 +612,6 @@ const Sound = {
     } else if (cycleBar === 3 && inBar === 0 && Math.random() < 0.65) {
       this.playLeadNote(theme.scale[0], t, theme.melodyTimbre, theme.melodyVol * 0.75, theme.melodyDur * 1.15);
     }
-
-    this.beatIndex = (step + 1) % (motif ? motif.length : spb * 4);
-    if (inBar === spb - 1) this.barIndex++;
   },
 
   woodTick(t, freq, volume) {
@@ -695,7 +728,7 @@ const Sound = {
   },
 
   pluck(t = this.ctx && this.ctx.currentTime) {
-    if (!this.ctx || this.muted) return;
+    if (!this.ctx) return; // muted: the phrase still moves on, and playLeadNote makes no note (Rule 12)
     const theme = this._musicTheme();
     const scale = theme.scale;
     const delta = Math.random() < 0.18
