@@ -34,7 +34,7 @@ const SKY = {
 const FOG = {
   curve: 1,
   high: { nearBase: 42, nearOpen: 10, farBase: 124, farOpen: 46 },
-  balanced: { nearBase: 34, nearOpen: 8, farBase: 100, farOpen: 38 },
+  balanced: { nearBase: 42, nearOpen: 10, farBase: 124, farOpen: 46 }, // = High in QUALITY_SETTINGS (story 014)
   fast: { nearBase: 26, nearOpen: 6, farBase: 78, farOpen: 20 },
 };
 
@@ -390,4 +390,166 @@ test('AC 4: plain objects with no prototype still pass', () => {
   const terrain = Object.assign(Object.create(null), { a: 1, b: [1, 2] });
   const r = WorldDef.check([clone(HUB), { ...clone(WORLD), terrain }]);
   assert.equal(r.ok, true);
+});
+
+// Story 014: fog fill-in, ordering, curve bound and fogAt.
+
+// Deep copy of `base` with the key at a dotted path removed (e.g. 'fog.fast.nearBase').
+function withoutPath(base, path) {
+  const r = clone(base);
+  const keys = path.split('.');
+  const last = keys.pop();
+  delete keys.reduce((o, k) => o[k], r)[last];
+  return r;
+}
+
+const FOG_QUALITIES = ['high', 'balanced', 'fast'];
+const FOG_LEAVES = ['nearBase', 'nearOpen', 'farBase', 'farOpen'];
+const FOG_PATHS = FOG_QUALITIES.flatMap((q) => FOG_LEAVES.map((k) => `fog.${q}.${k}`));
+
+// Replaces one fog level in a clone of WORLD and checks the pair.
+function checkFogLevel(q, level) {
+  return WorldDef.check([clone(HUB), recordWith(WORLD, `fog.${q}`, level)]);
+}
+
+test('AC 5: each of the twelve fog values missing is rejected, naming that field', () => {
+  assert.equal(FOG_PATHS.length, 12);
+  for (const path of FOG_PATHS) {
+    const r = WorldDef.check([clone(HUB), withoutPath(WORLD, path)]);
+    assert.equal(r.ok, false, `${path} missing should fail`);
+    assert.ok(r.errors.find((e) => e.field === path), `expected an error naming ${path}`);
+  }
+});
+
+test('AC 5: a fog value that is not a finite number is rejected, naming the field', () => {
+  for (const bad of ['20', null, NaN, Infinity, true]) {
+    const r = WorldDef.check([clone(HUB), recordWith(WORLD, 'fog.fast.farOpen', bad)]);
+    assert.equal(r.ok, false, `farOpen = ${String(bad)} should fail`);
+    assert.ok(r.errors.find((e) => e.field === 'fog.fast.farOpen'), `expected fog.fast.farOpen for ${String(bad)}`);
+  }
+});
+
+test('AC 5: a record with no fog block is rejected without throwing, naming fog.curve and each level value', () => {
+  let r;
+  assert.doesNotThrow(() => { r = WorldDef.check([clone(HUB), withoutPath(WORLD, 'fog')]); });
+  assert.equal(r.ok, false);
+  const fields = fieldsOf(r);
+  assert.ok(fields.includes('fog.curve'), 'expected fog.curve');
+  for (const path of FOG_PATHS) assert.ok(fields.includes(path), `expected ${path}`);
+  assert.doesNotThrow(() => WorldDef.check([withoutPath(HUB, 'fog'), clone(WORLD)]));
+});
+
+test('AC 5: with all three quality levels filled the fog block passes', () => {
+  const r = WorldDef.check([clone(HUB), clone(WORLD)]);
+  assert.equal(r.ok, true);
+  assert.equal(r.errors.length, 0);
+});
+
+test('AC 14: fogAt on High with Sunlit Ruins values gives near 42, 47, 52 and far 124, 147, 170', () => {
+  const near = [0, 0.5, 1].map((p) => WorldDef.fogAt(FOG, 'high', p).near);
+  const far = [0, 0.5, 1].map((p) => WorldDef.fogAt(FOG, 'high', p).far);
+  assert.deepEqual([...near], [42, 47, 52]);
+  assert.deepEqual([...far], [124, 147, 170]);
+});
+
+test('AC 14: fogAt on Fast with Sunlit Ruins values gives near 26, 29, 32 and far 78, 88, 98', () => {
+  const near = [0, 0.5, 1].map((p) => WorldDef.fogAt(FOG, 'fast', p).near);
+  const far = [0, 0.5, 1].map((p) => WorldDef.fogAt(FOG, 'fast', p).far);
+  assert.deepEqual([...near], [26, 29, 32]);
+  assert.deepEqual([...far], [78, 88, 98]);
+});
+
+test('AC 14: fogAt honours a non-1 curve (curve 2 at p 0.5 uses p squared)', () => {
+  const fog = { ...clone(FOG), curve: 2 };
+  const at = WorldDef.fogAt(fog, 'high', 0.5);
+  assert.equal(at.near, 44.5);
+  assert.equal(at.far, 135.5);
+});
+
+test('AC 14: fogAt returns null for an unknown quality name or p outside 0 to 1', () => {
+  assert.equal(WorldDef.fogAt(FOG, 'medium', 0.5), null);
+  assert.equal(WorldDef.fogAt(FOG, 'curve', 0.5), null);
+  for (const p of [-0.1, 1.5, NaN]) assert.equal(WorldDef.fogAt(FOG, 'high', p), null, `p = ${String(p)}`);
+});
+
+test('AC 14: nearBase at or above farBase is rejected, naming both base fields', () => {
+  for (const [nearBase, farBase] of [[130, 124], [124, 124]]) {
+    for (const q of FOG_QUALITIES) {
+      const level = { ...clone(FOG.high), nearBase, farBase };
+      const r = checkFogLevel(q, level);
+      assert.equal(r.ok, false, `${q} nearBase ${nearBase} vs farBase ${farBase} should fail`);
+      assert.ok(r.errors.find((e) => e.field === `fog.${q}.nearBase`), `expected fog.${q}.nearBase`);
+      assert.ok(r.errors.find((e) => e.field === `fog.${q}.farBase`), `expected fog.${q}.farBase`);
+    }
+  }
+});
+
+test('AC 14: near end at or past far end is rejected, naming the open fields', () => {
+  const r = checkFogLevel('high', { ...clone(FOG.high), nearOpen: 200 });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.find((e) => e.field === 'fog.high.nearOpen'), 'expected fog.high.nearOpen');
+  assert.ok(r.errors.find((e) => e.field === 'fog.high.farOpen'), 'expected fog.high.farOpen');
+});
+
+test('AC 14: a negative nearOpen is rejected, naming fog.high.nearOpen', () => {
+  const r = checkFogLevel('high', { ...clone(FOG.high), nearOpen: -1 });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.find((e) => e.field === 'fog.high.nearOpen' && /negative/.test(e.message)));
+});
+
+test('AC 14: a negative farOpen is rejected, naming fog.high.farOpen', () => {
+  const r = checkFogLevel('high', { ...clone(FOG.high), farOpen: -1 });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.find((e) => e.field === 'fog.high.farOpen' && /negative/.test(e.message)));
+});
+
+test('AC 14: near end exactly equal to far end is rejected, naming the open fields', () => {
+  const r = checkFogLevel('high', { nearBase: 42, nearOpen: 10, farBase: 52, farOpen: 0 });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.find((e) => e.field === 'fog.high.nearOpen'), 'expected fog.high.nearOpen');
+  assert.ok(r.errors.find((e) => e.field === 'fog.high.farOpen'), 'expected fog.high.farOpen');
+});
+
+test('AC 14: a zero open passes (only negative opens are rejected)', () => {
+  for (const k of ['nearOpen', 'farOpen']) {
+    const r = checkFogLevel('high', { ...clone(FOG.high), [k]: 0 });
+    assert.equal(r.ok, true, `${k} = 0 should pass`);
+  }
+});
+
+test('AC 14: near end past the far base but below the far end (40, 30, 60, 60) passes', () => {
+  const r = checkFogLevel('high', { nearBase: 40, nearOpen: 30, farBase: 60, farOpen: 60 });
+  assert.equal(r.ok, true);
+  assert.equal(r.errors.length, 0);
+});
+
+test('AC 21: fog.curve of 0.49, 0, -1, 3.01, NaN, a string or null is rejected, naming fog.curve', () => {
+  for (const bad of [0.49, 0, -1, 3.01, NaN, '1', null]) {
+    const r = WorldDef.check([clone(HUB), recordWith(WORLD, 'fog.curve', bad)]);
+    assert.equal(r.ok, false, `curve = ${String(bad)} should fail`);
+    assert.ok(r.errors.find((e) => e.field === 'fog.curve'), `expected fog.curve for ${String(bad)}`);
+  }
+});
+
+test('AC 21: fog.curve of 0.5 and 3 pass', () => {
+  for (const edge of [0.5, 3]) {
+    const r = WorldDef.check([clone(HUB), recordWith(WORLD, 'fog.curve', edge)]);
+    assert.equal(r.ok, true, `curve = ${edge} should pass`);
+    assert.equal(r.errors.length, 0);
+  }
+});
+
+test('AC 14: a fog level whose far or near end overflows to Infinity is rejected', () => {
+  const huge = { nearBase: 1, nearOpen: 0, farBase: 1e308, farOpen: 1e308 };
+  let r = WorldDef.check([clone(HUB), recordWith(WORLD, 'fog.high', huge)]);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.field === 'fog.high.farOpen' && /too large/.test(e.message)));
+  r = WorldDef.check([clone(HUB), recordWith(WORLD, 'fog.high', { nearBase: 1e308, nearOpen: 1e308, farBase: 1, farOpen: 1 })]);
+  assert.ok(r.errors.some((e) => e.field === 'fog.high.nearOpen' && /too large/.test(e.message)));
+});
+
+test('AC 14: fogAt returns null for a p that is not a number', () => {
+  for (const p of [null, '', [], false, true, '0.5', [0.5], undefined]) {
+    assert.equal(WorldDef.fogAt(FOG, 'high', p), null, `p = ${JSON.stringify(p)}`);
+  }
 });

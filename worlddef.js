@@ -30,6 +30,13 @@ const WorldDef = (() => {
   // Rule 3: fields that would change the lit-shader signature. Kept out of SCHEMA.
   const FORBIDDEN = ['fogType', 'shadows', 'lightCount', 'defines'];
 
+  // Fog (GDD F2): three quality levels, each with four distance numbers, and one
+  // exponent at the top of the block. AC 21 sets the curve bound.
+  const FOG_QUALITIES = ['high', 'balanced', 'fast'];
+  const FOG_LEVEL_FIELDS = ['nearBase', 'nearOpen', 'farBase', 'farOpen'];
+  const FOG_CURVE_MIN = 0.5;
+  const FOG_CURVE_MAX = 3;
+
   function isRecord(v) {
     return v !== null && typeof v === 'object' && !Array.isArray(v);
   }
@@ -156,6 +163,79 @@ const WorldDef = (() => {
     }
   }
 
+  // A fog number must be present and finite. Returns it, or undefined once it is
+  // reported, so the caller skips the ordering rule on an incomplete level.
+  function fogValue(v, path, id, err) {
+    if (v === undefined) { err(id, path, `${path} is missing`); return undefined; }
+    if (!Number.isFinite(v)) { err(id, path, `${path} must be a finite number, not ${show(v)}`); return undefined; }
+    return v;
+  }
+
+  // AC 21: fog.curve is an exponent from 0.5 to 3 inclusive.
+  function checkFogCurve(curve, id, err) {
+    const c = fogValue(curve, 'fog.curve', id, err);
+    if (c !== undefined && (c < FOG_CURVE_MIN || c > FOG_CURVE_MAX)) {
+      err(id, 'fog.curve', `fog.curve must be from 0.5 to 3, not ${show(c)}`);
+    }
+  }
+
+  // AC 14: near stays below far at both ends, and no open is negative. Each
+  // offending field gets its own error. Runs only on a complete level.
+  function checkFogOrder(v, q, id, err) {
+    const at = (k) => `fog.${q}.${k}`;
+    const endMsg = `near end (nearBase + nearOpen) must stay below far end (farBase + farOpen)`;
+    if (v.nearBase >= v.farBase) {
+      err(id, at('nearBase'), `${at('nearBase')} must stay below ${at('farBase')}`);
+      err(id, at('farBase'), `${at('farBase')} must stay above ${at('nearBase')}`);
+    }
+    const nearEnd = v.nearBase + v.nearOpen;
+    const farEnd = v.farBase + v.farOpen;
+    // Two finite numbers can add up to Infinity; fogAt would then hand THREE.Fog an infinite far.
+    if (!Number.isFinite(nearEnd)) err(id, at('nearOpen'), `${at('nearOpen')}: near end (nearBase + nearOpen) is too large`);
+    if (!Number.isFinite(farEnd)) err(id, at('farOpen'), `${at('farOpen')}: far end (farBase + farOpen) is too large`);
+    // An infinite end is already reported; comparing it would only repeat the error.
+    if (Number.isFinite(nearEnd) && Number.isFinite(farEnd) && nearEnd >= farEnd) {
+      err(id, at('nearOpen'), `${at('nearOpen')}: ${endMsg}`);
+      err(id, at('farOpen'), `${at('farOpen')}: ${endMsg}`);
+    }
+    for (const k of ['nearOpen', 'farOpen']) {
+      if (v[k] < 0) err(id, at(k), `${at(k)} must not be negative`);
+    }
+  }
+
+  // One quality level: all four numbers must be present, then the ordering rule runs.
+  function checkFogLevel(fog, q, id, err) {
+    const level = isRecord(fog[q]) ? fog[q] : {};
+    const v = {};
+    let complete = true;
+    for (const k of FOG_LEVEL_FIELDS) {
+      v[k] = fogValue(level[k], `fog.${q}.${k}`, id, err);
+      if (v[k] === undefined) complete = false;
+    }
+    if (complete) checkFogOrder(v, q, id, err);
+  }
+
+  // Story 014: the fog block. A missing or non-object block is read as empty, so
+  // every value is reported missing by its exact path. Colours are not checked here.
+  function checkFog(r, id, err) {
+    const fog = isRecord(r.fog) ? r.fog : {};
+    checkFogCurve(fog.curve, id, err);
+    for (const q of FOG_QUALITIES) checkFogLevel(fog, q, id, err);
+  }
+
+  /**
+   * Fog distances at progress p for one quality level (GDD F2):
+   * base + open * p^curve, for near and far. Returns { near, far } as plain
+   * unrounded floats. Returns null when quality is not high, balanced or fast,
+   * or when p is not a number from 0 to 1. Call it on a fog block check() passed.
+   */
+  function fogAt(fog, quality, p) {
+    if (!FOG_QUALITIES.includes(quality) || typeof p !== 'number' || !(p >= 0 && p <= 1)) return null;
+    const f = fog[quality];
+    const e = Math.pow(p, fog.curve);
+    return { near: f.nearBase + f.nearOpen * e, far: f.farBase + f.farOpen * e };
+  }
+
   /**
    * Checks a list of place records. Pure: no side effects, no throws for
    * any plain-data input (a getter or Proxy that throws is not plain data).
@@ -187,6 +267,7 @@ const WorldDef = (() => {
       checkPlainValues(r, id, err);
       checkKindFields(r, id, err);
       checkColours(r, id, err);
+      checkFog(r, id, err);
     });
     if (hubs !== 1) err(null, 'kind', `exactly one hub record is required; found ${hubs}`);
     return { ok: errors.length === 0, errors };
@@ -196,5 +277,6 @@ const WorldDef = (() => {
     SCHEMA,
     PALETTE_SLOTS,
     check,
+    fogAt,
   };
 })();
