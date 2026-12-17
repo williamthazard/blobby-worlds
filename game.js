@@ -4472,6 +4472,134 @@ function stepQualityDown() {
   return applied;
 }
 
+// ---------- Boot warm (Game flow Rule 2, Booting; story 010) ----------
+// three r128 links a shader on an object's first draw, and the title draws nothing, so Begin used
+// to link every program in one frame (42 on Fast, 55 on High) and first visits linked the rest.
+// Booting now builds one hidden example of everything the game can show and compiles it all
+// behind the title card, at most one new program per frame, before Begin is offered.
+const BOOT_LOAD_TIMEOUT_S = 10; // boot_load_timeout_s (World transitions & carried state GDD)
+const BOOT_WARM_TIMEOUT_S = 15; // boot_warm_timeout_s (Game flow GDD)
+const BOOT_WARM_FRAME_MS = 12; // compile work per title frame before yielding
+const bootWarm = { phase: 'load', elapsed: 0, creatures: null, removeProps: null, queue: null, done: false };
+let chunksIdle = false;
+let firstSkySet = false;
+
+// The first totem (with its light) and the first constellation exist before the warm, so the warm
+// compiles against the lights of play: a light added at Begin would recompile every lit shader.
+function setupFirstSky() {
+  if (firstSkySet) return;
+  firstSkySet = true;
+  spawnTotem();
+  addConstellation('The Lantern');
+}
+
+// One of every enemy tier and creature species, from the real spawn factories, but never put in
+// the game's lists: no spawn roll, name or count changes.
+function makeWarmCreatures() {
+  const deps = { Models, Textures, Shaders };
+  const out = [];
+  if (typeof Enemies !== 'undefined' && Enemies && Enemies.TIERS) {
+    for (const key in Enemies.TIERS) {
+      const mesh = Models.makeGloom(Enemies.TIERS[key]);
+      Enemies.attachToGloom(mesh, Enemies.TIERS[key], deps);
+      out.push(mesh);
+    }
+  }
+  if (typeof Animals !== 'undefined' && Animals) {
+    for (const sp of LAND.concat(AQUA, Animals.RARE_SPECIES || [])) {
+      const mesh = Models.makeCritter(sp, 1);
+      Animals.attachToCritter(mesh, sp, deps);
+      out.push(mesh);
+    }
+  }
+  for (const mesh of out) {
+    mesh.position.set(P.x, P.y, P.z); // beside the player: inside the sun's shadow camera on High
+    scene.add(mesh);
+  }
+  return out;
+}
+
+function modelsLoading() {
+  let loading = false;
+  scene.traverse((o) => {
+    const u = o.userData;
+    const rig = u && (u.glbRig || u.enemyRig || u.animalRig);
+    if (rig && !rig.ready && !rig.failed) loading = true;
+  });
+  return loading;
+}
+
+// One object per distinct kind, geometry and material set: what r128 program keys depend on.
+function warmQueue() {
+  const seen = new Set();
+  const queue = [];
+  scene.traverse((o) => {
+    if (!o.material) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const key = o.type + (o.instanceColor ? '+c ' : ' ') + (o.geometry ? o.geometry.uuid : '') + mats.map((m) => m.uuid).join();
+    if (seen.has(key)) return;
+    seen.add(key);
+    queue.push(o);
+  });
+  return queue;
+}
+
+// r128 renderer.compile(scene, camera) gathers lights with scene.traverseVisible and materials with
+// scene.traverse. This view keeps the real scene's lights, fog and environment but traverses one
+// object, so each call links only that object's programs.
+const warmView = Object.create(scene);
+let warmTarget = null;
+warmView.traverse = (fn) => fn(warmTarget);
+
+function stepBootWarm(frameSec) {
+  const w = bootWarm;
+  if (w.done) return;
+  const t0 = performance.now();
+  w.elapsed += Math.min(frameSec, 0.25); // visible time only: a hidden tab gets no frames
+  try {
+    if (w.phase === 'load') {
+      if (!w.creatures) w.creatures = makeWarmCreatures();
+      const settled = propsLoaded && chunksIdle && !modelsLoading();
+      if (!settled && w.elapsed < BOOT_LOAD_TIMEOUT_S) return;
+      if (!settled) console.error(`Boot warm: models still loading after ${BOOT_LOAD_TIMEOUT_S} s; warming what is built`);
+      setupFirstSky();
+      w.removeProps = buildWarmProps(P.x, P.y, P.z);
+      w.queue = warmQueue();
+      w.elapsed = 0;
+      w.phase = 'compile';
+      return;
+    }
+    const programs = renderer.info.programs;
+    const before = programs.length;
+    while (w.queue.length && programs.length === before && performance.now() - t0 < BOOT_WARM_FRAME_MS) {
+      warmTarget = w.queue.pop();
+      renderer.compile(warmView, camera);
+    }
+    if (w.queue.length && w.elapsed < BOOT_WARM_TIMEOUT_S) return;
+    if (w.queue.length) console.error(`Boot warm: timed out after ${BOOT_WARM_TIMEOUT_S} s with ${w.queue.length} objects unwarmed`);
+    renderer.render(scene, camera); // links the shadow-depth programs that compile() never makes
+    finishBootWarm();
+  } catch (err) {
+    console.error('Boot warm failed; Begin is offered anyway', err);
+    finishBootWarm();
+  }
+}
+
+function finishBootWarm() {
+  const w = bootWarm;
+  if (w.done) return;
+  w.done = true;
+  // Begin first, so nothing below can keep the title stuck: Booting always ends (Game flow Rule 2)
+  const overlay = document.getElementById('overlay');
+  if (overlay && overlay.classList) overlay.classList.remove('booting');
+  if (w.removeProps) w.removeProps();
+  // Removed, never disposed: their materials hold the compiled programs for the real spawns.
+  for (const mesh of w.creatures || []) scene.remove(mesh);
+  w.creatures = null;
+  w.queue = null;
+  warmTarget = null;
+}
+
 function loop(now) {
   requestAnimationFrame(loop);
   const frameSec = (now - lastTime) / 1000;
@@ -4481,8 +4609,9 @@ function loop(now) {
   // Uncapped time: dt tops out at 0.05s (20 FPS), above the watchdog's threshold
   if (started) perfWatchdog.tick(frameSec);
   if (!started) {
-    updateChunks(P.x, P.z);
+    chunksIdle = !updateChunks(P.x, P.z);
     updateChunkCulling(camera);
+    stepBootWarm(frameSec);
     return;
   }
   time += dt;
@@ -4566,6 +4695,7 @@ if (playBtn) {
 }
 
 function beginGame() {
+  finishBootWarm(); // only the #test path can begin mid-warm; the rest compiles on first draw
   const overlay = document.getElementById('overlay');
   if (overlay) overlay.style.display = 'none';
   if (document.body && document.body.classList && typeof document.body.classList.toggle === 'function') {
@@ -4578,8 +4708,7 @@ function beginGame() {
   Sound.start();
   renderHeartsUI();
   makeQuest();
-  spawnTotem();
-  addConstellation('The Lantern');
+  setupFirstSky();
   started = true;
   toast('The sky went dark. You are the Starkeeper.', 0);
 }

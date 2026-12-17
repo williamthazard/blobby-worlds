@@ -907,6 +907,7 @@ const CharacterRig = (() => {
     }
 
     function onLoadError(err) {
+      controller.failed = true; // settled on the fallback; the boot warm stops waiting for it
       if (typeof console !== 'undefined' && console.warn) {
         console.warn('[CharacterRig] Falling back to procedural Starkeeper:', err && err.message ? err.message : err);
       }

@@ -247,6 +247,9 @@ let setSkyProgress = () => {};
 let getSkyProgress = () => 0;
 let updateEnvironment = () => {};
 let addConstellation = () => {};
+let buildWarmProps = () => () => {};
+// True once Env.preloadAll has settled every prop GLB (loaded or failed); the boot warm waits on it.
+let propsLoaded = false;
 let worldLandmarks = null;
 // ChromeOS and software-GPU boots: a cheaper look chosen once at boot (shaders, maps, lights).
 // Never switched later, because changing any of these recompiles every shader.
@@ -1817,25 +1820,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     }
 
     // --- sculpted props & spatial colliders strictly inside chunk bounds ---
-    const byType = {
-      pine: [],
-      tree: [],
-      birch: [],
-      willow: [],
-      palm: [],
-      cactus: [],
-      pineSnow: [],
-      bush: [],
-      rock: [],
-      boulderRock: [],
-      fallenLog: [],
-      stump: [],
-      lilypad: [],
-      runeStone: [],
-      kelp: [],
-      fern: [],
-      reed: [],
-    };
+    const byType = newPropsByType();
 
     const hasRegions = typeof Regions !== 'undefined' && typeof Regions.getTrailWeight === 'function';
     const STEP = 4;
@@ -1952,6 +1937,34 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
       }
     }
 
+    buildChunkProps(byType, chunk, meshes);
+    buildChunkGrass(chunk);
+    chunks.set(chunkKey(cx, cz), chunk);
+  }
+
+  function newPropsByType() {
+    return {
+      pine: [],
+      tree: [],
+      birch: [],
+      willow: [],
+      palm: [],
+      cactus: [],
+      pineSnow: [],
+      bush: [],
+      rock: [],
+      boulderRock: [],
+      fallenLog: [],
+      stump: [],
+      lilypad: [],
+      runeStone: [],
+      kelp: [],
+      fern: [],
+      reed: [],
+    };
+  }
+
+  function buildChunkProps(byType, chunk, meshes) {
     if (byType.tree.length) {
       const trunkMesh = makeInstances('trunk', byType.tree, 1.0, true, true, _tintNeutral);
       const canopyMesh = makeInstances('oakCanopy', byType.tree, 1.0, true, true, _tintOak);
@@ -2035,10 +2048,34 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     if (byType.reed.length) {
       meshes.push(makeInstances('reed', byType.reed, 1.0, false, true, _tintNeutral));
     }
-
-    buildChunkGrass(chunk);
-    chunks.set(chunkKey(cx, cz), chunk);
   }
+
+  function disposeChunk(chunk) {
+    chunk.disposed = true;
+    if (typeof Env !== 'undefined' && Env && typeof Env.unregisterChunk === 'function') Env.unregisterChunk(chunk);
+    for (let i = 0; i < chunk.meshes.length; i++) {
+      scene.remove(chunk.meshes[i]);
+    }
+    for (let i = 0; i < chunk.uniqueGeos.length; i++) {
+      chunk.uniqueGeos[i].dispose();
+    }
+  }
+
+  // One hidden example of every chunk prop at (x, y, z), built by the chunk code itself (GLB swaps
+  // included), so the boot warm compiles exactly the programs streamed chunks will need.
+  // Returns the function that removes them; materials are shared and stay alive.
+  buildWarmProps = function buildWarmPropsImpl(x, y, z) {
+    const chunk = { cx: NaN, cz: NaN, meshes: [], uniqueGeos: [], disposed: false };
+    const byType = newPropsByType();
+    for (const type in byType) byType[type].push({ x, y, z, s: 1 });
+    try {
+      buildChunkProps(byType, chunk, chunk.meshes);
+    } catch (err) {
+      disposeChunk(chunk); // never leave half a set of examples standing at the spawn
+      throw err;
+    }
+    return () => disposeChunk(chunk);
+  };
 
   updateChunks = function updateChunksImpl(px, pz) {
     const pcx = Math.floor((px + HALF_CHUNK) / CHUNK);
@@ -2078,23 +2115,16 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
 
     // Unload distant chunks and dispose ONLY chunk-unique geometries
     _unloadKeys.length = 0;
-    const hasUnreg = typeof Env !== 'undefined' && Env && typeof Env.unregisterChunk === 'function';
     for (const [key, chunk] of chunks) {
       if (Math.abs(chunk.cx - pcx) > VIEW_RADIUS + 1 || Math.abs(chunk.cz - pcz) > VIEW_RADIUS + 1) {
-        chunk.disposed = true;
-        if (hasUnreg) Env.unregisterChunk(chunk);
-        for (let i = 0; i < chunk.meshes.length; i++) {
-          scene.remove(chunk.meshes[i]);
-        }
-        for (let i = 0; i < chunk.uniqueGeos.length; i++) {
-          chunk.uniqueGeos[i].dispose();
-        }
+        disposeChunk(chunk);
         _unloadKeys.push(key);
       }
     }
     for (let i = 0; i < _unloadKeys.length; i++) {
       chunks.delete(_unloadKeys[i]);
     }
+    return bestD < Infinity; // true while chunks around (px, pz) are still being built
   };
 
   getQuality = function getQualityImpl() {
@@ -2586,8 +2616,12 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
         THREE,
         Shaders: typeof Shaders !== 'undefined' ? Shaders : null,
         Textures: typeof Textures !== 'undefined' ? Textures : null,
-      });
+      }, () => { propsLoaded = true; });
+    } else {
+      propsLoaded = true;
     }
+  } else {
+    propsLoaded = true;
   }
 
   setSkyProgress(0);
