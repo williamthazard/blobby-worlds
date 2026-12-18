@@ -23,6 +23,7 @@ const WorldDef = (() => {
   // then the sun and hemisphere light tints). `curve` is an exponent, not a colour.
   const SKY_STOPS = ['night', 'dawn', 'day'];
   const STOP_FIELDS = ['top', 'middle', 'horizon', 'sun', 'hemi'];
+  const SKY_CURVE_BANDS = ['top', 'middle', 'horizon'];
 
   // AC 22: fields that belong to only one kind. A hub may not carry WORLD_ONLY;
   // a world may not carry SCHEMA.hubOnly (gates).
@@ -35,8 +36,10 @@ const WorldDef = (() => {
   // exponent at the top of the block. AC 21 sets the curve bound.
   const FOG_QUALITIES = ['high', 'balanced', 'fast'];
   const FOG_LEVEL_FIELDS = ['nearBase', 'nearOpen', 'farBase', 'farOpen'];
-  const FOG_CURVE_MIN = 0.5;
-  const FOG_CURVE_MAX = 3;
+
+  // The exponent bound, shared by fog.curve (AC 21) and every sky.curve band (AC 13).
+  const CURVE_MIN = 0.5;
+  const CURVE_MAX = 3;
 
   function isRecord(v) {
     return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -164,19 +167,19 @@ const WorldDef = (() => {
     }
   }
 
-  // A fog number must be present and finite. Returns it, or undefined once it is
-  // reported, so the caller skips the ordering rule on an incomplete level.
-  function fogValue(v, path, id, err) {
+  // A number field must be present and finite. Returns it, or undefined once it is
+  // reported, so the caller skips the rules that need a value.
+  function numberValue(v, path, id, err) {
     if (v === undefined) { err(id, path, `${path} is missing`); return undefined; }
     if (!Number.isFinite(v)) { err(id, path, `${path} must be a finite number, not ${show(v)}`); return undefined; }
     return v;
   }
 
-  // AC 21: fog.curve is an exponent from 0.5 to 3 inclusive.
-  function checkFogCurve(curve, id, err) {
-    const c = fogValue(curve, 'fog.curve', id, err);
-    if (c !== undefined && (c < FOG_CURVE_MIN || c > FOG_CURVE_MAX)) {
-      err(id, 'fog.curve', `fog.curve must be from 0.5 to 3, not ${show(c)}`);
+  // AC 21 (fog.curve) and AC 13 (sky.curve bands): an exponent from 0.5 to 3 inclusive.
+  function checkCurve(curve, path, id, err) {
+    const c = numberValue(curve, path, id, err);
+    if (c !== undefined && (c < CURVE_MIN || c > CURVE_MAX)) {
+      err(id, path, `${path} must be from ${CURVE_MIN} to ${CURVE_MAX}, not ${show(c)}`);
     }
   }
 
@@ -210,7 +213,7 @@ const WorldDef = (() => {
     const v = {};
     let complete = true;
     for (const k of FOG_LEVEL_FIELDS) {
-      v[k] = fogValue(level[k], `fog.${q}.${k}`, id, err);
+      v[k] = numberValue(level[k], `fog.${q}.${k}`, id, err);
       if (v[k] === undefined) complete = false;
     }
     if (complete) checkFogOrder(v, q, id, err);
@@ -220,8 +223,20 @@ const WorldDef = (() => {
   // every value is reported missing by its exact path. Colours are not checked here.
   function checkFog(r, id, err) {
     const fog = isRecord(r.fog) ? r.fog : {};
-    checkFogCurve(fog.curve, id, err);
+    checkCurve(fog.curve, 'fog.curve', id, err);
     for (const q of FOG_QUALITIES) checkFogLevel(fog, q, id, err);
+  }
+
+  // AC 13: a sky with a curve must carry { top, middle, horizon }, each an exponent from
+  // 0.5 to 3. A sky with no curve is not reported (no presence check yet, as checkColours).
+  function checkSkyCurve(r, id, err) {
+    if (!isRecord(r.sky) || !hasOwn(r.sky, 'curve')) return;
+    const curve = r.sky.curve;
+    // A function or a non-plain object (a Map, a class instance) is already reported by
+    // checkPlainValues (rule 4); one message per bad field.
+    if (typeof curve === 'function' || (isRecord(curve) && !isPlainShape(curve))) return;
+    if (!isRecord(curve)) return err(id, 'sky.curve', `sky.curve must be an object with top, middle and horizon, not ${show(curve)}`);
+    for (const band of SKY_CURVE_BANDS) checkCurve(curve[band], `sky.curve.${band}`, id, err);
   }
 
   /**
@@ -235,6 +250,51 @@ const WorldDef = (() => {
     const f = fog[quality];
     const e = Math.pow(p, fog.curve);
     return { near: f.nearBase + f.nearOpen * e, far: f.farBase + f.farOpen * e };
+  }
+
+  /**
+   * Progress p (GDD progress guard, AC 12): lit / total, clamped to 0..1. Returns 0
+   * when total is not a finite number above 0 (Infinity included), or when lit is not
+   * a number (NaN included). Never returns NaN.
+   */
+  function progress(lit, total) {
+    if (!Number.isFinite(total) || total <= 0) return 0;
+    if (typeof lit !== 'number' || Number.isNaN(lit)) return 0;
+    return Math.min(1, Math.max(0, lit / total));
+  }
+
+  // A number from lo to hi inclusive; NaN and non-numbers are not.
+  const inRange = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi;
+  // Every sky stop present as an object. check() does not require them yet (see checkColours).
+  const hasStops = (s) => isRecord(s) && SKY_STOPS.every((n) => isRecord(s[n]));
+
+  /**
+   * One sky band at progress p with exponent k (GDD F1, AC 13). q = p^k. While 2q is at
+   * or below 1 each colour is lerped from night to dawn at t = 2q; otherwise from dawn to
+   * day at t = 2q - 1. `stops` is a record's sky object (night, dawn, day), read, never
+   * changed. Returns a plain object { top, middle, horizon, sun, hemisphere, q } with the
+   * colours as 0xRRGGBB numbers, or null when k is not a number from 0.5 to 3, p is not
+   * a number from 0 to 1, or a stop is missing. Call it once per band with that band's k;
+   * sun and hemisphere come from the middle band's call. Call it on a sky check() passed.
+   */
+  function skyBand(stops, k, p) {
+    if (!inRange(k, CURVE_MIN, CURVE_MAX) || !inRange(p, 0, 1) || !hasStops(stops)) return null;
+    const q = Math.pow(p, k);
+    const dawnSide = 2 * q <= 1;
+    const from = dawnSide ? stops.night : stops.dawn;
+    const to = dawnSide ? stops.dawn : stops.day;
+    const t = dawnSide ? 2 * q : 2 * q - 1;
+    // Each 8-bit channel is lerped and rounded, so t = 0 and t = 1 give the stop exactly.
+    const mix = (field) => {
+      let out = 0;
+      for (const shift of [16, 8, 0]) {
+        const a = (from[field] >> shift) & 255;
+        const b = (to[field] >> shift) & 255;
+        out = out * 256 + Math.round(a + (b - a) * t);
+      }
+      return out;
+    };
+    return { top: mix('top'), middle: mix('middle'), horizon: mix('horizon'), sun: mix('sun'), hemisphere: mix('hemi'), q };
   }
 
   // Rules 7 and 8 (AC 7, AC 8, AC 24): the chain and the keys. Worlds only, except
@@ -375,6 +435,8 @@ const WorldDef = (() => {
    * when there are no errors; warnings never make it false (AC 24: a built world
    * opening after an unbuilt one is warned, not rejected). The chain and key checks
    * (rules 7 and 8) run over the world records; the hub is the first kind hub record.
+   * fog.curve and, when a sky has one, sky.curve.top, .middle and .horizon must each be
+   * a number from 0.5 to 3 (AC 21, AC 13).
    * `opts` is reserved for story 025 (dev throw vs shipped demotion); unused here.
    *
    * Example:
@@ -403,6 +465,7 @@ const WorldDef = (() => {
       checkPlainValues(r, id, err);
       checkKindFields(r, id, err);
       checkColours(r, id, err);
+      checkSkyCurve(r, id, err);
       checkFog(r, id, err);
       checkKeyShape(r, id, err);
     });
@@ -421,5 +484,7 @@ const WorldDef = (() => {
     PALETTE_SLOTS,
     check,
     fogAt,
+    progress,
+    skyBand,
   };
 })();

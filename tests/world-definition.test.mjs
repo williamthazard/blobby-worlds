@@ -530,7 +530,9 @@ test('AC 21: fog.curve of 0.49, 0, -1, 3.01, NaN, a string or null is rejected, 
   for (const bad of [0.49, 0, -1, 3.01, NaN, '1', null]) {
     const r = WorldDef.check([clone(HUB), recordWith(WORLD, 'fog.curve', bad)]);
     assert.equal(r.ok, false, `curve = ${String(bad)} should fail`);
-    assert.ok(r.errors.find((e) => e.field === 'fog.curve'), `expected fog.curve for ${String(bad)}`);
+    const e = r.errors.find((x) => x.field === 'fog.curve');
+    assert.ok(e, `expected fog.curve for ${String(bad)}`);
+    if (typeof bad === 'number' && Number.isFinite(bad)) assert.match(e.message, /fog\.curve must be from 0\.5 to 3, not /);
   }
 });
 
@@ -927,4 +929,246 @@ test('AC 24: an unbuilt world opening after an unbuilt or a built world gives no
   assert.equal(afterUnbuilt.warnings.length, 0);
   const afterBuilt = WorldDef.check([clone(HUB), worldAt('a', null, '9B'), worldAt('b', 'a', '7B', { built: false })]);
   assert.equal(afterBuilt.warnings.length, 0);
+});
+
+// Story 019: the progress guard (AC 12), the sky blend and its curve bound (AC 13), and
+// reproduction of today's sky from env.js (AC 15).
+
+// Loads env.js in a vm sandbox with a Color mock (r, g, b as 0..1 floats), as env.test.mjs does.
+// A line is added inside the Env closure so PAL_SKY, which env.js does not export, can be read.
+function loadEnvForSky() {
+  class Color {
+    constructor(hex = 0xffffff) { this.r = 1; this.g = 1; this.b = 1; this.set(hex); }
+    set(v) {
+      this.r = ((v >> 16) & 255) / 255;
+      this.g = ((v >> 8) & 255) / 255;
+      this.b = (v & 255) / 255;
+      return this;
+    }
+  }
+  const src = fs.readFileSync(new URL('../env.js', import.meta.url), 'utf8');
+  const anchor = "  if (typeof window !== 'undefined') window.Env = api;";
+  const code = src.replace(anchor, `  api.__PAL = PAL_SKY;\n${anchor}`);
+  assert.notEqual(code, src, 'the PAL_SKY anchor line was not found in env.js');
+  const sandbox = { THREE: { Color }, Math, console, location: { protocol: 'https:' } };
+  sandbox.window = sandbox;
+  vm.runInNewContext(code + '\nthis.__Env = Env;', sandbox);
+  return sandbox.__Env;
+}
+
+// A colour as its 0xRRGGBB number, from a mock Color with 0..1 channels.
+const hexOf = (c) => (Math.round(c.r * 255) << 16) | (Math.round(c.g * 255) << 8) | Math.round(c.b * 255);
+
+// The five colours of a band, in the order skyBand returns them.
+const bandColours = (b) => [b.top, b.middle, b.horizon, b.sun, b.hemisphere];
+const stopColours = (s) => [s.top, s.middle, s.horizon, s.sun, s.hemi];
+
+test('AC 12: total 0 gives p 0', () => {
+  assert.equal(WorldDef.progress(0, 0), 0);
+  assert.equal(WorldDef.progress(5, 0), 0);
+});
+
+test('AC 12: a non-number lit gives p 0', () => {
+  for (const lit of [NaN, '3', undefined, null]) {
+    assert.equal(WorldDef.progress(lit, 8), 0, `lit = ${String(lit)}`);
+  }
+});
+
+test('AC 12: lit 9 of 8 gives 1, and lit 3 of 8 gives 0.375', () => {
+  assert.equal(WorldDef.progress(9, 8), 1);
+  assert.equal(WorldDef.progress(3, 8), 0.375);
+});
+
+test('AC 12: a total of NaN, a string, undefined, -3 or Infinity gives p 0, never NaN', () => {
+  for (const total of [NaN, '8', undefined, -3, Infinity]) {
+    const p = WorldDef.progress(3, total);
+    assert.equal(p, 0, `total = ${String(total)}`);
+    assert.ok(!Number.isNaN(p));
+  }
+});
+
+test('AC 12: a negative lit gives p 0', () => {
+  assert.equal(WorldDef.progress(-2, 8), 0);
+});
+
+test('AC 12: a fractional total still divides; a negative total gives 0 even with a negative lit', () => {
+  assert.equal(WorldDef.progress(0.25, 0.5), 0.5);
+  assert.equal(WorldDef.progress(-2, -3), 0);
+  assert.equal(WorldDef.progress(Infinity, Infinity), 0, 'an infinite total gives 0, never NaN');
+  assert.equal(WorldDef.progress(Infinity, 8), 1, 'an infinite lit is a number, clamped to 1');
+});
+
+test('AC 13: for k 0.5, 1, 2 and 3, p 0 gives exactly night and p 1 exactly day', () => {
+  for (const k of [0.5, 1, 2, 3]) {
+    assert.deepEqual(bandColours(WorldDef.skyBand(SKY, k, 0)), stopColours(SKY.night), `k = ${k}, p = 0`);
+    assert.deepEqual(bandColours(WorldDef.skyBand(SKY, k, 1)), stopColours(SKY.day), `k = ${k}, p = 1`);
+  }
+});
+
+test('AC 13: with k 1, p 0.5 gives exactly dawn', () => {
+  assert.deepEqual(bandColours(WorldDef.skyBand(SKY, 1, 0.5)), stopColours(SKY.dawn));
+});
+
+test('AC 13: over 101 samples of p, q never decreases (k 0.5, 1 and 3)', () => {
+  for (const k of [0.5, 1, 3]) {
+    let prev = -1;
+    for (let i = 0; i <= 100; i++) {
+      const q = WorldDef.skyBand(SKY, k, i / 100).q;
+      assert.ok(q >= prev, `k = ${k}, p = ${i / 100}: q ${q} fell below ${prev}`);
+      prev = q;
+    }
+  }
+});
+
+test('AC 13: q is p to the power k', () => {
+  assert.equal(WorldDef.skyBand(SKY, 2, 0.5).q, 0.25);
+  assert.equal(WorldDef.skyBand(SKY, 0.5, 0.25).q, 0.5);
+  assert.equal(WorldDef.skyBand(SKY, 1, 0.3).q, 0.3);
+});
+
+test('AC 13: between stops each 8-bit channel is lerped and rounded, per stop field', () => {
+  const stop = (v) => ({ top: v, middle: v << 8, horizon: v << 16, sun: v, hemi: v << 8 });
+  const stops = { night: stop(0), dawn: stop(3), day: stop(9) };
+  // k 1, p 0.25: q 0.25, night to dawn at t 0.5 -> 1.5 rounds to 2.
+  const low = WorldDef.skyBand(stops, 1, 0.25);
+  assert.deepEqual(bandColours(low), [2, 2 << 8, 2 << 16, 2, 2 << 8]);
+  // k 1, p 0.45: just below the split, still night to dawn at t 0.9 -> 2.7 rounds to 3
+  // (from the dawn side it would be 3 + 6 * -0.1 = 2.4 -> 2).
+  assert.equal(WorldDef.skyBand(stops, 1, 0.45).top, 3);
+  // k 1, p 0.75: q 0.75, dawn to day at t 0.5 -> 6.
+  const high = WorldDef.skyBand(stops, 1, 0.75);
+  assert.deepEqual(bandColours(high), [6, 6 << 8, 6 << 16, 6, 6 << 8]);
+});
+
+test('AC 13: a sky missing a stop gives null at every p instead of throwing', () => {
+  for (const gone of ['night', 'dawn', 'day']) {
+    const sky = clone(SKY);
+    delete sky[gone];
+    for (const p of [0, 0.25, 0.5, 0.75, 1]) {
+      assert.equal(WorldDef.skyBand(sky, 1, p), null, `no ${gone}, p = ${p}`);
+    }
+  }
+  assert.equal(WorldDef.skyBand(null, 1, 0.5), null);
+  assert.equal(WorldDef.skyBand({ ...SKY, dawn: null }, 1, 0.5), null);
+});
+
+test('AC 13: k of 0.49, 0, -1, 3.01, NaN, a string, null or missing gives null', () => {
+  for (const bad of [0.49, 0, -1, 3.01, NaN, '1', null, undefined]) {
+    assert.equal(WorldDef.skyBand(SKY, bad, 0.5), null, `k = ${String(bad)}`);
+  }
+});
+
+test('AC 13: k of 0.5 and 3 do not give null', () => {
+  for (const edge of [0.5, 3]) {
+    assert.notEqual(WorldDef.skyBand(SKY, edge, 0.5), null, `k = ${edge}`);
+  }
+});
+
+test('AC 13: p of -0.01, 1.01, NaN or a string gives null', () => {
+  for (const bad of [-0.01, 1.0005, 1.01, NaN, '0.5']) {
+    assert.equal(WorldDef.skyBand(SKY, 1, bad), null, `p = ${String(bad)}`);
+  }
+});
+
+test('AC 13: skyBand returns plain numbers only, colours as whole 0xRRGGBB, and does not mutate its stops', () => {
+  const before = structuredClone(SKY);
+  const out = WorldDef.skyBand(SKY, 2, 0.3);
+  assert.deepEqual(Object.keys(out), ['top', 'middle', 'horizon', 'sun', 'hemisphere', 'q']);
+  assert.equal(Object.getPrototypeOf(Object.getPrototypeOf(out)), null, 'a plain object');
+  for (const v of Object.values(out)) assert.equal(typeof v, 'number');
+  for (const c of bandColours(out)) assert.ok(Number.isInteger(c) && c >= 0 && c <= 0xFFFFFF, `colour ${c}`);
+  assert.deepEqual(SKY, before, 'stops must not change');
+});
+
+test('AC 13: check() rejects sky.curve.top, middle or horizon outside 0.5 to 3, naming the field', () => {
+  for (const band of ['top', 'middle', 'horizon']) {
+    for (const bad of [0.49, 0, -1, 3.01, NaN, '1']) {
+      const field = `sky.curve.${band}`;
+      const r = WorldDef.check([clone(HUB), recordWith(WORLD, field, bad)]);
+      assert.equal(r.ok, false, `${field} = ${String(bad)} should fail`);
+      assert.ok(r.errors.find((e) => e.field === field), `expected ${field} for ${String(bad)}`);
+    }
+  }
+  const r = WorldDef.check([clone(HUB), recordWith(WORLD, 'sky.curve.top', 0.49)]);
+  const e = r.errors.find((x) => x.field === 'sky.curve.top');
+  assert.match(e.message, /sky\.curve\.top must be from 0\.5 to 3, not 0\.49/);
+  assert.equal(r.errors.length, 1, 'one message for the one bad field');
+});
+
+test('AC 13: check() rejects a bad sky.curve on the hub record, naming the field', () => {
+  const r = WorldDef.check([recordWith(HUB, 'sky.curve.horizon', 3.5), clone(WORLD)]);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.find((e) => e.field === 'sky.curve.horizon'));
+});
+
+test('AC 13: check() accepts sky.curve bands of 0.5 and 3', () => {
+  for (const band of ['top', 'middle', 'horizon']) {
+    for (const edge of [0.5, 3]) {
+      const r = WorldDef.check([clone(HUB), recordWith(WORLD, `sky.curve.${band}`, edge)]);
+      assert.equal(r.ok, true, `sky.curve.${band} = ${edge} should pass`);
+      assert.equal(r.errors.length, 0);
+    }
+  }
+});
+
+test('AC 13: a sky.curve that is not an object, or lacks a band, is rejected', () => {
+  for (const bad of [1, null, 'x', [1, 1, 1]]) {
+    const r = WorldDef.check([clone(HUB), recordWith(WORLD, 'sky.curve', bad)]);
+    assert.equal(r.ok, false, `sky.curve = ${JSON.stringify(bad)} should fail`);
+    const e = r.errors.find((x) => x.field === 'sky.curve');
+    assert.ok(e, `expected sky.curve for ${JSON.stringify(bad)}`);
+    assert.match(e.message, /top, middle and horizon/);
+  }
+  const missing = recordWith(WORLD, 'sky.curve.middle', 1);
+  delete missing.sky.curve.middle;
+  const r = WorldDef.check([clone(HUB), missing]);
+  assert.ok(r.errors.find((e) => e.field === 'sky.curve.middle' && /missing/.test(e.message)));
+});
+
+test('AC 13: a sky.curve set to undefined is rejected; a function or Map curve gets one message, from rule 4', () => {
+  const undef = WorldDef.check([clone(HUB), recordWith(WORLD, 'sky.curve', undefined)]);
+  const e = undef.errors.find((x) => x.field === 'sky.curve');
+  assert.ok(e, 'an own curve of undefined is not the same as no curve');
+  assert.match(e.message, /not undefined/);
+  for (const [name, curve] of [['function', () => 1], ['Map', new Map([['top', 1]])]]) {
+    const r = WorldDef.check([clone(HUB), recordWith(WORLD, 'sky.curve', curve)]);
+    const onCurve = r.errors.filter((x) => x.field.startsWith('sky.curve'));
+    assert.equal(onCurve.length, 1, `${name}: ${JSON.stringify(onCurve)}`);
+    assert.match(onCurve[0].message, /rule 4/);
+  }
+});
+
+test('AC 13: a sky with no curve is not reported, and the existing fixtures still pass', () => {
+  const noCurve = clone(WORLD);
+  delete noCurve.sky.curve;
+  assert.equal(WorldDef.check([clone(HUB), noCurve]).ok, true);
+  assert.equal(WorldDef.check([clone(HUB), clone(WORLD)]).ok, true);
+});
+
+test('AC 15: with Sunlit Ruins stops and k 1, lit 0 to 7 matches Env.computeCelestialState within 1/255 per channel', () => {
+  const Env = loadEnvForSky();
+  const P = Env.__PAL;
+  const stops = {
+    night: { top: hexOf(P.darkTop), middle: hexOf(P.darkMid), horizon: hexOf(P.darkBot), sun: hexOf(P.sunDark), hemi: hexOf(P.hemiSkyDark) },
+    dawn: { top: hexOf(P.dawnTop), middle: hexOf(P.dawnMid), horizon: hexOf(P.dawnBot), sun: hexOf(P.sunDawn), hemi: hexOf(P.hemiSkyDawn) },
+    day: { top: hexOf(P.dayTop), middle: hexOf(P.dayMid), horizon: hexOf(P.dayBot), sun: hexOf(P.sunDay), hemi: hexOf(P.hemiSkyDay) },
+  };
+  for (let lit = 0; lit <= 7; lit++) {
+    const env = Env.computeCelestialState(lit);
+    const band = WorldDef.skyBand(stops, 1, lit / 8);
+    const pairs = [
+      ['skyTop', env.skyTop, band.top],
+      ['skyMid', env.skyMid, band.middle],
+      ['skyBot', env.skyBot, band.horizon],
+      ['hemiSky', env.hemiSky, band.hemisphere],
+      ['sunColor', env.sunColor, band.sun],
+    ];
+    for (const [name, c, hex] of pairs) {
+      const want = [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255];
+      const got = [c.r, c.g, c.b];
+      for (let i = 0; i < 3; i++) {
+        assert.ok(Math.abs(got[i] * 255 - want[i]) <= 1, `lit ${lit} ${name} channel ${i}: env ${got[i] * 255} vs skyBand ${want[i]}`);
+      }
+    }
+  }
 });
