@@ -428,8 +428,97 @@ const WorldDef = (() => {
   }
 
   /**
+   * The verb registry (GDD "Verb registry", rule 9): verbId -> { paramName: [min, max] }.
+   * Empty at MVP; Sunlit Ruins' story adds the first entry. Ids and numbers only, never code.
+   */
+  const verbRegistry = Object.freeze({});
+
+  // Rule 9: a world's mechanic is a known verb plus params inside that verb's ranges.
+  // introAt is not checked here (story 026). A hub carrying mechanic is checkKindFields' job.
+  function checkMechanic(r, id, registry, err) {
+    if (r.kind !== 'world' || r.mechanic === undefined) return;
+    const m = r.mechanic;
+    if (!isRecord(m)) return err(id, 'mechanic', `mechanic must be an object, not ${show(m)} (rule 9)`);
+    const known = typeof m.verb === 'string' && hasOwn(registry, m.verb);
+    if (!known) err(id, 'mechanic.verb', `mechanic.verb ${show(m.verb)} is not in the verb registry (rule 9)`);
+    if (!isRecord(m.params)) return err(id, 'mechanic.params', `mechanic.params must be an object, not ${show(m.params)} (rule 9)`);
+    if (known) checkParams(registry[m.verb], m, id, err);
+  }
+
+  // Rule 9: every declared param present and inside [min, max] inclusive; no undeclared param.
+  function checkParams(spec, m, id, err) {
+    for (const name of Object.keys(m.params)) {
+      if (!hasOwn(spec, name)) err(id, `mechanic.params.${name}`, `mechanic.params.${name} is not a parameter of verb ${show(m.verb)} (rule 9)`);
+    }
+    for (const name of Object.keys(spec)) {
+      const [lo, hi] = spec[name];
+      const v = hasOwn(m.params, name) ? m.params[name] : undefined;
+      if (!Number.isFinite(v) || v < lo || v > hi) {
+        err(id, `mechanic.params.${name}`, `mechanic.params.${name} must be a number from ${lo} to ${hi}, not ${show(v)} (rule 9)`);
+      }
+    }
+  }
+
+  // Rule 10: core fields every record needs. Left out: id, kind, key, palette, fog and
+  // opensAfter, which checkId, the kind check, checkKeyShape, checkPalette, checkFog and
+  // chainLinks already report. An undefined value counts as missing.
+  const NEEDED_CORE = ['name', 'subtitle', 'built', 'sky', 'motif'];
+
+  function checkCorePresence(r, id, err) {
+    const needed = r.kind === 'world' ? [...NEEDED_CORE, 'mechanic'] : r.kind === 'hub' ? NEEDED_CORE : [];
+    for (const f of needed) {
+      if (r[f] === undefined) err(id, f, `${f} is missing (rule 10)`);
+    }
+    if (r.built !== undefined && typeof r.built !== 'boolean') err(id, 'built', `built must be true or false, not ${show(r.built)} (rule 10)`);
+  }
+
+  // Rule 10: the blocks a built record of each kind must carry. ambience is never required,
+  // and a hub's totems is not (GDD Open Question 10).
+  const BUILT_BLOCKS = { world: ['terrain', 'totems'], hub: ['terrain', 'gates'] };
+  const absent = (v) => v === undefined || v === null;
+
+  // Rule 10, built records only: the blocks the kind needs. Only presence is checked, and
+  // for a world totems.total above 0 (AC 23); inner fields belong to other systems.
+  function checkBuiltBlocks(r, id, err) {
+    if (r.built !== true || !hasOwn(BUILT_BLOCKS, r.kind)) return;
+    for (const b of BUILT_BLOCKS[r.kind]) {
+      if (absent(r[b])) err(id, b, `built ${r.kind} ${show(id)} is missing its ${b} block (rule 10)`);
+    }
+    if (r.kind === 'world') checkTotemsTotal(r.totems, id, err);
+  }
+
+  // AC 23: a built world's totems.total must be a finite number above 0 (the guard progress()
+  // uses), or the world can never be finished. A missing block is already reported as missing.
+  function checkTotemsTotal(totems, id, err) {
+    if (absent(totems)) return;
+    const total = isRecord(totems) ? totems.total : undefined;
+    if (!Number.isFinite(total) || total <= 0) {
+      err(id, 'totems.total', `built world ${show(id)} needs totems.total above 0, not ${show(total)} (rule 10)`);
+    }
+  }
+
+  // Every per-record check, in one place so check() stays short.
+  function checkRecord(r, i, seen, registry, err) {
+    const id = idOf(r);
+    checkId(r, i, id, seen, err);
+    checkFields(r, id, err);
+    checkPalette(r.palette, id, err);
+    checkPlainValues(r, id, err);
+    checkKindFields(r, id, err);
+    checkColours(r, id, err);
+    checkSkyCurve(r, id, err);
+    checkFog(r, id, err);
+    checkKeyShape(r, id, err);
+    checkMechanic(r, id, registry, err);
+    checkCorePresence(r, id, err);
+    checkBuiltBlocks(r, id, err);
+  }
+
+  /**
    * Checks a list of place records. Pure: no side effects, no throws for
-   * any plain-data input (a getter or Proxy that throws is not plain data).
+   * any plain-data record (a getter or Proxy that throws is not plain data).
+   * The verb list is reviewed code, not record data: each entry must map param names
+   * to [min, max]; a malformed entry can throw.
    * Returns { ok, errors, warnings }. Each error and each warning is
    * { id, field, message }, and id is null when no record id applies. `ok` is true
    * when there are no errors; warnings never make it false (AC 24: a built world
@@ -437,13 +526,18 @@ const WorldDef = (() => {
    * (rules 7 and 8) run over the world records; the hub is the first kind hub record.
    * fog.curve and, when a sky has one, sky.curve.top, .middle and .horizon must each be
    * a number from 0.5 to 3 (AC 21, AC 13).
-   * `opts` is reserved for story 025 (dev throw vs shipped demotion); unused here.
+   * `opts.verbRegistry` is the verb table rule 9 checks mechanics against; when it is absent
+   * or falsy, WorldDef.verbRegistry is used.
+   * Rules 9 and 10: a world's mechanic names a known verb with params inside its ranges; every
+   * record carries its core fields; a built record carries its blocks, and a built world has
+   * totems.total above 0.
    *
    * Example:
    *   const r = WorldDef.check([hubRecord, worldRecord]);
    *   if (!r.ok) console.warn(r.errors);
    */
   function check(records, opts) {
+    const registry = (opts && opts.verbRegistry) || verbRegistry;
     const errors = [];
     const warnings = [];
     const err = (id, field, message) => { errors.push({ id, field, message }); };
@@ -456,18 +550,9 @@ const WorldDef = (() => {
     let hubs = 0;
     records.forEach((r, i) => {
       if (!isRecord(r)) return err(null, null, `record ${i} is not an object`);
-      const id = idOf(r);
       if (r.kind === 'hub') hubs++;
-      else if (r.kind !== 'world') err(id, 'kind', 'kind must be "hub" or "world"');
-      checkId(r, i, id, seen, err);
-      checkFields(r, id, err);
-      checkPalette(r.palette, id, err);
-      checkPlainValues(r, id, err);
-      checkKindFields(r, id, err);
-      checkColours(r, id, err);
-      checkSkyCurve(r, id, err);
-      checkFog(r, id, err);
-      checkKeyShape(r, id, err);
+      else if (r.kind !== 'world') err(idOf(r), 'kind', 'kind must be "hub" or "world"');
+      checkRecord(r, i, seen, registry, err);
     });
     if (hubs !== 1) err(null, 'kind', `exactly one hub record is required; found ${hubs}`);
     const worlds = records.filter((r) => isRecord(r) && r.kind === 'world');
@@ -483,6 +568,7 @@ const WorldDef = (() => {
     SCHEMA,
     PALETTE_SLOTS,
     check,
+    verbRegistry,
     fogAt,
     progress,
     skyBand,

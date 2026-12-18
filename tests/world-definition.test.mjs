@@ -15,7 +15,13 @@ function loadWorldDef(musicSource) {
   return sandbox.__WorldDef;
 }
 
-const WorldDef = loadWorldDef();
+const RawWorldDef = loadWorldDef();
+
+// The shipped registry is empty, so the shared WorldDef binding injects a test registry by
+// default: the fixture WORLD names "align-sundial" and "test-verb" is the AC 9 verb.
+// A test passes its own opts.verbRegistry to override; RawWorldDef is the untouched module.
+const TEST_VERBS = { 'align-sundial': {}, 'test-verb': { strength: [1, 5] } };
+const WorldDef = { ...RawWorldDef, check: (records, opts) => RawWorldDef.check(records, { verbRegistry: TEST_VERBS, ...opts }) };
 
 const PALETTE = {
   ground: 0x6b8f3a,
@@ -320,7 +326,7 @@ test('AC 19: a missing optional sky or moon is skipped without throwing', () => 
   for (const rec of [noMoon, noSky]) {
     let r;
     assert.doesNotThrow(() => { r = WorldDef.check([clone(HUB), rec]); });
-    assert.equal(r.errors.some((x) => /^sky/.test(x.field)), false, 'no colour error for a missing optional section');
+    assert.equal(r.errors.some((x) => /^sky\./.test(x.field)), false, 'no colour error for a missing optional section (a missing sky itself is rule 10)');
   }
 });
 
@@ -779,7 +785,7 @@ test('Music AC 17 config: the step limit is read from MUSIC_KEY_CONFIG, not writ
   const src = musicSource();
   assert.ok(src.includes('key_max_steps: 3'), 'fixture assumes the shipped limit of 3');
   const wider = loadWorldDef(src.replace('key_max_steps: 3', 'key_max_steps: 4'));
-  assert.equal(wider.check([clone(HUB), worldAt('w', null, '5A')]).ok, true, '5A passes when the limit is 4');
+  assert.equal(wider.check([clone(HUB), worldAt('w', null, '5A')], { verbRegistry: TEST_VERBS }).ok, true, '5A passes when the limit is 4');
   assert.equal(WorldDef.check([clone(HUB), worldAt('w', null, '5A')]).ok, false, 'and fails at the shipped limit of 3');
 });
 
@@ -1171,4 +1177,199 @@ test('AC 15: with Sunlit Ruins stops and k 1, lit 0 to 7 matches Env.computeCele
       }
     }
   }
+});
+
+// ---------- Story 021: verb registry (AC 9), built or unbuilt records (AC 10), totems (AC 23) ----------
+
+// check() runs in the vm context, so its arrays have that realm's Array.prototype, and
+// deepStrictEqual against a literal fails; spreading copies the fields into this realm.
+const fieldsHere = (r) => [...fieldsOf(r)];
+const withMechanic = (mechanic) => ({ ...clone(WORLD), mechanic });
+const testVerb = (strength) => withMechanic({ verb: 'test-verb', params: { strength }, introAt: 'obelisk' });
+const checkWorld = (w) => WorldDef.check([clone(HUB), w]);
+const without = (rec, ...keys) => { const c = clone(rec); for (const k of keys) delete c[k]; return c; };
+const SCHEMA_CORE = RawWorldDef.SCHEMA.core;
+const show = (v) => (typeof v === 'string' ? JSON.stringify(v) : typeof v === 'object' ? JSON.stringify(v) : String(v));
+const unbuilt = (rec) => ({ ...without(rec, 'terrain', 'totems', 'gates', 'ambience'), built: false });
+
+test('Story 021: the shipped verb registry is empty and frozen, and an unlisted verb is Rejected by default', () => {
+  assert.equal(Object.keys(RawWorldDef.verbRegistry).length, 0);
+  assert.equal(Object.isFrozen(RawWorldDef.verbRegistry), true);
+  const r = RawWorldDef.check([clone(HUB), clone(WORLD)]);
+  assert.equal(r.ok, false);
+  assert.deepEqual(fieldsHere(r), ['mechanic.verb']);
+  assert.match(r.errors[0].message, /align-sundial/);
+});
+
+test('AC 9: an unknown verb id is Rejected naming mechanic.verb and the verb', () => {
+  const r = checkWorld(withMechanic({ verb: 'fly', params: {}, introAt: 'x' }));
+  assert.equal(r.ok, false);
+  assert.deepEqual(fieldsHere(r), ['mechanic.verb']);
+  assert.match(r.errors[0].message, /fly/);
+});
+
+test('AC 9: strength 0 and 6 are Rejected naming mechanic.params.strength; 1 and 5 pass', () => {
+  for (const bad of [0, 6, 0.99, 5.01]) {
+    const r = checkWorld(testVerb(bad));
+    assert.equal(r.ok, false, `strength ${bad}`);
+    assert.deepEqual(fieldsHere(r), ['mechanic.params.strength']);
+    assert.match(r.errors[0].message, /1 to 5/);
+  }
+  for (const good of [1, 3, 5]) assert.equal(checkWorld(testVerb(good)).ok, true, `strength ${good}`);
+});
+
+test('AC 9: a missing declared param, an extra param and a non-number param are Rejected', () => {
+  assert.deepEqual(fieldsHere(checkWorld(withMechanic({ verb: 'test-verb', params: {} }))), ['mechanic.params.strength']);
+  assert.deepEqual(fieldsHere(checkWorld(withMechanic({ verb: 'test-verb', params: { strength: 2, extra: 1 } }))), ['mechanic.params.extra']);
+  for (const bad of ['3', null, NaN, Infinity, -Infinity, {}, [], true, undefined]) {
+    assert.deepEqual(fieldsHere(checkWorld(testVerb(bad))), ['mechanic.params.strength'], String(typeof bad));
+  }
+  // An extra param named like an Object.prototype member is still not a parameter of the verb.
+  for (const name of ['toString', 'constructor', 'hasOwnProperty', '__proto__']) {
+    const params = JSON.parse(`{"strength": 2, ${JSON.stringify(name)}: 1}`);
+    assert.deepEqual(fieldsHere(checkWorld(withMechanic({ verb: 'test-verb', params }))), [`mechanic.params.${name}`], name);
+  }
+});
+
+test('AC 9: prototype-chain verb ids are unknown, and odd mechanics never throw', () => {
+  for (const verb of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', null, 5, {}, [], undefined, Object.create(null)]) {
+    let r;
+    assert.doesNotThrow(() => { r = checkWorld(withMechanic({ verb, params: {} })); });
+    assert.deepEqual(fieldsHere(r), ['mechanic.verb'], `verb ${String(typeof verb)}`);
+  }
+  for (const m of [null, 5, 'x', [], () => 1]) {
+    let r;
+    assert.doesNotThrow(() => { r = checkWorld(withMechanic(m)); });
+    assert.equal(r.ok, false);
+    assert.ok(fieldsHere(r).includes('mechanic'), `mechanic ${typeof m}`);
+  }
+  for (const params of [null, 5, 'x', [], undefined]) {
+    let r;
+    assert.doesNotThrow(() => { r = checkWorld(withMechanic({ verb: 'test-verb', params })); });
+    assert.deepEqual(fieldsHere(r), ['mechanic.params'], `params ${typeof params}`);
+  }
+});
+
+test('AC 9: an unbuilt world is held to the verb list too (the check needs no owner block)', () => {
+  const unbuiltWith = (mechanic) => ({ ...unbuilt(WORLD), mechanic });
+  assert.equal(checkWorld(unbuiltWith({ verb: 'test-verb', params: { strength: 3 } })).ok, true);
+  assert.deepEqual(fieldsHere(checkWorld(unbuiltWith({ verb: 'fly', params: {} }))), ['mechanic.verb']);
+  assert.deepEqual(fieldsHere(checkWorld(unbuiltWith({ verb: 'test-verb', params: { strength: 6 } }))), ['mechanic.params.strength']);
+});
+
+test('AC 9: opts.verbRegistry replaces the default, and a hub mechanic is reported once, by the kind check', () => {
+  const reg = { custom: { power: [0, 1] } };
+  const w = withMechanic({ verb: 'custom', params: { power: 1 } });
+  assert.equal(RawWorldDef.check([clone(HUB), w], { verbRegistry: reg }).ok, true);
+  assert.equal(RawWorldDef.check([clone(HUB), w], {}).ok, false);
+  const hub = { ...clone(HUB), mechanic: { verb: 'nope', params: {} } };
+  assert.deepEqual(fieldsHere(WorldDef.check([hub, clone(WORLD)])), ['mechanic']);
+});
+
+test('AC 10: built false with every core field and no owner blocks passes, for a world and the hub', () => {
+  assert.equal(WorldDef.check([unbuilt(HUB), unbuilt(WORLD)]).ok, true);
+});
+
+test('AC 10: the same records with built true are Rejected naming each missing block', () => {
+  const noBlocks = (rec) => ({ ...unbuilt(rec), built: true });
+  const r = WorldDef.check([noBlocks(HUB), noBlocks(WORLD)]);
+  assert.equal(r.ok, false);
+  assert.deepEqual([...r.errors.map((e) => `${e.id}:${e.field}`)], ['hub:terrain', 'hub:gates', 'sunlit-ruins:terrain', 'sunlit-ruins:totems']);
+  for (const e of r.errors) assert.ok(e.message.includes(e.field), e.message);
+});
+
+test('AC 10: built false missing fog is Rejected', () => {
+  const r = WorldDef.check([clone(HUB), without(unbuilt(WORLD), 'fog')]);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.length > 0 && fieldsHere(r).every((f) => f.startsWith('fog.')));
+});
+
+test('AC 10: a built world missing terrain or totems, and the built hub missing terrain or gates, name the block', () => {
+  for (const block of ['terrain', 'totems']) {
+    const r = checkWorld(without(WORLD, block));
+    assert.deepEqual(fieldsHere(r), [block]);
+    assert.equal(r.errors[0].id, 'sunlit-ruins');
+  }
+  for (const block of ['terrain', 'gates']) {
+    const r = WorldDef.check([without(HUB, block), clone(WORLD)]);
+    assert.deepEqual(fieldsHere(r), [block]);
+    assert.equal(r.errors[0].id, 'hub');
+  }
+  assert.deepEqual(fieldsHere(checkWorld({ ...clone(WORLD), terrain: null })), ['terrain'], 'null counts as missing');
+  // A missing totems block is reported once, as the block, with no second totems.total error.
+  assert.deepEqual(fieldsHere(checkWorld({ ...clone(WORLD), totems: null })), ['totems'], 'null totems: the block only');
+});
+
+test('AC 10: ambience is never required, and a built hub needs no totems', () => {
+  assert.equal(checkWorld(without(WORLD, 'ambience')).ok, true);
+  assert.equal(WorldDef.check([without(HUB, 'ambience', 'totems'), clone(WORLD)]).ok, true);
+});
+
+test('AC 10: each core field removed in turn is Rejected, one error naming it (or every error on its own path)', () => {
+  // These fields are reported by older checks, with their own shapes (fog by path, kind twice).
+  const own = { fog: (f) => f.startsWith('fog.'), kind: (f) => f === 'kind', palette: (f) => f === 'palette', opensAfter: (f) => f === 'opensAfter' };
+  for (const rec of [HUB, WORLD]) {
+    const fields = Object.keys(rec).filter((k) => SCHEMA_CORE.includes(k));
+    for (const f of fields) {
+      const records = rec === HUB ? [without(HUB, f), clone(WORLD)] : [clone(HUB), without(WORLD, f)];
+      const r = WorldDef.check(records);
+      assert.equal(r.ok, false, `${rec.kind} without ${f}`);
+      assert.ok(r.errors.length > 0);
+      if (own[f]) {
+        assert.ok(fieldsHere(r).every(own[f]), `${rec.kind} without ${f}: ${fieldsHere(r)}`);
+      } else {
+        assert.deepEqual(fieldsHere(r), [f], `${rec.kind} without ${f}`);
+        if (!['id', 'key'].includes(f)) assert.match(r.errors[0].message, /is missing \(rule 10\)$/, `${rec.kind} without ${f}`);
+      }
+    }
+  }
+});
+
+test('AC 10: built must be true or false; any other value is Rejected naming built', () => {
+  // The record carries no blocks, so a truthy non-boolean must not count as built either.
+  for (const bad of ['true', 'yes', 1, 0, null, {}, []]) {
+    let r;
+    assert.doesNotThrow(() => { r = checkWorld({ ...without(WORLD, 'terrain', 'totems'), built: bad }); });
+    assert.deepEqual(fieldsHere(r), ['built'], `built ${show(bad)}`);
+  }
+});
+
+test('AC 10: a record of an unknown kind gets the kind error, no missing-field errors, and still its other record checks', () => {
+  const r = WorldDef.check([clone(HUB), clone(WORLD), { id: 'odd', kind: 'bogus' }]);
+  assert.ok(r.errors.some((e) => e.id === 'odd' && e.field === 'kind'));
+  assert.ok(!r.errors.some((e) => /\(rule 10\)/.test(e.message)), r.errors.map((e) => e.message).join('; '));
+  // A bad built is a mistake whatever the kind, so it is still reported, once.
+  const odd = WorldDef.check([clone(HUB), clone(WORLD), { id: 'odd', kind: 'bogus', built: 'yes' }]);
+  assert.deepEqual([...odd.errors.filter((e) => /\(rule 10\)/.test(e.message)).map((e) => `${e.id}:${e.field}`)], ['odd:built']);
+  // A duplicate id on a bad-kind record is still reported: the per-record checks run whatever the kind.
+  const dup = WorldDef.check([clone(HUB), clone(WORLD), { ...clone(WORLD), kind: 'bogus' }]);
+  assert.deepEqual(fieldsHere(dup).sort(), ['id', 'kind']);
+  // A built record whose kind names an Object.prototype member is just an unknown kind, never a throw.
+  for (const kind of ['constructor', 'toString', '__proto__']) {
+    let k;
+    assert.doesNotThrow(() => { k = WorldDef.check([clone(HUB), clone(WORLD), { ...clone(WORLD), id: 'odd', kind }]); }, kind);
+    assert.ok(!k.errors.some((e) => /\(rule 10\)/.test(e.message)), kind);
+  }
+});
+
+test('AC 23: a built world with totems.total 0 is Rejected naming the id and totems.total', () => {
+  const r = checkWorld({ ...clone(WORLD), totems: { total: 0 } });
+  assert.equal(r.ok, false);
+  assert.equal(r.errors.length, 1);
+  assert.equal(r.errors[0].id, 'sunlit-ruins');
+  assert.equal(r.errors[0].field, 'totems.total');
+  assert.match(r.errors[0].message, /sunlit-ruins/);
+});
+
+test('AC 23: the same world with built false passes, even with total 0', () => {
+  assert.equal(checkWorld({ ...clone(WORLD), totems: { total: 0 }, built: false }).ok, true);
+});
+
+test('AC 23: total -1, NaN, Infinity, "8", missing, and totems not an object are Rejected on totems.total', () => {
+  for (const totems of [{ total: -1 }, { total: NaN }, { total: Infinity }, { total: '8' }, { total: null }, {}, 5, 'x', [], true]) {
+    let r;
+    assert.doesNotThrow(() => { r = checkWorld({ ...clone(WORLD), totems }); });
+    assert.deepEqual(fieldsHere(r), ['totems.total'], JSON.stringify(totems));
+  }
+  assert.equal(checkWorld({ ...clone(WORLD), totems: { total: 0.5 } }).ok, true, 'any finite number above 0 passes');
 });
