@@ -2,6 +2,7 @@
 // worlddef.js - World Definition: the place record schema and
 // its pure boot check. Data checking only; it never touches the
 // renderer, lights, shadow map, scene environment, fog or materials.
+// Load after music-keys.js: check() calls its keySteps and MUSIC_KEY_CONFIG.
 // ============================================================
 
 const WorldDef = (() => {
@@ -236,11 +237,144 @@ const WorldDef = (() => {
     return { near: f.nearBase + f.nearOpen * e, far: f.farBase + f.farOpen * e };
   }
 
+  // Rules 7 and 8 (AC 7, AC 8, AC 24): the chain and the keys. Worlds only, except
+  // the key format, which every record has. The hub is the first record of kind hub.
+  const idOf = (r) => (typeof r.id === 'string' ? r.id : null);
+  const names = (ids) => ids.map(show).join(', ');
+  // Rule 8: a key is a string 1A to 12B. keySteps (music-keys.js) owns that format,
+  // so a key is readable exactly when keySteps(key, key) is not NaN.
+  const readableKey = (k) => !Number.isNaN(keySteps(k, k));
+
+  // AC 8 / Rule 8: a key must be 1A to 12B. A missing key is reported here, once.
+  function checkKeyShape(r, id, err) {
+    if (!hasOwn(r, 'key')) return err(id, 'key', 'key is missing (rule 8)');
+    if (!readableKey(r.key)) err(id, 'key', `key must be 1A to 12B, not ${show(r.key)} (rule 8)`);
+  }
+
+  // Worlds by string id; the first wins (a duplicate id is already reported by checkId).
+  function worldsById(worlds) {
+    const byId = new Map();
+    for (const w of worlds) {
+      const id = idOf(w);
+      if (id !== null && !byId.has(id)) byId.set(id, w);
+    }
+    return byId;
+  }
+
+  // AC 7 / Rule 7: a loop of opensAfter links. Walks forward from each world with a
+  // visited set, so no walk recurses or repeats. Each cycle is reported once, under
+  // its smallest id, so the report does not depend on record order.
+  function checkCycles(next, err) {
+    const done = new Set();
+    for (const start of next.keys()) {
+      const path = [];
+      const at = new Map();
+      let cur = start;
+      while (next.has(cur) && !done.has(cur) && !at.has(cur)) {
+        at.set(cur, path.length);
+        path.push(cur);
+        cur = next.get(cur);
+      }
+      if (at.has(cur)) {
+        // Start the loop at its smallest id, so the message does not depend on record order.
+        const loop = path.slice(at.get(cur));
+        const low = loop.indexOf(loop.reduce((a, b) => (b < a ? b : a)));
+        const ring = [...loop.slice(low), ...loop.slice(0, low), loop[low]];
+        err(ring[0], 'opensAfter', `opensAfter forms a cycle: ${ring.join(' -> ')} (rule 7)`);
+      }
+      for (const p of path) done.add(p);
+    }
+  }
+
+  // Appends value to the list kept under key.
+  function addTo(map, key, value) {
+    const list = map.get(key);
+    if (list) list.push(value);
+    else map.set(key, [value]);
+  }
+
+  // One error per group of two or more ids, under the smallest id, ids sorted.
+  function reportShared(groups, field, say, err) {
+    for (const [shared, ids] of groups) {
+      if (ids.length < 2) continue;
+      ids.sort();
+      err(ids[0], field, say(ids, shared));
+    }
+  }
+
+  // Rule 7: sorts each world's link. Not a string, or naming no world: reported and left
+  // out. A valid link goes into next (for the cycle walk) and openers (for shared links).
+  function chainLinks(byId, err) {
+    const next = new Map();
+    const openers = new Map();
+    for (const [id, w] of byId) {
+      const link = w.opensAfter;
+      if (link === null) continue;
+      if (typeof link !== 'string') err(id, 'opensAfter', `opensAfter must be a world id or null, not ${show(link)} (rule 7)`);
+      else if (!byId.has(link)) err(id, 'opensAfter', `world ${show(id)} opens after ${show(link)}, which names no world (rule 7)`);
+      else { next.set(id, link); addTo(openers, link, id); }
+    }
+    return { next, openers };
+  }
+
+  // AC 7 / Rule 7: the chain over worlds: exactly one first world, no bad or shared
+  // link, no cycle. Shared links are one error per group.
+  function checkChain(worlds, err) {
+    if (worlds.length === 0) return;
+    const firsts = worlds.filter((w) => w.opensAfter === null).map(idOf).sort();
+    if (firsts.length !== 1) {
+      const found = firsts.length ? `: ${names(firsts)}` : '';
+      err(null, 'opensAfter', `exactly one world must have opensAfter null (the first world); found ${firsts.length}${found} (rule 7)`);
+    }
+    const { next, openers } = chainLinks(worldsById(worlds), err);
+    reportShared(openers, 'opensAfter', (ids, target) => `worlds ${names(ids)} all open after ${show(target)} (rule 7)`, err);
+    checkCycles(next, err);
+  }
+
+  // AC 8 / Rule 8: world keys are pairwise distinct (the hub may share one). One error
+  // per key, naming every world that has it. Unreadable keys are left to checkKeyShape.
+  function checkKeyDistinct(worlds, err) {
+    const byKey = new Map();
+    for (const w of worlds) {
+      if (readableKey(w.key)) addTo(byKey, w.key, idOf(w));
+    }
+    reportShared(byKey, 'key', (ids, key) => `worlds ${names(ids)} share key ${show(key)} (rule 8)`, err);
+  }
+
+  // Music AC 17 / Rule 8: a world key more than key_max_steps Camelot steps from the hub
+  // key is rejected. The limit is read from MUSIC_KEY_CONFIG. Skipped with no hub, or
+  // when the hub key is unreadable (already reported); an unreadable world key is skipped.
+  function checkKeyNearHub(hub, worlds, err) {
+    if (!hub || !readableKey(hub.key)) return;
+    const max = MUSIC_KEY_CONFIG.key_max_steps;
+    for (const w of worlds) {
+      if (!readableKey(w.key)) continue;
+      const steps = keySteps(hub.key, w.key);
+      if (steps > max) err(idOf(w), 'key', `world ${show(idOf(w))} key ${show(w.key)} is ${steps} steps from the hub key ${show(hub.key)}; the limit is ${max} (rule 8)`);
+    }
+  }
+
+  // AC 24 / Rule 7 Edge Case: a built world that opens after an unbuilt one is allowed,
+  // but warned: its gate stays sealed and the world cannot be reached.
+  function checkUnbuiltLinks(worlds, warn) {
+    const byId = worldsById(worlds);
+    for (const w of worlds) {
+      if (w.built !== true || typeof w.opensAfter !== 'string') continue;
+      const target = byId.get(w.opensAfter);
+      if (target && target.built === false) {
+        warn(idOf(w), 'opensAfter', `world ${show(idOf(w))} is built but opens after unbuilt world ${show(w.opensAfter)}; its gate stays sealed and it cannot be reached (rule 7)`);
+      }
+    }
+  }
+
   /**
    * Checks a list of place records. Pure: no side effects, no throws for
    * any plain-data input (a getter or Proxy that throws is not plain data).
-   * Returns { ok, errors }, where each error is
-   * { id, field, message } and id is null when no record id applies.
+   * Returns { ok, errors, warnings }. Each error and each warning is
+   * { id, field, message }, and id is null when no record id applies. `ok` is true
+   * when there are no errors; warnings never make it false (AC 24: a built world
+   * opening after an unbuilt one is warned, not rejected). The chain and key checks
+   * (rules 7 and 8) run over the world records; the hub is the first kind hub record.
    * `opts` is reserved for story 025 (dev throw vs shipped demotion); unused here.
    *
    * Example:
@@ -249,16 +383,18 @@ const WorldDef = (() => {
    */
   function check(records, opts) {
     const errors = [];
+    const warnings = [];
     const err = (id, field, message) => { errors.push({ id, field, message }); };
+    const warn = (id, field, message) => { warnings.push({ id, field, message }); };
     if (!Array.isArray(records)) {
       err(null, 'records', 'records must be an array');
-      return { ok: false, errors };
+      return { ok: false, errors, warnings: [] };
     }
     const seen = new Set();
     let hubs = 0;
     records.forEach((r, i) => {
       if (!isRecord(r)) return err(null, null, `record ${i} is not an object`);
-      const id = typeof r.id === 'string' ? r.id : null;
+      const id = idOf(r);
       if (r.kind === 'hub') hubs++;
       else if (r.kind !== 'world') err(id, 'kind', 'kind must be "hub" or "world"');
       checkId(r, i, id, seen, err);
@@ -268,9 +404,16 @@ const WorldDef = (() => {
       checkKindFields(r, id, err);
       checkColours(r, id, err);
       checkFog(r, id, err);
+      checkKeyShape(r, id, err);
     });
     if (hubs !== 1) err(null, 'kind', `exactly one hub record is required; found ${hubs}`);
-    return { ok: errors.length === 0, errors };
+    const worlds = records.filter((r) => isRecord(r) && r.kind === 'world');
+    const hub = records.find((r) => isRecord(r) && r.kind === 'hub');
+    checkChain(worlds, err);
+    checkKeyDistinct(worlds, err);
+    checkKeyNearHub(hub, worlds, err);
+    checkUnbuiltLinks(worlds, warn);
+    return { ok: errors.length === 0, errors, warnings };
   }
 
   return {

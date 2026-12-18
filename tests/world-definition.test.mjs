@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-// Loads worlddef.js into a fresh context the way tests/regions.test.mjs does.
+// Loads music-keys.js then worlddef.js into one fresh context, as index.html does
+// (worlddef.js reads keySteps and MUSIC_KEY_CONFIG as bare globals). The optional
+// musicSource replaces music-keys.js, to test that the step limit is read from config.
 // If worlddef.js stops defining WorldDef, the ReferenceError fails this whole file.
-function loadWorldDef() {
+function loadWorldDef(musicSource) {
+  const music = musicSource ?? fs.readFileSync(new URL('../music-keys.js', import.meta.url), 'utf8');
   const code = fs.readFileSync(new URL('../worlddef.js', import.meta.url), 'utf8');
   const sandbox = { Math, Number, Array, Object, Set, console };
-  vm.runInNewContext(code + '\nthis.__WorldDef = WorldDef;', sandbox);
+  vm.runInNewContext(music + '\n' + code + '\nthis.__WorldDef = WorldDef;', sandbox);
   return sandbox.__WorldDef;
 }
 
@@ -552,4 +555,376 @@ test('AC 14: fogAt returns null for a p that is not a number', () => {
   for (const p of [null, '', [], false, true, '0.5', [0.5], undefined]) {
     assert.equal(WorldDef.fogAt(FOG, 'high', p), null, `p = ${JSON.stringify(p)}`);
   }
+});
+
+// Story 016: the chain (AC 7), the keys (AC 8, Music AC 17) and the unbuilt-link warning (AC 24).
+// Hub key 8B. Keys used below: 9B (1 step), 8A (1), 7B (1), 6B (2), 6A (3), 5B (3), 5A (4), 4B (4).
+
+// A world record with its own id, link and key (the fixture WORLD is key 9B, opensAfter null).
+const worldAt = (id, opensAfter, key = '9B', extra = {}) => ({ ...clone(WORLD), id, opensAfter, key, ...extra });
+const fieldErrors = (r, field) => r.errors.filter((e) => e.field === field);
+const musicSource = () => fs.readFileSync(new URL('../music-keys.js', import.meta.url), 'utf8');
+
+test('AC 7: a two-world cycle behind a first world is rejected with one cycle error', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('first', null), worldAt('a', 'b', '7B'), worldAt('b', 'a', '6B')]);
+  assert.equal(r.ok, false);
+  const chain = fieldErrors(r, 'opensAfter');
+  assert.equal(chain.length, 1, 'one cycle, one error');
+  assert.match(chain[0].message, /cycle/);
+  assert.match(chain[0].message, /a -> b -> a/);
+});
+
+test('AC 7: a world that opens after itself is a cycle, one error', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('first', null), worldAt('s', 's', '7B')]);
+  assert.equal(r.ok, false);
+  const chain = fieldErrors(r, 'opensAfter');
+  assert.equal(chain.length, 1);
+  assert.equal(chain[0].id, 's');
+  assert.match(chain[0].message, /s -> s/);
+});
+
+test('AC 7: a three-world cycle is rejected with one cycle error', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('first', null), worldAt('a', 'b', '7B'), worldAt('b', 'c', '6B'), worldAt('c', 'a', '6A')]);
+  assert.equal(r.ok, false);
+  const chain = fieldErrors(r, 'opensAfter');
+  assert.equal(chain.length, 1);
+  assert.match(chain[0].message, /cycle/);
+  assert.match(chain[0].message, /a -> b -> c -> a/);
+});
+
+test('AC 7: two worlds opening after the same world are rejected, one error naming both', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('first', null), worldAt('a', 'first', '7B'), worldAt('b', 'first', '6B')]);
+  assert.equal(r.ok, false);
+  const chain = fieldErrors(r, 'opensAfter');
+  assert.equal(chain.length, 1);
+  assert.match(chain[0].message, /"a"/);
+  assert.match(chain[0].message, /"b"/);
+});
+
+test('AC 7: a dangling opensAfter id is rejected, naming both ids', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('first', null), worldAt('a', 'nowhere', '7B')]);
+  assert.equal(r.ok, false);
+  const e = fieldErrors(r, 'opensAfter');
+  assert.equal(e.length, 1);
+  assert.equal(e[0].id, 'a');
+  assert.match(e[0].message, /"a"/);
+  assert.match(e[0].message, /"nowhere"/);
+});
+
+test('AC 7: an opensAfter naming the hub is dangling, since the hub is not a world', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('first', null), worldAt('a', 'hub', '7B')]);
+  assert.equal(r.ok, false);
+  assert.ok(fieldErrors(r, 'opensAfter').some((e) => /"hub"/.test(e.message)));
+});
+
+test('AC 7: zero first worlds is rejected, saying found 0', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('a', 'b', '7B'), worldAt('b', 'a', '6B')]);
+  assert.equal(r.ok, false);
+  assert.ok(fieldErrors(r, 'opensAfter').some((e) => /found 0/.test(e.message)));
+});
+
+test('AC 7: two first worlds are rejected, saying found 2 and naming both', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('x', null, '9B'), worldAt('y', null, '7B')]);
+  assert.equal(r.ok, false);
+  const e = fieldErrors(r, 'opensAfter');
+  assert.equal(e.length, 1);
+  assert.match(e[0].message, /found 2/);
+  assert.match(e[0].message, /"x"/);
+  assert.match(e[0].message, /"y"/);
+});
+
+test('AC 7: a valid chain given in shuffled order passes', () => {
+  const r = WorldDef.check([
+    clone(HUB),
+    worldAt('d', 'c', '6B'),
+    worldAt('b', 'a', '8A'),
+    worldAt('a', null, '9B'),
+    worldAt('c', 'b', '7B'),
+  ]);
+  assert.equal(r.ok, true);
+  assert.equal(r.errors.length, 0);
+});
+
+test('AC 7: a single world with opensAfter null passes', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('only', null, '9B')]);
+  assert.equal(r.ok, true);
+  assert.equal(r.errors.length, 0);
+});
+
+test('AC 7: an opensAfter that is a number, an object or an array is rejected without throwing', () => {
+  for (const bad of [42, {}, ['first'], Object.create(null)]) {
+    let r;
+    assert.doesNotThrow(() => { r = WorldDef.check([clone(HUB), worldAt('first', null), worldAt('a', bad, '7B')]); });
+    assert.equal(r.ok, false);
+    const e = fieldErrors(r, 'opensAfter');
+    assert.equal(e.length, 1);
+    assert.equal(e[0].id, 'a');
+  }
+});
+
+test('AC 7: a 200-world chain given in reverse order passes with no stack problems', () => {
+  const worlds = [];
+  for (let i = 0; i < 200; i++) worlds.push(worldAt(`w${i}`, i === 0 ? null : `w${i - 1}`, '9B'));
+  worlds.reverse();
+  let r;
+  assert.doesNotThrow(() => { r = WorldDef.check([clone(HUB), ...worlds]); });
+  // 200 worlds cannot all have distinct keys within 3 steps of 8B, so only the chain is asserted.
+  assert.equal(fieldErrors(r, 'opensAfter').length, 0);
+});
+
+test('AC 7: a cycle in a 200-world chain is one cycle error, found without recursion', () => {
+  const worlds = [];
+  for (let i = 0; i < 200; i++) worlds.push(worldAt(`w${i}`, i === 0 ? 'w199' : `w${i - 1}`, '9B'));
+  let r;
+  assert.doesNotThrow(() => { r = WorldDef.check([clone(HUB), ...worlds.reverse()]); });
+  const cycles = fieldErrors(r, 'opensAfter').filter((e) => /cycle/.test(e.message));
+  assert.equal(cycles.length, 1);
+});
+
+test('AC 8: keys 13A, 0B and 1C are each rejected, naming the field key', () => {
+  for (const bad of ['13A', '0B', '1C']) {
+    const r = WorldDef.check([clone(HUB), worldAt('w', null, bad)]);
+    assert.equal(r.ok, false, `${bad} should fail`);
+    const e = fieldErrors(r, 'key');
+    assert.equal(e.length, 1, `${bad}: one key error, not a duplicate`);
+    assert.equal(e[0].id, 'w');
+    assert.match(e[0].message, /1A to 12B/);
+  }
+});
+
+test('AC 8: a key that is not a string is rejected under field key, without throwing', () => {
+  for (const bad of [5, null, undefined, ['8B'], {}]) {
+    let r;
+    // Set key directly: worldAt's default parameter would turn undefined into 9B.
+    assert.doesNotThrow(() => { r = WorldDef.check([clone(HUB), { ...worldAt('w', null), key: bad }]); }, `key = ${typeof bad}`);
+    assert.equal(r.ok, false);
+    assert.equal(fieldErrors(r, 'key').length, 1);
+  }
+});
+
+test('AC 8: a missing key is reported once, under field key, as missing', () => {
+  const r = WorldDef.check([clone(HUB), withoutPath(worldAt('w', null), 'key')]);
+  assert.equal(r.ok, false);
+  const e = fieldErrors(r, 'key');
+  assert.equal(e.length, 1);
+  assert.match(e[0].message, /missing/);
+});
+
+test('AC 8: a hub key that is not a string is rejected under field key, without throwing', () => {
+  let r;
+  assert.doesNotThrow(() => { r = WorldDef.check([recordWith(HUB, 'key', 13), clone(WORLD)]); });
+  assert.equal(r.ok, false);
+  assert.equal(fieldErrors(r, 'key').length, 1);
+});
+
+test('AC 8: two worlds with one key are rejected, naming both ids', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('a', null, '7B'), worldAt('b', 'a', '7B')]);
+  assert.equal(r.ok, false);
+  const e = fieldErrors(r, 'key');
+  assert.equal(e.length, 1);
+  assert.match(e[0].message, /"a"/);
+  assert.match(e[0].message, /"b"/);
+  assert.match(e[0].message, /7B/);
+});
+
+test('AC 8: three worlds with one key report one error naming all three', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('x', null, '7B'), worldAt('y', 'x', '7B'), worldAt('z', 'y', '7B')]);
+  assert.equal(r.ok, false);
+  const e = fieldErrors(r, 'key');
+  assert.equal(e.length, 1, 'one error per key group, not per pair');
+  for (const id of ['x', 'y', 'z']) assert.match(e[0].message, new RegExp(`"${id}"`));
+});
+
+test('AC 8: the hub and a world with the same key pass', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('w', null, '8B')]);
+  assert.equal(r.ok, true);
+  assert.equal(r.errors.length, 0);
+});
+
+test('AC 8: hub 8B with a world at 5A (4 steps) is rejected, naming the id and both keys', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('far', null, '5A')]);
+  assert.equal(r.ok, false);
+  const e = fieldErrors(r, 'key');
+  assert.equal(e.length, 1);
+  assert.equal(e[0].id, 'far');
+  assert.match(e[0].message, /"far"/);
+  assert.match(e[0].message, /"5A"/);
+  assert.match(e[0].message, /"8B"/);
+});
+
+test('AC 8: hub 8B with a world at 5B (3 steps) passes', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('near', null, '5B')]);
+  assert.equal(r.ok, true);
+  assert.equal(r.errors.length, 0);
+});
+
+test('Music AC 17: a world key 4 steps from hub 8B (5A) fails the boot check', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('w', null, '5A')]);
+  assert.equal(r.ok, false);
+  assert.ok(fieldErrors(r, 'key').some((e) => e.id === 'w'));
+});
+
+test('AC 8 boundary: 3 steps passes and 4 fails, for a letter change and for none', () => {
+  // 6A = 2 steps + letter change = 3 (pass); 5B = 3 (pass); 5A = 3 + letter = 4 (fail); 4B = 4 (fail).
+  for (const [key, pass] of [['6A', true], ['5B', true], ['5A', false], ['4B', false]]) {
+    const r = WorldDef.check([clone(HUB), worldAt('w', null, key)]);
+    assert.equal(r.ok, pass, `${key} vs 8B`);
+    assert.equal(fieldErrors(r, 'key').length === 0, pass, `${key} key error`);
+  }
+});
+
+test('Music AC 17 config: the step limit is read from MUSIC_KEY_CONFIG, not written in worlddef.js', () => {
+  const src = musicSource();
+  assert.ok(src.includes('key_max_steps: 3'), 'fixture assumes the shipped limit of 3');
+  const wider = loadWorldDef(src.replace('key_max_steps: 3', 'key_max_steps: 4'));
+  assert.equal(wider.check([clone(HUB), worldAt('w', null, '5A')]).ok, true, '5A passes when the limit is 4');
+  assert.equal(WorldDef.check([clone(HUB), worldAt('w', null, '5A')]).ok, false, 'and fails at the shipped limit of 3');
+});
+
+test('AC 24: a built world opening after an unbuilt world passes with exactly one warning naming both ids', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('first', null, '9B', { built: false }), worldAt('second', 'first', '7B')]);
+  assert.equal(r.ok, true);
+  assert.equal(r.errors.length, 0);
+  assert.equal(r.warnings.length, 1);
+  assert.equal(r.warnings[0].id, 'second');
+  assert.equal(r.warnings[0].field, 'opensAfter');
+  assert.match(r.warnings[0].message, /"first"/);
+  assert.match(r.warnings[0].message, /"second"/);
+});
+
+test('AC 24: a built world opening after a built world gives no warning', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('first', null, '9B'), worldAt('second', 'first', '7B')]);
+  assert.equal(r.ok, true);
+  assert.equal(r.warnings.length, 0);
+});
+
+test('AC 24: an unbuilt world takes part in the chain and key checks (shared link and shared key)', () => {
+  const shared = WorldDef.check([clone(HUB), worldAt('u', null, '9B', { built: false }), worldAt('a', 'u', '7B'), worldAt('b', 'u', '6B')]);
+  assert.equal(shared.ok, false);
+  assert.equal(fieldErrors(shared, 'opensAfter').length, 1);
+  const key = WorldDef.check([clone(HUB), worldAt('u', null, '7B', { built: false }), worldAt('b', 'u', '7B')]);
+  assert.equal(key.ok, false);
+  assert.equal(fieldErrors(key, 'key').length, 1);
+});
+
+test('all paths return a warnings array: early return, empty list and a normal pass', () => {
+  const early = WorldDef.check('not a list');
+  assert.equal(early.ok, false);
+  assert.equal(early.warnings.length, 0);
+  assert.equal(WorldDef.check([]).warnings.length, 0);
+  assert.equal(WorldDef.check([clone(HUB), clone(WORLD)]).warnings.length, 0);
+});
+
+test('a world-free list still passes the chain checks (no worlds, nothing to say about the chain)', () => {
+  const r = WorldDef.check([clone(HUB)]);
+  assert.equal(r.ok, true);
+  assert.equal(fieldErrors(r, 'opensAfter').length, 0);
+});
+
+// Code review of story 016: pin order independence and the exact behaviour the criteria name.
+
+test('AC 7: one cycle gives the same id and message whatever the record order', () => {
+  const two = [worldAt('a', 'b', '7B'), worldAt('b', 'a', '6B')];
+  const three = [worldAt('c', 'a', '6A'), worldAt('b', 'c', '6B'), worldAt('a', 'b', '7B')];
+  for (const [cycle, text] of [[two, 'a -> b -> a'], [three, 'a -> b -> c -> a']]) {
+    for (const order of [cycle, [...cycle].reverse()]) {
+      const chain = fieldErrors(WorldDef.check([clone(HUB), worldAt('first', null), ...order]), 'opensAfter');
+      assert.equal(chain.length, 1);
+      assert.equal(chain[0].id, 'a', 'the smallest id in the cycle');
+      assert.equal(chain[0].message, `opensAfter forms a cycle: ${text} (rule 7)`);
+    }
+  }
+});
+
+test('AC 7: a world leading into a cycle is not named in the cycle', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('first', null), worldAt('b', 'c', '7B'), worldAt('c', 'd', '6B'), worldAt('d', 'c', '6A')]);
+  const chain = fieldErrors(r, 'opensAfter').filter((e) => /cycle/.test(e.message));
+  assert.equal(chain.length, 1);
+  assert.equal(chain[0].id, 'c');
+  assert.match(chain[0].message, /: c -> d -> c \(/);
+});
+
+test('AC 7: an opensAfter of undefined, 0 or an empty string is one error and not a first world', () => {
+  for (const link of [undefined, 0, '']) {
+    const chain = fieldErrors(WorldDef.check([clone(HUB), worldAt('first', null), worldAt('b', link, '7B')]), 'opensAfter');
+    assert.equal(chain.length, 1, `opensAfter ${JSON.stringify(link)}`);
+    assert.equal(chain[0].id, 'b');
+    assert.doesNotMatch(chain[0].message, /found/);
+  }
+});
+
+test('AC 7: a non-string opensAfter says it must be a world id or null', () => {
+  const chain = fieldErrors(WorldDef.check([clone(HUB), worldAt('first', null), worldAt('b', 5, '7B')]), 'opensAfter');
+  assert.equal(chain.length, 1);
+  assert.match(chain[0].message, /must be a world id or null, not 5/);
+});
+
+test('AC 7: a single world with a dangling opensAfter is rejected', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('a', 'nowhere')]);
+  assert.equal(r.ok, false);
+  assert.ok(fieldErrors(r, 'opensAfter').some((e) => e.id === 'a' && /names no world/.test(e.message)));
+  assert.ok(fieldErrors(r, 'opensAfter').some((e) => e.id === null && /found 0 \(rule 7\)/.test(e.message)));
+});
+
+test('AC 7: first worlds and shared links are reported under the smallest id, names sorted', () => {
+  const firsts = fieldErrors(WorldDef.check([clone(HUB), worldAt('b', null, '7B'), worldAt('a', null)]), 'opensAfter');
+  assert.match(firsts[0].message, /found 2: "a", "b" \(rule 7\)/);
+  const shared = fieldErrors(WorldDef.check([clone(HUB), worldAt('first', null), worldAt('z', 'first', '7B'), worldAt('m', 'first', '6B')]), 'opensAfter');
+  assert.equal(shared.length, 1);
+  assert.equal(shared[0].id, 'm');
+  assert.match(shared[0].message, /worlds "m", "z" all open after "first"/);
+});
+
+test('AC 7: with a duplicate id only the first copy is linked', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('a', null), worldAt('a', 'nowhere', '7B')]);
+  assert.ok(r.errors.some((e) => e.field === 'id'));
+  assert.equal(fieldErrors(r, 'opensAfter').length, 0, 'the second copy is not walked');
+});
+
+test('AC 8: a shared key is reported under the smallest id, names sorted', () => {
+  const keys = fieldErrors(WorldDef.check([clone(HUB), worldAt('z', null, '7B'), worldAt('a', 'z', '7B')]), 'key');
+  assert.equal(keys.length, 1);
+  assert.equal(keys[0].id, 'a');
+  assert.match(keys[0].message, /worlds "a", "z" share key "7B"/);
+});
+
+test('AC 8: two worlds with the same unreadable key get the shape error each, not a shared-key error', () => {
+  const keys = fieldErrors(WorldDef.check([clone(HUB), worldAt('a', null, '13A'), worldAt('b', 'a', '13A')]), 'key');
+  assert.equal(keys.length, 2);
+  assert.ok(keys.every((e) => /must be 1A to 12B/.test(e.message)));
+});
+
+test('AC 8: a world listed before the hub is measured from the hub key', () => {
+  const keys = fieldErrors(WorldDef.check([worldAt('a', null, '3A'), clone(HUB)]), 'key');
+  assert.equal(keys.length, 1);
+  assert.match(keys[0].message, /"3A" is 6 steps from the hub key "8B"/);
+});
+
+test('AC 8: with two hubs, distance is measured from the first hub', () => {
+  const second = { ...clone(HUB), id: 'hub2', key: '3A' };
+  const r = WorldDef.check([clone(HUB), second, worldAt('a', null, '9B')]);
+  assert.ok(r.errors.some((e) => e.field === 'kind'), 'two hubs are rejected');
+  assert.equal(fieldErrors(r, 'key').length, 0, '9B is 1 step from the first hub, 8B');
+});
+
+test('AC 7: a world whose id is not a string is not linked into the chain', () => {
+  const r = WorldDef.check([clone(HUB), worldAt('a', null), worldAt(5, 'nowhere', '7B')]);
+  assert.ok(r.errors.some((e) => e.field === 'id'), 'the bad id is reported');
+  assert.equal(fieldErrors(r, 'opensAfter').length, 0, 'its link is not walked');
+});
+
+test('AC 24: the warning needs built exactly true on the world and exactly false on the one it opens after', () => {
+  const sourceNotTrue = WorldDef.check([clone(HUB), worldAt('a', null, '9B', { built: false }), worldAt('b', 'a', '7B', { built: 'yes' })]);
+  assert.equal(sourceNotTrue.warnings.length, 0, 'built "yes" is not built: true');
+  const target = worldAt('a', null, '9B');
+  delete target.built;
+  const targetNotFalse = WorldDef.check([clone(HUB), target, worldAt('b', 'a', '7B')]);
+  assert.equal(targetNotFalse.warnings.length, 0, 'a missing built is not built: false');
+});
+
+test('AC 24: an unbuilt world opening after an unbuilt or a built world gives no warning', () => {
+  const afterUnbuilt = WorldDef.check([clone(HUB), worldAt('a', null, '9B', { built: false }), worldAt('b', 'a', '7B', { built: false })]);
+  assert.equal(afterUnbuilt.warnings.length, 0);
+  const afterBuilt = WorldDef.check([clone(HUB), worldAt('a', null, '9B'), worldAt('b', 'a', '7B', { built: false })]);
+  assert.equal(afterBuilt.warnings.length, 0);
 });
