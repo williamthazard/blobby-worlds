@@ -59,11 +59,11 @@ function pickUniqueCritterName(sp) {
 }
 
 let unlockedLand = 3; // grows as totems are lit
-let started = false;
-// Pause feature: while true the loop early-returns and inputs are ignored (see setPaused).
-let paused = false;
+// Session state lives in Flow.status (flow.js). While Flow.status.paused the loop early-returns and inputs are ignored (see setPaused).
 
 const P = Physics.P;
+Flow.bindDead(P);
+Flow.bindLoadingCover(document.getElementById('overlay'));
 const AIR_MAX = Physics.AIR_MAX;
 
 // Module-scope reusable scratch objects & buffers (zero GC in hot loops)
@@ -1844,7 +1844,7 @@ function spawnHeartDrop(x, y, z) {
 }
 
 function meleeAttack() {
-  if (!started || P.dead) return false;
+  if (Flow.status.phase !== 'Playing' || P.dead) return false;
   const step = Physics.startMelee();
   if (!step) return false;
 
@@ -2025,7 +2025,7 @@ function offscreenLandSpot(cx, cz, minR, maxR, minH = 0.4, farFrontR = 0) {
 }
 
 function spawnGloom(tierOverride) {
-  const spot = started
+  const spot = Flow.status.phase === 'Playing'
     ? offscreenLandSpot(P.x, P.z, 22, 46, 0.4, 54)
     : landSpot(P.x, P.z, 12, 34, 0.4);
   if (!spot) return null;
@@ -2087,7 +2087,7 @@ function spawnGloom(tierOverride) {
     g.lockCand = { kind: 'gloom', ref: g, mesh, yOffset: 0.65 };
     g.lookCand = { mesh, maxDist: 14, yOffset: 0.65 };
   }
-  if (started) {
+  if (Flow.status.phase === 'Playing') {
     const towardPlayer = Math.atan2(P.x - spot.x, P.z - spot.z);
     g.dir = towardPlayer + (Math.random() * 2 - 1) * ((55 * Math.PI) / 180);
     if (mesh.rotation) mesh.rotation.y = g.dir;
@@ -2176,7 +2176,7 @@ function explodeStarOrb(x, y, z, radius, dmg) {
 }
 
 function shoot() {
-  if (!started || P.dead) return false;
+  if (Flow.status.phase !== 'Playing' || P.dead) return false;
   if (shootCooldown > 0) {
     // Buffer rapid F presses so F->F->F and Click->F combos chain effortlessly!
     shotBufT = 0.24;
@@ -2315,7 +2315,7 @@ function updateBolts(dt, nowTime) {
   shootCooldown = Math.max(0, shootCooldown - dt);
   if (shotBufT > 0) {
     shotBufT = Math.max(0, shotBufT - dt);
-    if (shootCooldown <= 0 && started && !P.dead) {
+    if (shootCooldown <= 0 && Flow.status.phase === 'Playing' && !P.dead) {
       shotBufT = 0;
       shoot();
     }
@@ -2958,7 +2958,7 @@ function damageCompanion(ally, amount = 1, kx = 0, kz = 0, attacker = null) {
 }
 
 function spawnWild() {
-  const spot = started
+  const spot = Flow.status.phase === 'Playing'
     ? offscreenLandSpot(P.x, P.z, 20, 46, 0.6, 50)
     : landSpot(P.x, P.z, 10, 40, 0.6);
   if (!spot) return;
@@ -3499,7 +3499,6 @@ function updateTotem(dt, nowTime) {
 // endingDone guards showEnding so the card never appears a second time in a session.
 let endingShown = false;
 let endingDone = false;
-let endingShownNow = false;
 let playSec = 0; // real seconds of play; `time` advances by the capped dt and undercounts on slow devices
 const ENDING_SECRET_TOTAL = 6;
 const endOverlayEl = document.getElementById('endOverlay');
@@ -3545,24 +3544,24 @@ function escapeFreedCursor() {
   return hit;
 }
 document.addEventListener('pointerlockchange', () => {
-  if (!document.pointerLockElement && !paused && !endingShownNow) lockFreedAt = performance.now();
+  if (!document.pointerLockElement && !Flow.status.paused && !Flow.status.endingCard) lockFreedAt = performance.now();
 });
 // Click on the world while free captures; that click must not strike.
 let swallowCaptureClick = false;
 document.addEventListener('pointerlockerror', () => { swallowCaptureClick = false; });
 renderer.domElement.addEventListener('pointerdown', e => {
   swallowCaptureClick = false;
-  if (e.button !== 0 || e.pointerType !== 'mouse' || !started || paused || document.pointerLockElement) return;
+  if (e.button !== 0 || e.pointerType !== 'mouse' || Flow.status.phase !== 'Playing' || Flow.status.paused || document.pointerLockElement) return;
   swallowCaptureClick = true;
   capturePointer(e);
 });
 
 function showEnding() {
-  if (!started || endingDone) return;
+  if (Flow.status.phase !== 'Playing' || endingDone) return;
   // wait out a death or a pause (pause exists once the pause feature is merged)
-  if (P.dead || (typeof paused !== 'undefined' && paused)) { setTimeout(showEnding, 1000); return; } // wait for respawn; do not cover the death overlay
+  if (P.dead || Flow.status.paused) { setTimeout(showEnding, 1000); return; } // wait for respawn; do not cover the death overlay
   endingDone = true;
-  endingShownNow = true;
+  Flow.setEndingCard(true);
   if (endStatsEl) {
     endStatsEl.textContent = `Friends ${followers.length} · Secrets ${secretsFound}/${ENDING_SECRET_TOTAL} · Time ${formatPlayTime(playSec)}`;
   }
@@ -3575,8 +3574,8 @@ function showEnding() {
 }
 
 function hideEnding() {
-  if (!endingShownNow) return;
-  endingShownNow = false;
+  if (!Flow.status.endingCard) return;
+  Flow.setEndingCard(false);
   setEndingVisible(false);
   if (endBtnEl && endBtnEl.blur) endBtnEl.blur();
 }
@@ -3983,13 +3982,13 @@ if (closeControlsBtn && controlsPanel) {
 if (typeof addEventListener === 'function' && controlsPanel) {
   addEventListener('keydown', e => {
     // the ending card owns the keys while it is up, except while paused (P and Escape resume)
-    if (e.repeat || (endingShownNow && !(typeof paused !== 'undefined' && paused))) return;
+    if (e.repeat || (Flow.status.endingCard && !Flow.status.paused)) return;
     if (e.code === 'KeyH' || e.key === '?') {
       setControlsOpen(!controlsPanel.classList.contains('open'));
     } else if (e.code === 'Escape' && (document.pointerLockElement || escapeFreedCursor())) {
       // this Escape is the one that frees the cursor: the game keeps running
     } else if (e.code === 'KeyP' || (e.code === 'Escape' && !controlsPanel.classList.contains('open'))) {
-      setPaused(!paused);
+      setPaused(!Flow.status.paused);
     } else if (e.code === 'Escape' && controlsPanel.classList.contains('open')) {
       setControlsOpen(false);
     }
@@ -4000,7 +3999,7 @@ if (typeof addEventListener === 'function') {
   // Capture phase on window runs before physics and controls listeners, so the card owns the keyboard while up.
   const endingKeyHandler = e => {
     // stand aside while paused, so P and Escape reach the Paused screen above the card
-    if (!endingShownNow || (typeof paused !== 'undefined' && paused)) return;
+    if (!Flow.status.endingCard || Flow.status.paused) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.type === 'keydown' && !e.repeat && (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ')) hideEnding();
@@ -4016,20 +4015,20 @@ const resumeBtnEl = document.getElementById('resumeBtn');
 // Single entry point for every pause source. No-op before Begin, and when the state is unchanged.
 function setPaused(next) {
   const want = !!next;
-  if (want === paused) return;
-  if (want && !started) return;
-  paused = want;
-  if (document.body && document.body.classList) document.body.classList.toggle('paused', paused);
+  if (want === Flow.status.paused) return;
+  if (want && Flow.status.phase !== 'Playing') return;
+  Flow.setPaused(want);
+  if (document.body && document.body.classList) document.body.classList.toggle('paused', Flow.status.paused);
   if (pauseOverlayEl) {
-    if (pauseOverlayEl.classList) pauseOverlayEl.classList.toggle('show', paused);
-    pauseOverlayEl.inert = !paused; // hidden overlay is neither clickable nor focusable
-    if (pauseOverlayEl.setAttribute) pauseOverlayEl.setAttribute('aria-hidden', paused ? 'false' : 'true');
+    if (pauseOverlayEl.classList) pauseOverlayEl.classList.toggle('show', Flow.status.paused);
+    pauseOverlayEl.inert = !Flow.status.paused; // hidden overlay is neither clickable nor focusable
+    if (pauseOverlayEl.setAttribute) pauseOverlayEl.setAttribute('aria-hidden', Flow.status.paused ? 'false' : 'true');
   }
-  if (pauseBtnEl) pauseBtnEl.textContent = paused ? 'Resume (P)' : 'Pause (P)';
+  if (pauseBtnEl) pauseBtnEl.textContent = Flow.status.paused ? 'Resume (P)' : 'Pause (P)';
   if (typeof Sound !== 'undefined') {
-    if (paused) Sound.pause(); else Sound.resume();
+    if (Flow.status.paused) Sound.pause(); else Sound.resume();
   }
-  if (paused) {
+  if (Flow.status.paused) {
     releasePointer();
     // Focus Resume so Space/Enter cannot re-trigger the Pause button that was just clicked.
     if (resumeBtnEl && resumeBtnEl.focus) resumeBtnEl.focus({ preventScroll: true });
@@ -4042,7 +4041,7 @@ function setPaused(next) {
     document.activeElement.blur(); // no button left focused, so a stray Space cannot click it
   }
 }
-if (pauseBtnEl) pauseBtnEl.addEventListener('click', () => setPaused(!paused));
+if (pauseBtnEl) pauseBtnEl.addEventListener('click', () => setPaused(!Flow.status.paused));
 if (resumeBtnEl) resumeBtnEl.addEventListener('click', e => { setPaused(false); capturePointer(e); });
 if (typeof document !== 'undefined' && document.addEventListener) {
   // Hiding the tab pauses; returning does NOT resume (the Paused screen waits for the player).
@@ -4230,7 +4229,7 @@ if (touchJoyBase && touchJoyKnob && typeof touchJoyBase.addEventListener === 'fu
   };
 
   touchJoyBase.addEventListener('touchstart', e => {
-    if (!started) return;
+    if (Flow.status.phase !== 'Playing') return;
     if (typeof e.preventDefault === 'function') e.preventDefault();
     if (typeof e.stopPropagation === 'function') e.stopPropagation();
     if (joyTouchId !== null && (!e.touches || findTouchById(e.touches, joyTouchId))) return;
@@ -4275,7 +4274,7 @@ if (touchJoyBase && touchJoyKnob && typeof touchJoyBase.addEventListener === 'fu
   };
 
   touchJoyBase.addEventListener('pointerdown', e => {
-    if (!started || e.pointerType === 'touch') return;
+    if (Flow.status.phase !== 'Playing' || e.pointerType === 'touch') return;
     if (joyTouchId !== null) return;
     if (typeof e.preventDefault === 'function') e.preventDefault();
     if (typeof e.stopPropagation === 'function') e.stopPropagation();
@@ -4329,7 +4328,7 @@ function bindTouchBtn(id, onDown, onUp) {
   };
 
   el.addEventListener('touchstart', e => {
-    if (!started) return;
+    if (Flow.status.phase !== 'Playing') return;
     if (typeof e.preventDefault === 'function') e.preventDefault();
     if (typeof e.stopPropagation === 'function') e.stopPropagation();
     if (activeTouchId !== null && (!e.touches || findTouchById(e.touches, activeTouchId))) return;
@@ -4354,7 +4353,7 @@ function bindTouchBtn(id, onDown, onUp) {
 
   // Non-touch pointer fallback for desktop mouse/pen testing
   el.addEventListener('pointerdown', e => {
-    if (!started || e.pointerType === 'touch') return;
+    if (Flow.status.phase !== 'Playing' || e.pointerType === 'touch') return;
     if (activeTouchId !== null) return;
     if (typeof e.preventDefault === 'function') e.preventDefault();
     if (typeof e.stopPropagation === 'function') e.stopPropagation();
@@ -4386,7 +4385,7 @@ bindTouchBtn('touchLock', () => { if (!P.dead) Physics.toggleLockOn(); });
 let firstPersonLightStandIn = null;
 
 Physics.init(renderer.domElement, {
-  isStarted: () => started && !paused,
+  isStarted: () => Flow.status.phase === 'Playing' && !Flow.status.paused,
   onShoot: shoot,
   onMelee: () => {
     // swallow only the click that really captured the mouse; a refused lock must not eat strikes
@@ -4592,6 +4591,7 @@ function finishBootWarm() {
   // Begin first, so nothing below can keep the title stuck: Booting always ends (Game flow Rule 2)
   const overlay = document.getElementById('overlay');
   if (overlay && overlay.classList) overlay.classList.remove('booting');
+  if (Flow.status.phase === 'Booting') Flow.setPhase('Title');
   if (w.removeProps) w.removeProps();
   // Removed, never disposed: their materials hold the compiled programs for the real spawns.
   for (const mesh of w.creatures || []) scene.remove(mesh);
@@ -4605,10 +4605,10 @@ function loop(now) {
   const frameSec = (now - lastTime) / 1000;
   const dt = Math.min(frameSec, 0.05);
   lastTime = now; // keeps ticking while paused, so resume has no dt jump
-  if (paused) return; // nothing moves or renders; watchdog never sees the pause
+  if (Flow.status.paused) return; // nothing moves or renders; watchdog never sees the pause
   // Uncapped time: dt tops out at 0.05s (20 FPS), above the watchdog's threshold
-  if (started) perfWatchdog.tick(frameSec);
-  if (!started) {
+  if (Flow.status.phase === 'Playing') perfWatchdog.tick(frameSec);
+  if (Flow.status.phase !== 'Playing') {
     chunksIdle = !updateChunks(P.x, P.z);
     updateChunkCulling(camera);
     stepBootWarm(frameSec);
@@ -4709,7 +4709,7 @@ function beginGame() {
   renderHeartsUI();
   makeQuest();
   setupFirstSky();
-  started = true;
+  Flow.setPhase('Playing');
   toast('The sky went dark. You are the Starkeeper.', 0);
 }
 
@@ -4780,11 +4780,12 @@ const debugHandle = {
   updateGrassTramplers,
   claimBreathRelic,
   getSecretsFound: () => secretsFound,
-  isEndingShown: () => endingShownNow,
+  flow: Flow.status,
+  isEndingShown: () => Flow.status.endingCard,
   showEnding,
   hideEnding,
   getCurrentRegion: () => currentRegion,
-  isPaused: () => paused,
+  isPaused: () => Flow.status.paused,
   setPaused,
   aquaticCritters,
   worldLandmarks: typeof worldLandmarks !== 'undefined' ? worldLandmarks : null,

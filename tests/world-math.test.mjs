@@ -17,7 +17,7 @@ function loadWorldMath() {
   };
   vm.runInNewContext(
     code +
-      '\nthis.__W = { WATER_Y, CHUNK, VIEW_RADIUS, DAY_SKY_MAX_LIT, hash2, noise2, smoothstep, heightAt, terrainNormalAt, climateAt, surfaceAt, getNearbyColliders, setTotemCollider, clearTotemCollider };',
+      '\nthis.__W = { WATER_Y, CHUNK, VIEW_RADIUS, DAY_SKY_MAX_LIT, hash2, noise2, smoothstep, heightAt, terrainNormalAt, climateAt, surfaceAt, getNearbyColliders, setTotemCollider, clearTotemCollider, activatePlace, deactivatePlace, registerGenerator, chunks, chunkKey };',
     sandbox
   );
   return sandbox.__W;
