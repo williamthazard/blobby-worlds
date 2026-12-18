@@ -5,7 +5,8 @@
 // Exports (globals):
 //   WATER_Y, CHUNK, VIEW_RADIUS, DAY_SKY_MAX_LIT,
 //   hash2, noise2, smoothstep, heightAt, terrainNormalAt,
-//   climateAt, surfaceAt, terrainColor,
+//   climateAt, surfaceAt, terrainColor, activatePlace, deactivatePlace,
+//   registerGenerator (test-only),
 //   MAX_CANOPY_R, getNearbyColliders, setTotemCollider, clearTotemCollider,
 //   scene, camera, renderer, sun, hemiLight,
 //   updateChunks, setQuality, getQuality,
@@ -49,8 +50,9 @@ function smoothstep(edge0, edge1, t) {
   return k * k * (3 - 2 * k);
 }
 
-// Continuous procedural heightfield with zero Map/string allocations.
-function heightAt(x, z) {
+// archipelago-v1 (GDD world-terrain, Generator registry): today's heightfield, unchanged. Zero
+// Map/string allocations. It is only reached through heightAt below, which adds the anchor first.
+function archipelagoHeightAt(x, z) {
   const cont = noise2(x * 0.004, z * 0.004);
   const hills = noise2(x * 0.018, z * 0.018) * 0.65 + noise2(x * 0.06, z * 0.06) * 0.35;
   const climate = noise2(x * 0.004 + 37, z * 0.004 - 91);
@@ -77,6 +79,67 @@ function heightAt(x, z) {
   return h;
 }
 
+// ---------- generator registry & active place (GDD world-terrain, Core Rules 1-3) ----------
+
+// archipelago-v1: the first registry entry. It declares no params. Its Regions elevation and climate
+// mods move with the anchor, but Regions trails, colliders and landmarks are in world coordinates, so
+// it lines up only at anchor (0, 0) until those move into place data (GDD Open Questions 2 and 4).
+const ARCHIPELAGO_V1 = { params: {}, heightAt: archipelagoHeightAt, climateAt: archipelagoClimateAt };
+// generatorId -> { params, heightAt(x, z, params), climateAt(x, z, out, params) }. Entries are code.
+const GENERATORS = { 'archipelago-v1': ARCHIPELAGO_V1 };
+
+// The active place lives in module lets, so the hot path reads no objects. The default with no place
+// active is archipelago-v1 at anchor (0, 0), which is exactly today's map.
+let _gen = ARCHIPELAGO_V1;
+let _anchorX = 0;
+let _anchorZ = 0;
+let _params = ARCHIPELAGO_V1.params;
+
+/**
+ * Height of the active place at place-local (x, z): its generator at (x + anchor.x, z + anchor.z).
+ * Takes no place argument. Returns a number. The NaN guard (Story 032) is not in this story.
+ */
+function heightAt(x, z) {
+  return _gen.heightAt(x + _anchorX, z + _anchorZ, _params);
+}
+
+/**
+ * Makes `place` the active place. `place` is a terrain block: {generator: id, anchor?: {x, z}, params?: {}}.
+ * A missing anchor is {0, 0}; missing params are {}. Returns nothing.
+ * Throws if `generator` is not a registry id; the active place is left unchanged. Validation of the
+ * rest of the record is Stories 026 and 029.
+ */
+function activatePlace(place) {
+  const id = place ? place.generator : undefined;
+  if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(GENERATORS, id)) {
+    throw new Error('activatePlace: unknown generator ' + String(id));
+  }
+  const anchor = place.anchor;
+  _gen = GENERATORS[id];
+  _anchorX = anchor ? anchor.x : 0;
+  _anchorZ = anchor ? anchor.z : 0;
+  _params = place.params || {};
+}
+
+/**
+ * Ends the active place and falls back to the default (archipelago-v1 at anchor (0, 0)).
+ * Safe when no place is active. Returns nothing.
+ */
+function deactivatePlace() {
+  _gen = ARCHIPELAGO_V1;
+  _anchorX = 0;
+  _anchorZ = 0;
+  _params = ARCHIPELAGO_V1.params;
+}
+
+/**
+ * Test-only: adds or replaces registry entry `id`, {params, heightAt(x, z, params), climateAt(x, z, out, params)}.
+ * A place that is already active keeps the entry it was activated with. Returns nothing.
+ */
+function registerGenerator(id, entry) {
+  GENERATORS[id] = entry;
+}
+
 function terrainNormalAt(x, z, out) {
   if (!out) out = { x: 0, y: 1, z: 0 };
   const eps = 0.15;
@@ -91,7 +154,8 @@ function terrainNormalAt(x, z, out) {
   return out;
 }
 
-function climateAt(x, z, out) {
+// archipelago-v1 climate weights (GDD Generator registry). Reached only through climateAt, which adds the anchor.
+function archipelagoClimateAt(x, z, out) {
   if (!out) out = { desert: 0, snow: 0, forest: 0, meadow: 0 };
   const climate = noise2(x * 0.004 + 37, z * 0.004 - 91);
   const woods = noise2(x * 0.01 - 200, z * 0.01 + 300);
@@ -107,6 +171,14 @@ function climateAt(x, z, out) {
     Regions.getClimateMod(x, z, out);
   }
   return out;
+}
+
+/**
+ * Climate weights {desert, snow, forest, meadow} of the active place at place-local (x, z), written into
+ * `out` (a new object if omitted). Returns `out`. Takes no place argument.
+ */
+function climateAt(x, z, out) {
+  return _gen.climateAt(x + _anchorX, z + _anchorZ, out, _params);
 }
 
 const _surfNorm = { x: 0, y: 1, z: 0 };
