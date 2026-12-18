@@ -1002,6 +1002,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'vendor/three.min.js',
     'vendor/GLTFLoader.js',
     'vendor/SkeletonUtils.js',
+    'music-keys.js',
     'audio.js',
     'textures.js',
     'shaders.js',
