@@ -780,6 +780,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const physicsCode = fs.readFileSync(new URL('../physics.js', import.meta.url), 'utf8');
   const animalsCode = fs.readFileSync(new URL('../animals.js', import.meta.url), 'utf8');
   const enemiesCode = fs.readFileSync(new URL('../enemies.js', import.meta.url), 'utf8');
+  const flowCode = fs.readFileSync(new URL('../flow.js', import.meta.url), 'utf8');
   const gameCode = fs.readFileSync(new URL('../game.js', import.meta.url), 'utf8');
 
   const makeAudioParam = () => ({
@@ -945,12 +946,12 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const chunksToRun = fullWorld
     ? [
       audioCode, texturesCode, shadersCode, envCode, regionsCode, worldCode,
-      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, gameCode,
+      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, gameCode,
     ]
     : [
       audioCode, envCode, regionsCode,
       'var worldLandmarks = Regions.buildWorldLandmarks(scene, heightAt, terrainNormalAt, Textures);',
-      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, gameCode,
+      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, gameCode,
     ];
 
   vm.runInNewContext(chunksToRun.join('\n'), sandbox);
@@ -1015,6 +1016,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'physics.js',
     'animals.js',
     'enemies.js',
+    'flow.js',
     'game.js',
   ]);
   assert.ok(scripts.every(u => !/^https?:/.test(u)), 'no remote scripts');
@@ -2797,6 +2799,53 @@ test('booting compiles every distinct object behind the title, one new shader pe
   doc.getElementById('playBtn').click();
   assert.equal(dbg.getTotem(), totem);
   assert.equal(constellations, 1);
+});
+
+test('Game flow status (Rule 1): Booting while the cover is up, Title when the warm ends, Playing after Begin; dead follows P.dead', () => {
+  // Arrange: the title loop (no #test hash), the overlay as index.html ships it
+  const { dbg, doc, scene, rafQueue } = loadGameHarness();
+  const overlay = doc.getElementById('overlay');
+  overlay.classList.add('booting');
+  const flow = dbg.flow;
+  let t = 1000;
+  const frame = () => { t += 16; rafQueue[rafQueue.length - 1](t); };
+  const settleRigs = () => scene.traverse((o) => {
+    const u = o.userData;
+    const r = u && (u.enemyRig || u.animalRig || u.glbRig);
+    if (r) r.ready = true;
+  });
+
+  // Assert: booting, with the loading cover up
+  assert.equal(flow.phase, 'Booting');
+  assert.equal(flow.loading, true);
+
+  // Act 1: run the boot warm to its end
+  frame();
+  settleRigs();
+  for (let i = 0; i < 5000 && overlay.classList.contains('booting'); i++) frame();
+
+  // Assert: Title, the cover's booting class is gone, not yet playing
+  assert.ok(!overlay.classList.contains('booting'), 'the warm ends');
+  assert.equal(flow.phase, 'Title');
+  assert.equal(flow.loading, false);
+  assert.equal(dbg.isPaused(), false);
+
+  // Act 2: Begin
+  doc.getElementById('playBtn').click();
+
+  // Assert: Playing, and the status object is the one game.js reads
+  assert.equal(flow.phase, 'Playing');
+  dbg.setPaused(true);
+  assert.equal(flow.paused, true);
+  dbg.setPaused(false);
+  assert.equal(flow.paused, false);
+
+  // Assert: dead reads the physics flag through the status object
+  assert.equal(flow.dead, false);
+  dbg.P.dead = true;
+  assert.equal(flow.dead, true);
+  dbg.P.dead = false;
+  assert.equal(flow.dead, false);
 });
 
 test('booting ends when a model never loads: after the load limit the warm runs and Begin is offered', () => {
