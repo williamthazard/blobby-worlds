@@ -781,6 +781,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const animalsCode = fs.readFileSync(new URL('../animals.js', import.meta.url), 'utf8');
   const enemiesCode = fs.readFileSync(new URL('../enemies.js', import.meta.url), 'utf8');
   const flowCode = fs.readFileSync(new URL('../flow.js', import.meta.url), 'utf8');
+  const transitionsCode = fs.readFileSync(new URL('../transitions.js', import.meta.url), 'utf8');
   const gameCode = fs.readFileSync(new URL('../game.js', import.meta.url), 'utf8');
 
   const makeAudioParam = () => ({
@@ -946,12 +947,12 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const chunksToRun = fullWorld
     ? [
       audioCode, texturesCode, shadersCode, envCode, regionsCode, worldCode,
-      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, gameCode,
+      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
     ]
     : [
       audioCode, envCode, regionsCode,
       'var worldLandmarks = Regions.buildWorldLandmarks(scene, heightAt, terrainNormalAt, Textures);',
-      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, gameCode,
+      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
     ];
 
   vm.runInNewContext(chunksToRun.join('\n'), sandbox);
@@ -1017,6 +1018,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'animals.js',
     'enemies.js',
     'flow.js',
+    'transitions.js',
     'game.js',
   ]);
   assert.ok(scripts.every(u => !/^https?:/.test(u)), 'no remote scripts');
