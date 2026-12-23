@@ -1434,3 +1434,7 @@ test('AC 20: the predecessor record\'s total decides, not the carried copy of to
   // And the other way: carried says 9, record says 5, lit 5 is finished.
   assert.equal(WorldDef.gateState(B, [A, B], { totems: { a: { total: 9, lit: 5 } } }), 'open');
 });
+
+test('Rule 7: a world that opens after an unbuilt world stays sealed, even with every star of it lit', () => {
+  assert.equal(WorldDef.gateState(B, [{ ...A, built: false }, B], { totems: { a: { total: 5, lit: 5 } } }), 'sealed');
+});

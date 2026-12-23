@@ -289,13 +289,14 @@ const WorldDef = (() => {
    * AC 20: 'open' or 'sealed' for `world`'s gate. `records` is the record list (the
    * opensAfter world's totems.total lives there); `carried` is the carried state (its
    * lit lives in carried.totems[id].lit). A first world (opensAfter null) reads open.
-   * A predecessor with no record or no carried entry is not finished, so sealed.
+   * A predecessor with no record or no carried entry is not finished, so sealed. An unbuilt
+   * predecessor keeps the gate sealed whatever its lit (rule 7).
    */
   function gateState(world, records, carried) {
     if (world.opensAfter === null) return 'open';
     const prev = records.find((r) => r.id === world.opensAfter);
     const entry = carried.totems[world.opensAfter];
-    return prev && prev.totems && entry && isFinished(entry.lit, prev.totems.total) ? 'open' : 'sealed';
+    return prev && prev.built && prev.totems && entry && isFinished(entry.lit, prev.totems.total) ? 'open' : 'sealed';
   }
 
   // A number from lo to hi inclusive; NaN and non-numbers are not.
