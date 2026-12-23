@@ -3953,11 +3953,11 @@ const qualityBtn = document.getElementById('qualityBtn');
 if (qualityBtn) {
   qualityBtn.textContent = qualityLabelFor(getQuality());
   qualityBtn.addEventListener('click', e => {
-    const cur = getQuality();
-    const idx = QUALITY_ORDER.indexOf(cur);
-    const next = QUALITY_ORDER[(idx + 1) % QUALITY_ORDER.length] || 'high';
-    const applied = setQuality(next);
-    e.target.textContent = qualityLabelFor(applied);
+    Transitions.applyQualityWhenIdle(() => {
+      const idx = QUALITY_ORDER.indexOf(getQuality());
+      const next = QUALITY_ORDER[(idx + 1) % QUALITY_ORDER.length] || 'high';
+      e.target.textContent = qualityLabelFor(setQuality(next));
+    });
   });
 }
 
@@ -4462,12 +4462,17 @@ const perfWatchdog = {
   },
 };
 
+/** Drops one quality tier; returns the new tier, or null when already Fast or waiting for a crossing to end. */
 function stepQualityDown() {
-  const cur = getQuality();
-  if (cur === 'fast') return null;
-  const applied = setQuality(cur === 'high' ? 'balanced' : 'fast');
-  if (qualityBtn) qualityBtn.textContent = qualityLabelFor(applied);
-  toast(`Dropping to ${QUALITY_LABELS[applied] || applied} to keep the game smooth`, 3000);
+  if (getQuality() === 'fast') return null;
+  let applied = null;
+  Transitions.applyQualityWhenIdle(() => {
+    const cur = getQuality();
+    if (cur === 'fast') return;
+    applied = setQuality(cur === 'high' ? 'balanced' : 'fast');
+    if (qualityBtn) qualityBtn.textContent = qualityLabelFor(applied);
+    toast(`Dropping to ${QUALITY_LABELS[applied] || applied} to keep the game smooth`, 3000);
+  });
   return applied;
 }
 
@@ -4756,6 +4761,7 @@ const debugHandle = {
   updateChunkCulling,
   perfWatchdog,
   stepQualityDown,
+  Transitions,
   setSkyProgress,
   lightTotem,
   shoot,
