@@ -3,7 +3,7 @@
 // Story 018: the one live carried-state object, its defaults, the check, and the session-start install.
 // Wiring game.js to read it is Story 035.
 const Transitions = (() => {
-  // The hub's gate states except Resting (session-only). Story 023 will own the real names.
+  // The hub's gate states (HubGates.gateState in hub.js) except Resting, which is session-only.
   const GATE_STATES = Object.freeze(['comingSoon', 'sealed', 'open', 'lit']);
   const FIELDS = ['stars', 'piles', 'friends', 'totems', 'secrets', 'breathRelic', 'health', 'air', 'lastSeen', 'cards'];
 
@@ -86,6 +86,19 @@ const Transitions = (() => {
     return dropEntries(o[key], ids, valid);
   }
 
+  // Drops entries that are not objects; a lit that is not a whole number of 0 or more becomes 0,
+  // as Saving counts it (saving.md Rule 11). A stale lit above total is kept (World definition Rule 12).
+  function fixTotems(o, ids) {
+    let fixed = fixByWorld(o, 'totems', ids, isObj);
+    Object.keys(o.totems).forEach((id) => {
+      const t = o.totems[id];
+      if (isWhole(t.lit) && t.lit >= 0) return;
+      t.lit = 0;
+      fixed = true;
+    });
+    return fixed;
+  }
+
   function fixVital(o, key, max) {
     const v = o[key];
     if (typeof v !== 'number' || !isFinite(v)) { o[key] = max; return true; }
@@ -116,7 +129,7 @@ const Transitions = (() => {
     const c = readCtx(ctx);
     const fixes = [
       fixStars(obj), fixPiles(obj, c.ids), fixSimple(obj),
-      fixByWorld(obj, 'totems', c.ids), fixByWorld(obj, 'secrets', c.ids),
+      fixTotems(obj, c.ids), fixByWorld(obj, 'secrets', c.ids),
       fixVital(obj, 'health', Physics.P.maxHp), fixVital(obj, 'air', Physics.AIR_MAX),
       fixByWorld(obj, 'lastSeen', c.ids, (v) => c.gates.indexOf(v) >= 0),
       fixCards(obj, c.ids),

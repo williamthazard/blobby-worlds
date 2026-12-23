@@ -130,6 +130,25 @@ test('AC 44: stars that are not a whole number of 0 or more are repaired', () =>
   });
 });
 
+test('AC 44: a totems lit that is not a whole number of 0 or more becomes 0, with one warning; the total is kept', () => {
+  [-4, '9', 2.5, NaN, Infinity, null, undefined].forEach((bad) => {
+    const h = loadTransitions();
+    const o = { ...plain(h.Transitions.defaults()), totems: { w1: { total: 8, lit: bad }, w2: { total: 8, lit: 9 } } };
+    h.Transitions.check(o, CTX);
+    assert.deepEqual(plain(o.totems), { w1: { total: 8, lit: 0 }, w2: { total: 8, lit: 9 } }, `lit ${String(bad)} -> 0, a stale 9 of 8 is kept`);
+    assert.equal(h.warnings.length, 1, `lit ${String(bad)}`);
+    h.Transitions.check(o, CTX);
+    assert.equal(h.warnings.length, 1, 'a second check changes nothing');
+  });
+});
+
+test('AC 44: a totems entry that is not an object is dropped', () => {
+  const h = loadTransitions();
+  const out = h.Transitions.startSession({ totems: { w1: 5, w2: lit } }, CTX);
+  assert.deepEqual(plain(out.totems), { w2: lit });
+  assert.equal(h.warnings.length, 1);
+});
+
 test('check returns the very object it was given', () => {
   const T = loadTransitions().Transitions;
   const clean = { stars: 1, health: 5, air: 5 };
