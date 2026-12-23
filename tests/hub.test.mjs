@@ -77,3 +77,155 @@ test('edge: opensAfter naming a world that does not exist reads Sealed', () => {
   const records = [W1, rec('W9', 'nope', true, 8)];
   assert.equal(gateState('W9', records, t({ W9: 8 })), 'sealed');
 });
+
+// Story 037: Resting. Each test loads its own HubGates, because rest is module state.
+const ctx = (failedWorlds, o = {}) => ({ place: 'hub', phase: 'Playing', paused: false, loading: false,
+  contextLost: false, dead: false, hidden: false, covered: false, failedWorlds, ...o });
+const failing = (...ids) => {
+  const h = load();
+  const failed = new Set(ids);
+  ids.forEach((id) => h.join(id));
+  const state = (id, lit = 3, cooldownS) => h.gateState(id, RECORDS, t({ W1: lit }), failed, h.rests(), cooldownS);
+  const tick = (dt, o) => h.hubTick(dt, ctx(failed, o));
+  return { h, failed, state, tick, rests: () => ({ ...h.rests() }) };
+};
+
+test('AC 3: a failed W1 at lit 8 reads Resting and W2 Open; at lit 3, W1 Resting and W2 Sealed', () => {
+  const { state } = failing('W1');
+  assert.deepEqual([state('W1', 8), state('W2', 8)], ['resting', 'open']);
+  assert.deepEqual([state('W1', 3), state('W2', 3)], ['resting', 'sealed']);
+});
+
+test('AC 12c: rest 59.9 is Resting and exactly 60 is not, for an Open and a Lit world', () => {
+  for (const [lit, after] of [[3, 'open'], [8, 'lit']]) {
+    const at = (s) => gateState('W1', RECORDS, t({ W1: lit }), new Set(['W1']), { W1: s });
+    assert.deepEqual([at(59.9), at(59.999), at(60)], ['resting', 'resting', after]);
+  }
+});
+
+test('AC 12c: a joined world has rest 0 and opens after 60 s of hub play time', () => {
+  const { state, tick, rests } = failing('W1');
+  assert.deepEqual(rests(), { W1: 0 });
+  tick(59.9);
+  assert.equal(state('W1'), 'resting');
+  tick(0.1);
+  assert.equal(state('W1'), 'open');
+});
+
+test('AC 12c: each stopping condition on its own adds nothing', () => {
+  const stops = [{ place: 'W2' }, { phase: 'Title' }, { paused: true }, { loading: true },
+    { contextLost: true }, { dead: true }, { hidden: true }, { covered: true }];
+  for (const stop of stops) {
+    const { tick, rests } = failing('W1');
+    tick(10, stop);
+    assert.deepEqual(rests(), { W1: 0 }, JSON.stringify(stop));
+  }
+});
+
+test('AC 12c: 30 s in the hub, 5 min in W2, then 30 s more turns a finished W1 Lit', () => {
+  const { state, tick } = failing('W1');
+  tick(30);
+  tick(300, { place: 'W2' });
+  assert.deepEqual([state('W1', 8), state('W2', 8)], ['resting', 'open']);
+  tick(30);
+  assert.equal(state('W1', 8), 'lit');
+});
+
+test('AC 12c: join during a rest starts a fresh 60 s', () => {
+  const { h, state, tick, rests } = failing('W1');
+  tick(45);
+  h.join('W1');
+  assert.deepEqual(rests(), { W1: 0 });
+  tick(59.9);
+  assert.equal(state('W1'), 'resting');
+  tick(0.1);
+  assert.equal(state('W1'), 'open');
+});
+
+test('AC 12c: leaving and rejoining the set between ticks, with join, gives rest 0', () => {
+  const { h, failed, tick, rests } = failing('W1');
+  tick(45);
+  failed.delete('W1');
+  failed.add('W1');
+  h.join('W1');
+  assert.deepEqual(rests(), { W1: 0 });
+});
+
+test('a world dropped from the set loses its rest, even on a frame that does not count', () => {
+  const { failed, tick, rests } = failing('W1', 'W2');
+  tick(20);
+  failed.delete('W1');
+  tick(5, { paused: true });
+  assert.deepEqual(rests(), { W2: 20 });
+});
+
+test('worlds that leave the set while the player is away all lose their rest', () => {
+  const { failed, tick, rests } = failing('W1', 'W2');
+  tick(20);
+  failed.clear();
+  tick(5, { place: 'W2' });
+  assert.deepEqual(rests(), {});
+});
+
+test('rests() is the live object, and HubGates is frozen', () => {
+  const h = load();
+  const live = h.rests();
+  h.join('W1');
+  assert.equal(live.W1, 0);
+  assert.ok(Object.isFrozen(h));
+});
+
+test('AC 14a: a death in the hub at rest 20 s keeps 20 s after the respawn', () => {
+  const { tick, rests } = failing('W1');
+  tick(20);
+  tick(5, { dead: true });
+  tick(0);
+  assert.deepEqual(rests(), { W1: 20 });
+  tick(10);
+  assert.deepEqual(rests(), { W1: 30 }, 'and it goes on counting');
+});
+
+test('edge: a negative, zero or NaN dt adds nothing', () => {
+  const { tick, rests } = failing('W1');
+  tick(20);
+  for (const dt of [-5, 0, NaN]) tick(dt);
+  assert.deepEqual(rests(), { W1: 20 });
+});
+
+test('edge: a failed unbuilt world reads Resting, then Coming soon', () => {
+  const { state, tick } = failing('W3');
+  assert.equal(state('W3'), 'resting');
+  tick(60);
+  assert.equal(state('W3'), 'comingSoon');
+});
+
+test('edge: a failed world never joined counts from 0', () => {
+  const { failed, state, tick, rests } = failing();
+  failed.add('W1');
+  assert.equal(state('W1'), 'resting');
+  tick(10);
+  assert.deepEqual(rests(), { W1: 10 });
+});
+
+test('two failed worlds keep separate times', () => {
+  const { h, failed, state, tick, rests } = failing('W1');
+  tick(40);
+  failed.add('W2');
+  h.join('W2');
+  tick(20);
+  assert.deepEqual(rests(), { W1: 60, W2: 20 });
+  assert.deepEqual([state('W1', 8), state('W2', 8)], ['lit', 'resting']);
+});
+
+test('a custom cooldown decides when Resting ends', () => {
+  const { state, tick } = failing('W1');
+  tick(20);
+  assert.equal(state('W1', 3, 20), 'open');
+  assert.equal(state('W1', 3, 300), 'resting');
+  tick(280);
+  assert.equal(state('W1', 3, 300), 'open');
+});
+
+test('omitting failedWorlds reads as no failed worlds', () => {
+  assert.equal(gateState('W1', RECORDS, t({ W1: 8 })), 'lit');
+});
