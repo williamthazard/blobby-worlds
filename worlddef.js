@@ -263,6 +263,41 @@ const WorldDef = (() => {
     return Math.min(1, Math.max(0, lit / total));
   }
 
+  /**
+   * Rule 6 / Frozen (AC 6): deep-freezes the records in place and returns them. Writes to
+   * any nested field, arrays included, then change nothing (and throw in strict code).
+   */
+  function freeze(records) {
+    // `seen`, not Object.isFrozen, ends the walk: a shallow-frozen object can still hold
+    // writable children, and check() lets shared or cyclic references through.
+    const seen = new Set();
+    (function walk(v) {
+      if (v === null || typeof v !== 'object' || seen.has(v)) return;
+      seen.add(v);
+      Object.freeze(v);
+      Object.getOwnPropertyNames(v).forEach((k) => walk(v[k]));
+    })(records);
+    return records;
+  }
+
+  /** Rule 12: a world is finished when total > 0 and lit >= total; lit above total still counts. */
+  function isFinished(lit, total) {
+    return typeof lit === 'number' && typeof total === 'number' && total > 0 && lit >= total;
+  }
+
+  /**
+   * AC 20: 'open' or 'sealed' for `world`'s gate. `records` is the record list (the
+   * opensAfter world's totems.total lives there); `carried` is the carried state (its
+   * lit lives in carried.totems[id].lit). A first world (opensAfter null) reads open.
+   * A predecessor with no record or no carried entry is not finished, so sealed.
+   */
+  function gateState(world, records, carried) {
+    if (world.opensAfter === null) return 'open';
+    const prev = records.find((r) => r.id === world.opensAfter);
+    const entry = carried.totems[world.opensAfter];
+    return prev && prev.totems && entry && isFinished(entry.lit, prev.totems.total) ? 'open' : 'sealed';
+  }
+
   // A number from lo to hi inclusive; NaN and non-numbers are not.
   const inRange = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi;
   // Every sky stop present as an object. check() does not require them yet (see checkColours).
@@ -572,5 +607,8 @@ const WorldDef = (() => {
     fogAt,
     progress,
     skyBand,
+    freeze,
+    isFinished,
+    gateState,
   };
 })();

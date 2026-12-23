@@ -1373,3 +1373,64 @@ test('AC 23: total -1, NaN, Infinity, "8", missing, and totems not an object are
   }
   assert.equal(checkWorld({ ...clone(WORLD), totems: { total: 0.5 } }).ok, true, 'any finite number above 0 passes');
 });
+
+// Story 022: AC 6 (Frozen records) and AC 20 (finished worlds open the next gate).
+test('AC 6: assigning to nested fields of a frozen record changes nothing, in sloppy and strict code', () => {
+  const rec = WorldDef.freeze(clone({ ...WORLD, motif: ['colonnade', 'obelisk'], mechanic: { verb: 'x', params: { list: [{ n: 1 }] } } }));
+  const prior = clone(rec);
+  const sloppy = vm.runInNewContext(
+    'r.name = "x"; r.palette.ground = 1; r.sky.dawn.top = 2; r.motif[0] = "z"; r.motif.length = 0; r.mechanic.params.list[0].n = 9; delete r.totems.total; r.added = 1; r',
+    { r: rec });
+  assert.deepStrictEqual(clone(sloppy), prior);
+  for (const stmt of ['r.name = "x"', 'r.palette.ground = 1', 'r.sky.dawn.top = 2', 'r.motif[0] = "z"', 'r.motif.push("q")',
+    'r.mechanic.params.list[0].n = 9', 'delete r.totems.total', 'r.added = 1']) {
+    assert.throws(() => vm.runInNewContext('"use strict"; ' + stmt, { r: rec }), { name: 'TypeError' }, stmt); // vm-realm TypeError is not this realm's
+  }
+  assert.deepStrictEqual(clone(rec), prior);
+  assert.equal(Object.isFrozen(rec.mechanic.params.list[0]), true);
+});
+
+test('AC 6: freeze reaches inside an already shallow-frozen object, and a cyclic record does not loop', () => {
+  const rec = clone(WORLD);
+  Object.freeze(rec); // top level frozen, palette still writable
+  WorldDef.freeze(rec);
+  vm.runInNewContext('r.palette.ground = 1', { r: rec });
+  assert.deepStrictEqual(clone(rec.palette), clone(WORLD.palette));
+  const loop = { a: { list: [] } };
+  loop.a.list.push(loop);
+  WorldDef.freeze(loop);
+  assert.equal(Object.isFrozen(loop.a.list), true);
+});
+
+const A = { ...WORLD, id: 'a', totems: { total: 5 } };
+const B = { ...WORLD, id: 'b', opensAfter: 'a' };
+const gate = (lit, total = 5) => WorldDef.gateState(B, [{ ...A, totems: { total } }, B], { totems: { a: { total, lit } } });
+
+test('AC 20: B reads sealed while A has lit < total, open at lit = total and at lit = total + 1', () => {
+  assert.equal(gate(4), 'sealed');
+  assert.equal(gate(5), 'open');
+  assert.equal(gate(6), 'open');
+});
+
+test('AC 20 edges: lit 0 is sealed, total 1 opens at lit 1, lit far above total opens, total 0 never finishes', () => {
+  assert.equal(gate(0), 'sealed');
+  assert.equal(gate(0, 1), 'sealed');
+  assert.equal(gate(1, 1), 'open');
+  assert.equal(gate(1e9), 'open');
+  assert.equal(WorldDef.isFinished(0, 0), false);
+  assert.equal(WorldDef.isFinished(3, 0), false);
+  assert.equal(gate(3, 0), 'sealed');
+  assert.equal(WorldDef.isFinished(NaN, 5), false);
+});
+
+test('AC 20: a first world (opensAfter null) reads open, and a missing carried entry reads sealed', () => {
+  assert.equal(WorldDef.gateState(A, [A], { totems: {} }), 'open');
+  assert.equal(WorldDef.gateState(B, [A, B], { totems: {} }), 'sealed');
+});
+
+test('AC 20: the predecessor record\'s total decides, not the carried copy of total', () => {
+  // A's record says 5; a carried entry from an older save says 3 with lit 3.
+  assert.equal(WorldDef.gateState(B, [A, B], { totems: { a: { total: 3, lit: 3 } } }), 'sealed');
+  // And the other way: carried says 9, record says 5, lit 5 is finished.
+  assert.equal(WorldDef.gateState(B, [A, B], { totems: { a: { total: 9, lit: 5 } } }), 'open');
+});
