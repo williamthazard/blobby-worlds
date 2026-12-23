@@ -1438,3 +1438,204 @@ test('AC 20: the predecessor record\'s total decides, not the carried copy of to
 test('Rule 7: a world that opens after an unbuilt world stays sealed, even with every star of it lit', () => {
   assert.equal(WorldDef.gateState(B, [{ ...A, built: false }, B], { totems: { a: { total: 5, lit: 5 } } }), 'sealed');
 });
+
+// ---- Story 025: boot, the Coming soon fallback and gateView ----
+
+// A fresh context with a spy console, so no global console is patched. Loads worlddef.js then hub.js.
+function loadBoot() {
+  const logs = [];
+  const sandbox = { Math, Number, Array, Object, Set, console: { error: (...a) => logs.push(a.join(' ')) } };
+  const src = ['../music-keys.js', '../worlddef.js', '../hub.js'].map((f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n');
+  vm.runInNewContext(src + '\nthis.__W = WorldDef; this.__H = HubGates;', sandbox);
+  const boot = (records, dev = false) => sandbox.__W.boot(records, { dev, verbRegistry: TEST_VERBS });
+  return { logs, boot, gateView: sandbox.__W.gateView, gateState: sandbox.__H.gateState };
+}
+
+const wd = (id, opensAfter, key, extra = {}) => ({ ...clone(WORLD), id, opensAfter, key, ...extra });
+const hubOf = (...ids) => ({ ...clone(HUB), gates: ids.map((w) => ({ world: w })) });
+const A3 = () => wd('a', null, '9B');
+const B3 = () => wd('b', 'a', '10B');
+const bad = (r, n = 1) => { for (let i = 0; i < n; i++) r['bogus' + i] = 1; return r; };
+const plain = (v) => JSON.parse(JSON.stringify(v));
+const thrownBy = (fn) => { try { fn(); } catch (e) { return e.message; } return null; };
+
+test('AC 11: dev throws naming the field for a broken world, a broken hub and a missing gate entry; shipped does not throw', () => {
+  const t = loadBoot();
+  const world = hubOf('a', 'b');
+  assert.match(thrownBy(() => t.boot([world, bad(A3()), B3()], true)), /a bogus0: unknown field/);
+  assert.match(thrownBy(() => t.boot([{ ...hubOf('a'), bogusHub: 1 }, A3()], true)), /hub bogusHub: unknown field/);
+  assert.match(thrownBy(() => t.boot([hubOf('a'), A3(), B3()], true)), /hub gates: .*"b"/);
+  assert.match(thrownBy(() => t.boot([world, bad(A3()), bad(B3())], true)), /a bogus0:.*b bogus0:/, 'names every error');
+  assert.equal(t.logs.length, 0);
+  assert.doesNotThrow(() => t.boot([world, bad(A3()), B3()]));
+  assert.doesNotThrow(() => t.boot([{ ...hubOf('a'), bogusHub: 1 }, A3()]));
+  assert.doesNotThrow(() => t.boot([hubOf('a'), A3(), B3()]));
+});
+
+test('AC 11 and AC 25: shipped, a broken world is unbuilt, keeps its gate, reads comingSoon, next world is sealed, one log line', () => {
+  const t = loadBoot();
+  const input = [hubOf('a', 'b'), bad(A3()), B3()];
+  const { records, reload } = t.boot(input);
+  assert.equal(reload, null);
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /"a"/);
+  const broken = records.find((r) => r.id === 'a');
+  assert.equal(broken.built, false);
+  assert.equal(Object.isFrozen(broken), true);
+  assert.equal(Object.isFrozen(broken.palette), false, 'top level only: a deep freeze could throw on what check() rejected');
+  assert.equal(t.gateState('a', records, {}), 'comingSoon');
+  assert.equal(t.gateState('b', records, {}), 'sealed');
+  assert.deepEqual(plain(records[0].gates), [{ world: 'a' }, { world: 'b' }]);
+  assert.equal(input[1].built, true);
+  assert.equal(Object.isFrozen(input[1]), false);
+});
+
+test('AC 11: shipped, a broken hub logs once, returns no records and the plain reload line', () => {
+  const t = loadBoot();
+  const out = t.boot([{ ...hubOf('a'), bogusHub: 1 }, A3()]);
+  assert.equal(out.records, null);
+  assert.equal(out.reload, 'Could not load the game. Please reload the page.');
+  assert.equal(t.logs.length, 1);
+});
+
+test('AC 25: a built world with no gate entry fails the hub; an unbuilt or failing one with no entry does not', () => {
+  const t = loadBoot();
+  assert.equal(t.boot([hubOf('a'), A3(), B3()]).records, null);
+  assert.match(t.logs[0], /gates.*"b"/, 'the log names the world with no gate');
+  assert.notEqual(t.boot([hubOf('a'), A3(), wd('b', 'a', '10B', { built: false })]).records, null);
+  const r = t.boot([hubOf('a'), A3(), bad(B3())]);
+  assert.notEqual(r.records, null);
+  assert.equal(r.records.find((x) => x.id === 'b').built, false);
+});
+
+test('Boot: a broken world that is the only built one; every gate reads comingSoon and the game loads', () => {
+  const t = loadBoot();
+  const { records } = t.boot([hubOf('a'), bad(A3())]);
+  assert.equal(t.gateState('a', records, {}), 'comingSoon');
+});
+
+test('Boot logs: three errors on one world log once; two broken worlds log twice; hub plus world logs once with no records', () => {
+  let t = loadBoot();
+  t.boot([hubOf('a'), bad(A3(), 3)]);
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /bogus0.*bogus1.*bogus2/, 'the one line holds all three');
+  t = loadBoot();
+  const two = t.boot([hubOf('a', 'b'), bad(A3()), bad(B3())]);
+  assert.equal(t.logs.length, 2);
+  assert.deepEqual(two.records.slice(1).map((r) => r.built), [false, false]);
+  t = loadBoot();
+  const out = t.boot([{ ...hubOf('a'), bogusHub: 1 }, bad(A3())]);
+  assert.equal(t.logs.length, 1);
+  assert.equal(out.records, null);
+});
+
+test('Boot: a world with the id "hub" does not fail the hub and is left out', () => {
+  const t = loadBoot();
+  const { records } = t.boot([hubOf('a'), A3(), wd('hub', 'a', '10B')]);
+  assert.notEqual(records, null);
+  assert.deepEqual(records.map((r) => r.id), ['hub', 'a']);
+  assert.equal(records[0].built, true, 'the hub itself is not demoted');
+});
+
+test('Boot: a record of no known kind and a world with no string id are left out; the hub and the rest stay', () => {
+  const t = loadBoot();
+  const { records } = t.boot([hubOf('a'), A3(), { id: 'x', kind: 'foo' }, wd(42, 'a', '10B')]);
+  assert.deepEqual(records.map((r) => r.id), ['hub', 'a']);
+  assert.equal(records[1].built, true);
+});
+
+test('Boot: a warning demotes nobody: a built world after an unbuilt one stays built, logs nothing, and dev does not throw', () => {
+  const t = loadBoot();
+  const list = () => [hubOf('a', 'b'), wd('a', null, '9B', { built: false }), B3()];
+  assert.equal(t.boot(list()).records[2].built, true);
+  assert.equal(t.logs.length, 0);
+  assert.doesNotThrow(() => t.boot(list(), true));
+});
+
+test('Boot: a broken world that is already unbuilt is copied too, so the caller record is never frozen', () => {
+  const t = loadBoot();
+  const w = bad(wd('a', null, '9B', { built: false }));
+  assert.equal(t.boot([hubOf('a'), w]).records[1].built, false);
+  assert.equal(Object.isFrozen(w), false);
+});
+
+test('Boot: two worlds with opensAfter null log once for no single world and both stay built', () => {
+  const t = loadBoot();
+  const { records } = t.boot([hubOf('a', 'b'), A3(), wd('b', null, '10B')]);
+  assert.equal(t.logs.length, 1);
+  assert.deepEqual(records.filter((r) => r.kind === 'world').map((r) => r.built), [true, true]);
+  assert.throws(() => t.boot([hubOf('a', 'b'), A3(), wd('b', null, '10B')], true), /\(no id\) opensAfter/);
+});
+
+test('Boot: worlds that clash with each other (key, unlock step, loop) all stay built, log once together, and dev still throws', () => {
+  const hub = () => hubOf('a', 'b', 'c');
+  const clashes = {
+    'a, the first world, and c share a key': [A3(), B3(), wd('c', 'b', '9B')],
+    'b and c both open after a': [A3(), B3(), wd('c', 'a', '7B')],
+    'b and c open after each other': [A3(), wd('b', 'c', '10B'), wd('c', 'b', '7B')],
+  };
+  for (const [name, worlds] of Object.entries(clashes)) {
+    const t = loadBoot();
+    const { records } = t.boot([hub(), ...clone(worlds)]);
+    assert.deepEqual(records.slice(1).map((r) => r.built), [true, true, true], name);
+    assert.equal(t.gateState('a', records, {}), 'open', name);
+    assert.equal(t.logs.length, 1, name);
+    assert.throws(() => t.boot([hub(), ...clone(worlds)], true), /rule [78]/, name);
+  }
+});
+
+test('Boot: a clash does not hide a world that is broken itself: only that one is switched off', () => {
+  const t = loadBoot();
+  const { records } = t.boot([hubOf('a', 'b', 'c'), A3(), bad(B3()), wd('c', 'b', '9B')]);
+  assert.deepEqual(records.slice(1).map((r) => r.built), [true, false, true]);
+  assert.equal(t.logs.length, 2);
+});
+
+test('Boot: a broken world holding a typed array, a function and a cycle does not throw and the caller record is unchanged', () => {
+  const t = loadBoot();
+  const w = A3();
+  w.totems.data = new Uint8Array(4);
+  w.totems.fn = () => 1;
+  w.totems.self = w.totems;
+  const out = t.boot([hubOf('a'), w]);
+  assert.equal(out.records.find((r) => r.id === 'a').built, false);
+  assert.equal(w.built, true);
+  assert.equal(Object.isFrozen(w), false);
+  assert.equal(t.logs.length, 1);
+});
+
+test('Boot: a clean boot logs nothing and returns a frozen list of deep-frozen records in input order', () => {
+  const t = loadBoot();
+  const { records, reload } = t.boot([A3(), hubOf('a', 'b'), B3()]);
+  assert.equal(reload, null);
+  assert.equal(t.logs.length, 0);
+  assert.deepEqual(records.map((r) => r.id), ['a', 'hub', 'b']);
+  assert.equal(Object.isFrozen(records), true);
+  assert.equal(Object.isFrozen(records[0].palette), true);
+  assert.equal(Object.isFrozen(records[1].gates[0]), true);
+});
+
+test('Boot: records that is not an array, or has no hub, two hubs or a hub with the wrong id, fails the hub', () => {
+  const t = loadBoot();
+  assert.equal(t.boot('nope').records, null);
+  assert.equal(t.boot([A3()]).records, null);
+  assert.equal(t.boot([hubOf('a'), hubOf('a'), A3()]).records, null);
+  assert.equal(t.boot([{ ...hubOf('a'), id: 'plaza' }, A3()]).records, null);
+  assert.equal(t.logs.length, 4);
+});
+
+test('AC 27: gateView holds exactly name, motif, total, built, opensAfter and gates, and no subtitle', () => {
+  const t = loadBoot();
+  const hub = hubOf('a', 'b', 'a');
+  const v = t.gateView(A3(), hub);
+  assert.deepEqual(Object.keys(v).sort(), ['built', 'gates', 'motif', 'name', 'opensAfter', 'total']);
+  assert.equal('subtitle' in v, false);
+  assert.equal(v.total, 8);
+  assert.deepEqual(plain(v.gates), [{ world: 'a' }, { world: 'a' }]);
+  const unbuilt = { id: 'z', kind: 'world', name: 'Z', motif: ['m'], built: false, opensAfter: 'a' };
+  assert.equal(t.gateView(unbuilt, hub).total, 0);
+  // A demoted world and a hub whose entries nobody checks yet (story 034) can hold these.
+  [Infinity, '5', null].forEach((total) => assert.equal(t.gateView({ ...unbuilt, totems: { total } }, hub).total, 0, String(total)));
+  assert.equal(t.gateView(A3(), { gates: [null, { world: 'a' }] }).gates.length, 1);
+  assert.equal(t.gateView(A3(), {}).gates.length, 0);
+});
