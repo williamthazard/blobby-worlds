@@ -1011,6 +1011,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'env.js',
     'regions.js',
     'worlddef.js',
+    'hub.js',
     'world.js',
     'models.js',
     'rig.js',
