@@ -229,3 +229,111 @@ test('a custom cooldown decides when Resting ends', () => {
 test('omitting failedWorlds reads as no failed worlds', () => {
   assert.equal(gateState('W1', RECORDS, t({ W1: 8 })), 'lit');
 });
+
+// Story 024: sealed gate pips (F2) and the next gate (F5).
+const { pipsFor } = load();
+const pips = (total, lit, ...max) => ({ ...pipsFor(rec('P', null, true, total), { P: { total, lit } }, ...max) });
+const shape = (kind, total, filled) => ({ kind, total, filled, fraction: total ? filled / total : 0 });
+const EMBLEM = shape('emblem', 0, 0);
+
+test('AC 5: 8 of 8 pips with 3 lit, 12 pips at total 12, one ring at 4/13 above it', () => {
+  assert.deepEqual(pips(8, 3), shape('pips', 8, 3));
+  assert.deepEqual(pips(12, 5), shape('pips', 12, 5));
+  assert.deepEqual(pips(13, 4), shape('ring', 13, 4));
+  assert.equal(pips(13, 4).fraction, 4 / 13);
+});
+
+test('AC 5: lit 9 of 8 is all lit, lit -1 is 0 lit', () => {
+  assert.deepEqual(pips(8, 9), shape('pips', 8, 8));
+  assert.deepEqual(pips(8, -1), shape('pips', 8, 0));
+});
+
+test('AC 5: an unbuilt or missing predecessor, or total 0, draws the emblem only', () => {
+  for (const pre of [rec('P', null, false, 0), rec('P', null, false, 8), rec('P', null, true, 0),
+    rec('P', null, true), rec('P', null, true, -1), { id: 'P', built: true, totems: {} }, undefined]) {
+    assert.deepEqual({ ...pipsFor(pre, { P: { total: 8, lit: 3 } }) }, EMBLEM, JSON.stringify(pre));
+  }
+});
+
+test('pips: total 1 is one pip, and a custom pipsMax moves the ring', () => {
+  assert.deepEqual(pips(1, 1), shape('pips', 1, 1));
+  assert.deepEqual(pips(5, 2, 4), shape('ring', 5, 2));
+  assert.deepEqual(pips(16, 2, 16), shape('pips', 16, 2));
+});
+
+test("pips: the record's total wins over the carried one", () => {
+  const got = { ...pipsFor(rec('P', null, true, 8), { P: { total: 20, lit: 10 } }) };
+  assert.deepEqual(got, shape('pips', 8, 8));
+});
+
+test('pips: a lit that is missing, text, null or NaN counts as 0', () => {
+  const pre = rec('P', null, true, 8);
+  for (const totems of [{}, { P: {} }, { P: { lit: '3' } }, { P: { lit: null } }, { P: { lit: NaN } }]) {
+    assert.deepEqual({ ...pipsFor(pre, totems) }, shape('pips', 8, 0));
+  }
+});
+
+// nextGate runs inside vm with a timeout, so an unbounded chain walk fails instead of hanging.
+const NEXT_SRC = ['../music-keys.js', '../worlddef.js', '../hub.js']
+  .map((f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n');
+const next = (records, totems, { failed = [], rest = {}, cooldownS } = {}) => {
+  const sandbox = { records, totems, failed, rest, cooldownS };
+  vm.runInNewContext(NEXT_SRC + '\nthis.out = HubGates.nextGate(records, totems, new Set(failed), rest, cooldownS);',
+    sandbox, { timeout: 1000 });
+  return sandbox.out;
+};
+const SEVEN = [1, 2, 3, 4, 5, 6, 7].map((n) => rec(`W${n}`, n === 1 ? null : `W${n - 1}`, true, 8));
+const allLit = (records) => t(Object.fromEntries(records.map((r) => [r.id, 8])));
+
+test('AC 16: W1 Lit, W2 Open, W3 Sealed gives W2; none when W2 is Resting', () => {
+  const records = [W1, W2, rec('W3', 'W2', true, 8)];
+  assert.equal(next(records, t({ W1: 8 })), 'W2');
+  assert.equal(next(records, t({ W1: 8 }), { failed: ['W2'], rest: { W2: 0 } }), null);
+});
+
+test('AC 16: none when all seven are Lit, and none when no world is built', () => {
+  assert.equal(next(SEVEN, allLit(SEVEN)), null);
+  assert.equal(next(SEVEN.map((r) => ({ ...r, built: false })), {}), null);
+});
+
+test('next gate: W2 again once its resting time has run out', () => {
+  const o = { failed: ['W2'], rest: { W2: 60 } };
+  assert.equal(next(RECORDS, t({ W1: 8 }), o), 'W2');
+  assert.equal(next(RECORDS, t({ W1: 8 }), { ...o, cooldownS: 90 }), null);
+});
+
+test('next gate: the hub record is never returned', () => {
+  const hub = { id: 'hub', kind: 'hub', built: true };
+  assert.equal(next([hub, ...RECORDS], t({ W1: 3 })), 'W1');
+  assert.equal(next([hub, ...RECORDS], t({ W1: 8, W2: 8 })), null);
+  assert.equal(next([{ ...hub, opensAfter: null }], {}), null, 'even a hub that would read Open');
+});
+
+test('next gate: seven worlds out of chain order, smallest chain index wins', () => {
+  // Stale save: W1 and W4 finished, W6 finished, so W2, W5 and W7 all read Open.
+  const records = [6, 4, 2, 0, 5, 3, 1].map((i) => SEVEN[i]);
+  assert.equal(next(records, t({ W1: 8, W4: 8, W6: 8 })), 'W2');
+});
+
+test('next gate: a tie goes to the first in the records list', () => {
+  const shared = [W1, rec('A', 'W1', true, 8), rec('B', 'W1', true, 8)];
+  assert.equal(next(shared, t({ W1: 8 })), 'A');
+  assert.equal(next([...shared].reverse(), t({ W1: 8 })), 'B');
+  const firsts = [rec('A', null, true, 8), rec('B', null, true, 8)];
+  assert.equal(next(firsts, {}), 'A');
+  assert.equal(next([...firsts].reverse(), {}), 'B');
+});
+
+test('next gate: a loop ends, and an Open world outside it comes first', () => {
+  const loop = [rec('A', 'B', true, 8), rec('B', 'A', true, 8)];
+  assert.equal(next(loop, t({ B: 8 })), 'A'); // old save: A reads Open
+  assert.equal(next([...loop, rec('C', null, true, 8)], t({ B: 8 })), 'C');
+  const upToW7 = { ...allLit(SEVEN.slice(0, 6)), ...t({ B: 8 }) };
+  assert.equal(next([...loop, ...SEVEN], upToW7), 'W7', 'even the last world of a full chain');
+});
+
+test('next gate: a chain that breaks at a missing record counts the steps up to the break', () => {
+  const broken = [rec('B', 'A', true, 8), rec('A', 'gone', true, 8)]; // B reads Open, 2 steps back
+  assert.equal(next([...broken, rec('C', null, true, 8)], t({ A: 8 })), 'C');
+  assert.equal(next([...SEVEN.slice(0, 4), ...broken], t({ W1: 8, W2: 8, W3: 8, A: 8 })), 'B');
+});
