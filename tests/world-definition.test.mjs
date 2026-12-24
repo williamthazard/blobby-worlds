@@ -1503,9 +1503,11 @@ test('AC 25: a built world with no gate entry fails the hub; an unbuilt or faili
   assert.equal(t.boot([hubOf('a'), A3(), B3()]).records, null);
   assert.match(t.logs[0], /gates.*"b"/, 'the log names the world with no gate');
   assert.notEqual(t.boot([hubOf('a'), A3(), wd('b', 'a', '10B', { built: false })]).records, null);
+  t.logs.length = 0;
   const r = t.boot([hubOf('a'), A3(), bad(B3())]);
   assert.notEqual(r.records, null);
   assert.equal(r.records.find((x) => x.id === 'b').built, false);
+  assert.equal(t.logs.length, 1, 'one logged error');
 });
 
 test('Boot: a broken world that is the only built one; every gate reads comingSoon and the game loads', () => {
