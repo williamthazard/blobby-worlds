@@ -263,6 +263,42 @@ const WorldDef = (() => {
     return Math.min(1, Math.max(0, lit / total));
   }
 
+  /**
+   * Rule 6 / Frozen (AC 6): deep-freezes the records in place and returns them. Writes to
+   * any nested field, arrays included, then change nothing (and throw in strict code).
+   */
+  function freeze(records) {
+    // `seen`, not Object.isFrozen, ends the walk: a shallow-frozen object can still hold
+    // writable children, and check() lets shared or cyclic references through.
+    const seen = new Set();
+    (function walk(v) {
+      if (v === null || typeof v !== 'object' || seen.has(v)) return;
+      seen.add(v);
+      Object.freeze(v);
+      Object.getOwnPropertyNames(v).forEach((k) => walk(v[k]));
+    })(records);
+    return records;
+  }
+
+  /** Rule 12: a world is finished when total > 0 and lit >= total; lit above total still counts. */
+  function isFinished(lit, total) {
+    return typeof lit === 'number' && typeof total === 'number' && total > 0 && lit >= total;
+  }
+
+  /**
+   * AC 20: 'open' or 'sealed' for `world`'s gate. `records` is the record list (the
+   * opensAfter world's totems.total lives there); `carried` is the carried state (its
+   * lit lives in carried.totems[id].lit). A first world (opensAfter null) reads open.
+   * A predecessor with no record or no carried entry is not finished, so sealed. An unbuilt
+   * predecessor keeps the gate sealed whatever its lit (rule 7).
+   */
+  function gateState(world, records, carried) {
+    if (world.opensAfter === null) return 'open';
+    const prev = records.find((r) => r.id === world.opensAfter);
+    const entry = carried.totems[world.opensAfter];
+    return prev && prev.built && prev.totems && entry && isFinished(entry.lit, prev.totems.total) ? 'open' : 'sealed';
+  }
+
   // A number from lo to hi inclusive; NaN and non-numbers are not.
   const inRange = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi;
   // Every sky stop present as an object. check() does not require them yet (see checkColours).
@@ -340,7 +376,7 @@ const WorldDef = (() => {
         const loop = path.slice(at.get(cur));
         const low = loop.indexOf(loop.reduce((a, b) => (b < a ? b : a)));
         const ring = [...loop.slice(low), ...loop.slice(0, low), loop[low]];
-        err(ring[0], 'opensAfter', `opensAfter forms a cycle: ${ring.join(' -> ')} (rule 7)`);
+        err(ring[0], 'opensAfter', `opensAfter forms a cycle: ${ring.join(' -> ')} (rule 7)`, true);
       }
       for (const p of path) done.add(p);
     }
@@ -358,7 +394,7 @@ const WorldDef = (() => {
     for (const [shared, ids] of groups) {
       if (ids.length < 2) continue;
       ids.sort();
-      err(ids[0], field, say(ids, shared));
+      err(ids[0], field, say(ids, shared), true);
     }
   }
 
@@ -478,7 +514,7 @@ const WorldDef = (() => {
   const absent = (v) => v === undefined || v === null;
 
   // Rule 10, built records only: the blocks the kind needs. Only presence is checked, and
-  // for a world totems.total above 0 (AC 23); inner fields belong to other systems.
+  // for a world a whole totems.total above 0 (AC 23); inner fields belong to other systems.
   function checkBuiltBlocks(r, id, err) {
     if (r.built !== true || !hasOwn(BUILT_BLOCKS, r.kind)) return;
     for (const b of BUILT_BLOCKS[r.kind]) {
@@ -487,13 +523,13 @@ const WorldDef = (() => {
     if (r.kind === 'world') checkTotemsTotal(r.totems, id, err);
   }
 
-  // AC 23: a built world's totems.total must be a finite number above 0 (the guard progress()
-  // uses), or the world can never be finished. A missing block is already reported as missing.
+  // AC 23: a built world's totems.total must be a whole number above 0: with 0 it can never be
+  // finished, and a gate draws one pip each. A missing block is already reported as missing.
   function checkTotemsTotal(totems, id, err) {
     if (absent(totems)) return;
     const total = isRecord(totems) ? totems.total : undefined;
-    if (!Number.isFinite(total) || total <= 0) {
-      err(id, 'totems.total', `built world ${show(id)} needs totems.total above 0, not ${show(total)} (rule 10)`);
+    if (!Number.isInteger(total) || total <= 0) {
+      err(id, 'totems.total', `built world ${show(id)} needs a whole totems.total above 0, not ${show(total)} (rule 10)`);
     }
   }
 
@@ -520,7 +556,9 @@ const WorldDef = (() => {
    * The verb list is reviewed code, not record data: each entry must map param names
    * to [min, max]; a malformed entry can throw.
    * Returns { ok, errors, warnings }. Each error and each warning is
-   * { id, field, message }, and id is null when no record id applies. `ok` is true
+   * { id, field, message }, and id is null when no record id applies. An error also has
+   * `clash`, true when it is between worlds (a shared key or opensAfter, a loop) and id is
+   * only the first of those it names. `ok` is true
    * when there are no errors; warnings never make it false (AC 24: a built world
    * opening after an unbuilt one is warned, not rejected). The chain and key checks
    * (rules 7 and 8) run over the world records; the hub is the first kind hub record.
@@ -530,7 +568,7 @@ const WorldDef = (() => {
    * or falsy, WorldDef.verbRegistry is used.
    * Rules 9 and 10: a world's mechanic names a known verb with params inside its ranges; every
    * record carries its core fields; a built record carries its blocks, and a built world has
-   * totems.total above 0.
+   * a whole totems.total above 0.
    *
    * Example:
    *   const r = WorldDef.check([hubRecord, worldRecord]);
@@ -540,7 +578,7 @@ const WorldDef = (() => {
     const registry = (opts && opts.verbRegistry) || verbRegistry;
     const errors = [];
     const warnings = [];
-    const err = (id, field, message) => { errors.push({ id, field, message }); };
+    const err = (id, field, message, clash = false) => { errors.push({ id, field, message, clash }); };
     const warn = (id, field, message) => { warnings.push({ id, field, message }); };
     if (!Array.isArray(records)) {
       err(null, 'records', 'records must be an array');
@@ -564,13 +602,98 @@ const WorldDef = (() => {
     return { ok: errors.length === 0, errors, warnings };
   }
 
+  // One error as a log or throw line: record id, field and reason.
+  const errorLine = (e) => `${e.id === null ? '(no id)' : e.id} ${e.field}: ${e.message}`;
+
+  // A world the result can carry: a string id that is not "hub", since no gate can name that.
+  const isGateable = (r) => isRecord(r) && r.kind === 'world' && typeof r.id === 'string' && r.id !== 'hub';
+
+  // Rule 11: the hub's gate entries for one world id (an entry names its world in `world`).
+  const gatesOf = (hub, id) => (Array.isArray(hub.gates) ? hub.gates : []).filter((g) => isRecord(g) && g.world === id);
+
+  // Rule 11 / AC 25: a built world that passed the check needs a gate entry, else the hub fails.
+  function missingGates(hub, worlds, failing) {
+    return worlds
+      .filter((w) => w.built === true && !failing.has(w.id) && gatesOf(hub, w.id).length === 0)
+      .map((w) => ({ id: hub.id, field: 'gates', message: `built world "${w.id}" has no entry in the hub's gates (rule 11)` }));
+  }
+
+  // The one record an error is about, or null: no id applies, or worlds clash with each other.
+  const culprit = (e) => (e.clash ? null : e.id);
+
+  // Shipped build: one console.error per failing world id, one in all for errors with no culprit.
+  function logErrors(errors) {
+    const byId = new Map();
+    for (const e of errors) addTo(byId, culprit(e), e);
+    for (const [id, list] of byId) {
+      console.error(`World definition: ${id === null ? 'errors on no single record' : `"${id}"`}: ${list.map(errorLine).join('; ')}`);
+    }
+  }
+
+  /**
+   * Boot step (Rule 11, AC 11, AC 25). `opts` is { dev, verbRegistry? }, passed on to check().
+   * The hub fails when check() over the hub records alone is not ok, or when a built, passing
+   * world has no gate entry in the hub's gates. dev: any error throws one Error naming every
+   * record id, field and reason. Shipped, hub failing: one console.error and
+   * { records: null, reload: <plain message> }. Shipped, hub fine: { records, reload: null };
+   * a failing world (its id carries an error) is a frozen shallow copy with built false and
+   * keeps its gate; one console.error per failing world id, one for all other errors. Worlds
+   * that only clash with each other are not failing: they stay built.
+   * Passing records are deep-frozen in place; the caller's failing records are unchanged.
+   * Anything that is not a hub or a gateable world is left out of `records`.
+   */
+  function boot(records, opts) {
+    const list = Array.isArray(records) ? records : [];
+    const hubs = list.filter((r) => isRecord(r) && r.kind === 'hub');
+    const full = check(records, opts);
+    const hubCheck = check(Array.isArray(records) ? hubs : records, opts);
+    const failing = new Set(full.errors.map(culprit).filter((id) => id !== null));
+    const worlds = list.filter(isGateable);
+    const gateErrors = hubCheck.ok ? missingGates(hubs[0], worlds, failing) : [];
+    const all = [...full.errors, ...gateErrors];
+    if (opts && opts.dev) {
+      if (all.length) throw new Error(`World definition check failed: ${all.map(errorLine).join('; ')}`);
+    } else if (!hubCheck.ok || gateErrors.length) {
+      console.error(`World definition: the hub failed: ${[...hubCheck.errors, ...gateErrors].map(errorLine).join('; ')}`);
+      return { records: null, reload: 'Could not load the game. Please reload the page.' };
+    } else {
+      logErrors(all);
+    }
+    const out = list
+      .filter((r) => r === hubs[0] || isGateable(r))
+      .map((r) => (r.kind === 'world' && failing.has(r.id) ? Object.freeze({ ...r, built: false }) : freeze(r)));
+    return { records: Object.freeze(out), reload: null };
+  }
+
+  /**
+   * AC 27: the only record data the hub reads for a world's gate: name, motif, total, built,
+   * opensAfter and gates (the hub's entries for this world). No subtitle: a gate shows no
+   * words. total is totems.total when finite, else 0 (an unbuilt world may carry no totems).
+   */
+  function gateView(world, hub) {
+    const total = world.totems && world.totems.total;
+    return {
+      name: world.name,
+      motif: world.motif,
+      total: Number.isFinite(total) ? total : 0,
+      built: world.built,
+      opensAfter: world.opensAfter,
+      gates: gatesOf(hub, world.id),
+    };
+  }
+
   return {
     SCHEMA,
     PALETTE_SLOTS,
     check,
+    boot,
+    gateView,
     verbRegistry,
     fogAt,
     progress,
     skyBand,
+    freeze,
+    isFinished,
+    gateState,
   };
 })();

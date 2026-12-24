@@ -1011,6 +1011,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'env.js',
     'regions.js',
     'worlddef.js',
+    'hub.js',
     'world.js',
     'models.js',
     'rig.js',
@@ -2874,4 +2875,46 @@ test('booting ends when a model never loads: after the load limit the warm runs 
   assert.ok(!overlay.classList.contains('booting'), 'Begin is offered after the load limit');
   assert.ok(dbg.getTotem(), 'the warm still ran');
   assert.equal(errors.filter((e) => /models still loading/.test(e)).length, 1, 'one error names the missing wait');
+});
+
+test('quality changes from the button and the step-down wait for a crossing to end', () => {
+  // Arrange
+  const { dbg, doc } = loadGameHarness({ hash: '#test' });
+  const T = dbg.Transitions;
+  const btn = doc.getElementById('qualityBtn');
+  const toastEl = doc.getElementById('toast');
+  const ctx = { dead: false, isBuilt: () => true };
+  const start = (target) => assert.equal(T.trigger({ target, gatePos: { x: 0, z: 0 } }, ctx), true);
+  const finish = () => {
+    for (let i = 0; i < 10 && T.crossingState() !== 'Idle'; i++) { T.loadDone(); T.step(400); }
+    assert.equal(T.crossingState(), 'Idle');
+  };
+
+  // Button: waits, then applies at Idle
+  start('a');
+  btn.click();
+  assert.equal(dbg.getQuality(), 'high');
+  assert.equal(btn.textContent, 'Quality: High');
+  finish();
+  assert.equal(dbg.getQuality(), 'balanced');
+  assert.equal(btn.textContent, 'Quality: Balanced');
+
+  // Step-down: waits, then applies at Idle
+  start('hub');
+  const toastBefore = toastEl.textContent;
+  assert.equal(dbg.stepQualityDown(), null);
+  assert.equal(dbg.getQuality(), 'balanced');
+  assert.equal(btn.textContent, 'Quality: Balanced');
+  assert.equal(toastEl.textContent, toastBefore);
+  finish();
+  assert.equal(dbg.getQuality(), 'fast');
+  assert.equal(btn.textContent, 'Quality: Fast');
+  assert.match(toastEl.textContent, /Dropping to Quality: Fast/);
+
+  // Both act at once when Idle
+  btn.click();
+  assert.equal(dbg.getQuality(), 'high');
+  assert.equal(btn.textContent, 'Quality: High');
+  assert.equal(dbg.stepQualityDown(), 'balanced');
+  assert.equal(btn.textContent, 'Quality: Balanced');
 });

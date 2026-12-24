@@ -2,8 +2,9 @@
 // World transitions & carried state, Rule 7 + Edge Cases (design/gdd/world-transitions-carried-state.md).
 // Story 018: the one live carried-state object, its defaults, the check, and the session-start install.
 // Wiring game.js to read it is Story 035.
+// Story 036 (Rules 1 and 14, States and Transitions: Crossing): the crossing state machine and its trigger checks.
 const Transitions = (() => {
-  // The hub's gate states except Resting (session-only). Story 023 will own the real names.
+  // The hub's gate states (HubGates.gateState in hub.js) except Resting, which is session-only.
   const GATE_STATES = Object.freeze(['comingSoon', 'sealed', 'open', 'lit']);
   const FIELDS = ['stars', 'piles', 'friends', 'totems', 'secrets', 'breathRelic', 'health', 'air', 'lastSeen', 'cards'];
 
@@ -86,6 +87,19 @@ const Transitions = (() => {
     return dropEntries(o[key], ids, valid);
   }
 
+  // Drops entries that are not objects; a lit that is not a whole number of 0 or more becomes 0,
+  // as Saving counts it (saving.md Rule 11). A stale lit above total is kept (World definition Rule 12).
+  function fixTotems(o, ids) {
+    let fixed = fixByWorld(o, 'totems', ids, isObj);
+    Object.keys(o.totems).forEach((id) => {
+      const t = o.totems[id];
+      if (isWhole(t.lit) && t.lit >= 0) return;
+      t.lit = 0;
+      fixed = true;
+    });
+    return fixed;
+  }
+
   function fixVital(o, key, max) {
     const v = o[key];
     if (typeof v !== 'number' || !isFinite(v)) { o[key] = max; return true; }
@@ -116,7 +130,7 @@ const Transitions = (() => {
     const c = readCtx(ctx);
     const fixes = [
       fixStars(obj), fixPiles(obj, c.ids), fixSimple(obj),
-      fixByWorld(obj, 'totems', c.ids), fixByWorld(obj, 'secrets', c.ids),
+      fixTotems(obj, c.ids), fixByWorld(obj, 'secrets', c.ids),
       fixVital(obj, 'health', Physics.P.maxHp), fixVital(obj, 'air', Physics.AIR_MAX),
       fixByWorld(obj, 'lastSeen', c.ids, (v) => c.gates.indexOf(v) >= 0),
       fixCards(obj, c.ids),
@@ -174,6 +188,94 @@ const Transitions = (() => {
     return live;
   }
 
+  // ---------- Crossing state machine ----------
+  // Idle -> Covering -> Switching -> Loading -> Revealing -> Idle. The sixth state, Failed, is story 051's.
+  const FADE_MS = 400; // GDD Tuning Knobs: fade_s (0.4 s), for both Covering and Revealing
+
+  let state = 'Idle';
+  let active = 'hub';
+  let target = null;
+  let elapsed = 0;
+  let loaded = false;
+  let waitingApply = null;
+
+  /** The current crossing state name, readable at any time. */
+  function crossingState() { return state; }
+
+  /** The active place id: 'hub' or a world id. */
+  function place() { return active; }
+
+  // Rule 1 (hub and spoke) and Edge Cases: re-entry, dead (Game flow's respawn excepted), unbuilt.
+  function allowed(req, ctx) {
+    const toHub = req.target === 'hub';
+    if (state !== 'Idle' || req.target === active) return false;
+    if (!toHub && (active !== 'hub' || req.respawn)) return false;
+    if (ctx.dead && !req.respawn) return false;
+    return toHub || ctx.isBuilt(req.target) === true;
+  }
+
+  /**
+   * Starts a crossing if the checks pass; otherwise changes nothing.
+   * @param {{target: string, gatePos: object, respawn?: boolean}} req
+   * @param {{dead: boolean, isBuilt: (id: string) => boolean}} ctx
+   * @returns {boolean} true when accepted (state is now Covering)
+   */
+  function trigger(req, ctx) {
+    if (!allowed(req, ctx)) return false;
+    target = req.target;
+    elapsed = 0;
+    state = 'Covering';
+    return true;
+  }
+
+  function faded(dtMs) {
+    elapsed += dtMs;
+    return elapsed >= FADE_MS;
+  }
+
+  // The waiting slot is emptied before the call, so an apply may safely re-enter this module.
+  function enterIdle() {
+    state = 'Idle';
+    const apply = waitingApply;
+    waitingApply = null;
+    if (apply) apply();
+  }
+
+  /**
+   * Advances the crossing by at most one state. Does nothing in Idle.
+   * @param {number} dtMs game time since the last call, in milliseconds
+   */
+  function step(dtMs) {
+    if (state === 'Covering') {
+      if (faded(dtMs)) state = 'Switching';
+    } else if (state === 'Switching') {
+      active = target;
+      loaded = false;
+      state = 'Loading';
+    } else if (state === 'Loading') {
+      if (loaded) { elapsed = 0; state = 'Revealing'; }
+    } else if (state === 'Revealing') {
+      if (faded(dtMs)) enterIdle();
+    }
+  }
+
+  /** Reports the load finished; the next step leaves Loading. Ignored in any other state. */
+  function loadDone() {
+    if (state === 'Loading') loaded = true;
+  }
+
+  /**
+   * Rule 14: runs `apply` now when Idle, otherwise once on the next return to Idle. Only the newest waits.
+   * @param {() => void} apply
+   */
+  function applyQualityWhenIdle(apply) {
+    if (state === 'Idle') apply();
+    else waitingApply = apply;
+  }
+
   // Frozen, like Flow, so no script can swap a function or add a valid gate state by accident.
-  return Object.freeze({ defaults, carried, check, startSession, GATE_STATES });
+  return Object.freeze({
+    defaults, carried, check, startSession, GATE_STATES,
+    crossingState, place, trigger, step, loadDone, applyQualityWhenIdle,
+  });
 })();

@@ -6,7 +6,7 @@
 //   WATER_Y, CHUNK, VIEW_RADIUS, DAY_SKY_MAX_LIT,
 //   hash2, noise2, smoothstep, heightAt, terrainNormalAt,
 //   climateAt, surfaceAt, terrainColor, activatePlace, deactivatePlace,
-//   registerGenerator (test-only),
+//   registerGenerator (test-only), validatePlaceTerrain,
 //   MAX_CANOPY_R, getNearbyColliders, setTotemCollider, clearTotemCollider,
 //   scene, camera, renderer, sun, hemiLight,
 //   updateChunks, setQuality, getQuality,
@@ -195,6 +195,138 @@ function surfaceAt(x, z) {
   if (h > 6.5 && _surfClimate.snow > 0.2) return 'stone';
   return 'grass';
 }
+
+// ---------- place terrain validation (GDD world-terrain, Rule 10; Story 026) ----------
+
+/**
+ * Checks a whole place record (id, kind, built, terrain, mechanic?) against Rule 10 and returns a new array
+ * of {id, field, message}, the shape WorldDef.check() uses; [] means it passes. Reports every fault. Changes
+ * nothing in the record; the active place is put back even if a generator throws (the throw propagates).
+ * Not in this check (Story 029): the 64-point boot sample, the duplicate-land warning, spawn in a collider.
+ * Not thread-safe (it borrows the module's active place for a moment). Not for per-frame use.
+ * Example: validatePlaceTerrain({ id: 'a', built: true, terrain: { generator: 'nope' } })
+ *   -> [{ id: 'a', field: 'terrain.generator', message: 'terrain.generator "nope" is not a registry id' }]
+ */
+const validatePlaceTerrain = (() => {
+  const MIN_DRY_HEIGHT = 0.9; // spawn must be above this (Rule 10)
+  const MAX_TRAIL_SEGMENTS = 64;
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+  const fin = Number.isFinite; // false for "5" and null too, unlike the global isFinite
+  const show = (v) => (typeof v === 'string' ? '"' + v + '"' : String(v));
+
+  function checkParams(params, decl, bad) {
+    if (params === undefined) params = {};
+    if (!isObj(params)) return bad('terrain.params', 'terrain.params must be an object, found ' + show(params));
+    for (const name of Object.keys(decl)) {
+      const [min, max] = decl[name], v = has(params, name) ? params[name] : undefined;
+      if (!fin(v) || v < min || v > max) {
+        bad('terrain.params.' + name, 'terrain.params.' + name + ' must be a number from ' + min + ' to ' + max + ', found ' + show(v));
+      }
+    }
+    for (const name of Object.keys(params)) {
+      if (!has(decl, name)) bad('terrain.params.' + name, 'terrain.params.' + name + ' is not a parameter of this generator');
+    }
+  }
+
+  function checkAnchor(a, bad) {
+    if (a !== undefined && !(isObj(a) && fin(a.x) && fin(a.z))) {
+      bad('terrain.anchor', 'terrain.anchor needs finite x and z, found ' + show(isObj(a) ? a.x + ', ' + a.z : a));
+    }
+  }
+
+  // Judges dryness with the existing heightAt and surfaceAt by making the record's terrain active for a moment.
+  function checkSpawn(t, judge, bad) {
+    const s = t.spawn;
+    if (!(isObj(s) && fin(s.x) && fin(s.z))) return bad('terrain.spawn', 'terrain.spawn needs finite x and z');
+    if (!judge) return;
+    const saved = [_gen, _anchorX, _anchorZ, _params];
+    let h, surface;
+    try {
+      activatePlace(t);
+      h = heightAt(s.x, s.z);
+      surface = surfaceAt(s.x, s.z);
+    } finally {
+      [_gen, _anchorX, _anchorZ, _params] = saved;
+    }
+    if (!(h > MIN_DRY_HEIGHT && (surface === 'grass' || surface === 'sand'))) {
+      bad('terrain.spawn', 'terrain.spawn is not dry: height ' + h + ' (must be above ' + MIN_DRY_HEIGHT + '), surface ' + surface);
+    }
+  }
+
+  function checkCollider(c, at, bad) {
+    if (!isObj(c)) return bad(at, at + ' must be an object');
+    if (!(fin(c.r) && c.r > 0)) bad(at + '.r', at + '.r must be a finite number above 0, found ' + show(c.r));
+    for (const k of ['dx', 'dz']) if (!fin(c[k])) bad(at + '.' + k, at + '.' + k + ' must be finite, found ' + show(c[k]));
+    const hasTop = c.top !== undefined, hasTopY = c.topY !== undefined;
+    if (hasTop === hasTopY) {
+      bad(at + '.top', at + '.top: needs exactly one of top and topY, found ' + (hasTop ? 'both' : 'neither'));
+    } else {
+      const k = hasTop ? 'top' : 'topY';
+      if (!fin(c[k])) bad(at + '.' + k, at + '.' + k + ' must be finite, found ' + show(c[k]));
+    }
+    if (c.base !== undefined && c.base !== 'landmark' && c.base !== 'own') {
+      bad(at + '.base', at + '.base must be "landmark" or "own", found ' + show(c.base));
+    }
+    if (c.pad && c.standable !== true) bad(at + '.pad', at + '.pad needs standable to be true');
+  }
+
+  // Returns the set of usable landmark ids (for introAt).
+  function checkLandmarks(list, bad) {
+    const ids = new Set(), dup = new Set();
+    if (list === undefined) return ids;
+    if (!Array.isArray(list)) { bad('terrain.landmarks', 'terrain.landmarks must be a list'); return ids; }
+    list.forEach((l, i) => {
+      if (!isObj(l) || typeof l.id !== 'string' || l.id === '') {
+        return bad('terrain.landmarks[' + i + ']', 'terrain.landmarks[' + i + '] needs an object with a non-empty string id');
+      }
+      const id = l.id;
+      if (ids.has(id) && !dup.has(id)) { dup.add(id); bad(id + ' id', id + ' id is used by more than one landmark'); }
+      ids.add(id);
+      for (const k of ['x', 'z']) if (!fin(l[k])) bad(id + ' ' + k, id + ' ' + k + ' must be finite, found ' + show(l[k]));
+      if (!(fin(l.clear) && l.clear > 0)) bad(id + ' clear', id + ' clear must be a finite number above 0, found ' + show(l.clear));
+      if (l.colliders === undefined) return;
+      if (!Array.isArray(l.colliders)) return bad(id + ' colliders', id + ' colliders must be a list');
+      l.colliders.forEach((c, j) => checkCollider(c, id + ' colliders[' + j + ']', bad));
+    });
+    return ids;
+  }
+
+  function checkTrails(list, bad) {
+    if (list === undefined) return;
+    if (!Array.isArray(list)) return bad('terrain.trails', 'terrain.trails must be a list');
+    let segments = 0;
+    list.forEach((tr, i) => {
+      const ok = Array.isArray(tr) && tr.length >= 2 &&
+        tr.every((p) => Array.isArray(p) && p.length === 2 && fin(p[0]) && fin(p[1]));
+      if (!ok) bad('terrain.trails[' + i + ']', 'terrain.trails[' + i + '] needs at least 2 points, each a pair of finite numbers');
+      if (Array.isArray(tr) && tr.length >= 2) segments += tr.length - 1;
+    });
+    if (segments > MAX_TRAIL_SEGMENTS) {
+      bad('terrain.trails', 'terrain.trails has ' + segments + ' segments in total, at most ' + MAX_TRAIL_SEGMENTS + ' allowed');
+    }
+  }
+
+  return function validatePlaceTerrain(record) {
+    const errs = [];
+    if (record.built !== true) return errs;
+    const bad = (field, message) => errs.push({ id: record.id, field, message });
+    const t = record.terrain;
+    if (!isObj(t)) { bad('terrain', 'terrain must be an object, found ' + show(t)); return errs; }
+    const genOk = typeof t.generator === 'string' && has(GENERATORS, t.generator);
+    if (genOk) checkParams(t.params, GENERATORS[t.generator].params, bad);
+    else bad('terrain.generator', 'terrain.generator ' + show(t.generator) + ' is not a registry id');
+    checkAnchor(t.anchor, bad);
+    checkSpawn(t, errs.length === 0, bad); // dry only when generator, params and anchor all passed
+    const ids = checkLandmarks(t.landmarks, bad);
+    checkTrails(t.trails, bad);
+    const m = record.mechanic;
+    if (isObj(m) && m.introAt !== undefined && !ids.has(m.introAt)) {
+      bad('mechanic.introAt', 'mechanic.introAt ' + show(m.introAt) + ' is not a landmark id');
+    }
+    return errs;
+  };
+})();
 
 // ---------- spatial collider grid ----------
 
