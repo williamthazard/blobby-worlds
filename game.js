@@ -23,6 +23,8 @@ if (placeReload) {
   document.body.appendChild(note);
   throw new Error('game.js stopped: the game could not load.');
 }
+// The hub's buildings are solid only while it is the active place.
+activatePlace(PLACE_RECORDS.find((r) => r.kind === 'hub').terrain);
 
 // ---------- 1. Species & Constants ----------
 

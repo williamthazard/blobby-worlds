@@ -151,6 +151,16 @@ test('Land and state: validatePlaceTerrain returns no errors for the hub, and th
   assert.equal(HG.gateState('sunlit-ruins', PLACES, {}, new Set(), {}), 'comingSoon');
 });
 
+// Story 030, AC 25: the hub's solid shapes are place data. The clearings world.js keeps free of trees and rocks
+// today, for Stories 125 and 127; any other landmark clears only its own largest shape.
+const CLEARINGS = { 'star-sanctuary': 12, 'sun-dial-obelisk': 9, 'great-tree': 10, 'tidecallers-arch': 9, 'sun-gate': 10, 'summit-star-spire': 10 };
+test("Story 030 AC25: the hub's landmarks have unique ids, today's clearings and 88 shapes in all", () => {
+  const list = HUB.terrain.landmarks;
+  assert.equal(new Set(list.map((l) => l.id)).size, list.length);
+  for (const l of list) assert.equal(l.clear, CLEARINGS[l.id] ?? Math.max(...l.colliders.map((c) => c.r)), l.id);
+  assert.equal(list.reduce((n, l) => n + l.colliders.length, 0), 88);
+});
+
 test('AC 24: at 0 lit the sky is exactly night, and at 16 lit exactly day', () => {
   const at0 = skyAt(WD.progress(0, 16));
   assert.deepEqual({ top: at0.top, middle: at0.middle, horizon: at0.horizon, sun: at0.sun, hemisphere: at0.hemisphere }, NIGHT);

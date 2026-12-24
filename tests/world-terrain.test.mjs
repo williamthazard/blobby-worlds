@@ -628,3 +628,203 @@ test("AC10: today's own land (archipelago-v1 with Regions, spawn at (0, 0)) pass
   const record = { id: 'today', kind: 'world', built: true, terrain: { generator: 'archipelago-v1', spawn: { x: 0, z: 0 } } };
   assert.deepEqual([...W.validatePlaceTerrain(record)], []);
 });
+
+// ---------- Story 030: landmark shapes come from the active place's data ----------
+
+// Land that rises along x, so the height at a landmark and under one of its shapes differ.
+const GEN_RISE = { params: {}, heightAt: (x) => 3 + 0.1 * x, climateAt: GEN_A.climateAt };
+const PEAK = (colliders) => ({ generator: 'rise', landmarks: [{ id: 'peak', x: 100, z: 0, clear: 1, colliders }] });
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+function onSlope(W, colliders) {
+  W.registerGenerator('rise', GEN_RISE);
+  W.activatePlace(PEAK(colliders));
+  return W;
+}
+
+// Story 030, AC 25: found at 12 <= 12.2, not at 12.3 > 12.2, with no chunks.
+test('Story 030 AC25: a landmark shape is returned at distance 12 and not at 12.3 with no chunks built', () => {
+  const W = onSlope(loadMath(false), [{ dx: 0, dz: 0, r: 11.2, top: 5 }]);
+  const hit = W.getNearbyColliders(88, 0, 1, []);
+  assert.deepEqual(plain(hit), [{ x: 100, z: 0, r: 11.2, topY: GEN_RISE.heightAt(100) + 5, standable: false, pad: false }]);
+  assert.equal(W.getNearbyColliders(87.7, 0, 1, []).length, 0);
+});
+
+// Story 030, AC 25: top, base own and an absolute topY.
+test('Story 030 AC25: top is measured at the landmark, base own under the shape, and topY is taken as given', () => {
+  const W = onSlope(loadMath(false), [
+    { dx: 3, dz: 0, r: 1, top: 2 },
+    { dx: 3, dz: 0, r: 1, top: 2, base: 'own', standable: true, pad: true },
+    { dx: 3, dz: 0, r: 1, topY: 1.15 },
+  ]);
+  const got = W.getNearbyColliders(103, 0, 1, []);
+  assert.deepEqual([...got].map((c) => c.topY), [GEN_RISE.heightAt(100) + 2, GEN_RISE.heightAt(103) + 2, 1.15]);
+  assert.deepEqual([...got].map((c) => [c.x, c.standable, c.pad]), [[103, false, false], [103, true, true], [103, false, false]]);
+});
+
+// GDD Rule 5: positions are place-local, heights come from the anchored land, topY 0 is sea level, a touch counts.
+test('Story 030 AC25: an anchored place stands its shapes on the anchored land, and a shape that only touches is returned', () => {
+  const W = loadMath(false);
+  W.registerGenerator('rise', GEN_RISE);
+  const colliders = [{ dx: 3, dz: 0, r: 11, top: 2 }, { dx: 3, dz: 0, r: 11, top: 2, base: 'own' }, { dx: 3, dz: 0, r: 11, topY: 0 }];
+  W.activatePlace({ ...PEAK(colliders), anchor: { x: 50, z: -20 } });
+  const got = [...W.getNearbyColliders(91, 0, 1, [])]; // 12 away, exactly r + radius
+  assert.deepEqual(got.map((c) => [c.x, c.z, c.topY]), [[103, 0, GEN_RISE.heightAt(150) + 2], [103, 0, GEN_RISE.heightAt(153) + 2], [103, 0, 0]]);
+});
+
+// Story 030, AC 25: the shape does not stream out with the chunks.
+test('Story 030 AC25: after 49 chunks are built and all disposed, the same one record is still returned', () => {
+  const W = onSlope(loadFull(), [{ dx: 0, dz: 0, r: 11.2, top: 5 }]);
+  const before = W.getNearbyColliders(88, 0, 1, []);
+  for (let i = 0; i < 80; i++) W.updateChunks(100, 0);
+  assert.equal(W.chunks.size, 49);
+  const oldKeys = [...W.chunks.keys()];
+  for (let i = 0; i < 80; i++) W.updateChunks(100000, 0);
+  assert.deepEqual(oldKeys.filter((k) => W.chunks.has(k)), []);
+  const after = W.getNearbyColliders(88, 0, 1, []);
+  assert.equal(after.length, 1);
+  assert.equal(after[0], before[0]);
+});
+
+// Story 030, AC 22: finite queries and exactly the landmark and totem records with no chunks; scatter once built.
+test('Story 030 AC22: with no chunks the landmark and totem records are returned, and scatter too once the chunk builds', () => {
+  const W = loadFull();
+  W.registerGenerator('test-forest', {
+    params: {},
+    heightAt: () => 3,
+    climateAt: (x, z, out) => { if (!out) out = {}; out.desert = 0; out.snow = 0; out.forest = 1; out.meadow = 0; return out; },
+  });
+  W.activatePlace({ generator: 'test-forest', landmarks: [{ id: 'a', x: 64, z: 96, clear: 1, colliders: [{ dx: 0, dz: 0, r: 1, top: 2 }] }] });
+  W.setTotemCollider(65.5, 96);
+  assert.equal(W.chunks.size, 0);
+  assert.ok(Number.isFinite(W.heightAt(64, 96)));
+  assert.ok(['water', 'stone', 'snow', 'sand', 'grass'].includes(W.surfaceAt(64, 96)));
+  const bare = W.getNearbyColliders(64, 96, 1, []);
+  assert.deepEqual([...bare].map((c) => [c.x, c.z, c.r]).sort(), [[64, 96, 1], [65.5, 96, 0.9]]);
+  for (let i = 0; i < 80; i++) W.updateChunks(64, 96);
+  const full = W.getNearbyColliders(64, 96, 16, []);
+  assert.ok(bare.every((c) => full.includes(c)));
+  assert.ok(full.length > 2, 'scatter records came too: ' + full.length);
+});
+
+// Story 030, AC 25 edges: chunk borders, and which shapes are there as places come and go.
+test('Story 030 AC25: a shape on a chunk border is found from both sides', () => {
+  const W = loadMath(false);
+  W.activatePlace({ generator: 'archipelago-v1', landmarks: [{ id: 'a', x: 16, z: 16, clear: 1, colliders: [{ dx: 0, dz: 0, r: 0.5, topY: 1 }] }] });
+  for (const [x, z] of [[15.6, 16], [16.4, 16], [16, 15.6], [16, 16.4]]) {
+    assert.equal(W.getNearbyColliders(x, z, 0.1, []).length, 1, x + ', ' + z);
+  }
+});
+
+test('Story 030 AC25: no place gives no shapes, a second place replaces the first and deactivating removes them', () => {
+  const W = loadMath(false);
+  const all = () => [...W.getNearbyColliders(0, 0, 1000, [])].map((c) => c.x);
+  const place = (x) => ({ generator: 'archipelago-v1', landmarks: [{ id: 'a', x, z: 0, clear: 1, colliders: [{ dx: 0, dz: 0, r: 1, topY: 1 }] }] });
+  assert.deepEqual(all(), []);
+  W.activatePlace(place(5));
+  assert.deepEqual(all(), [5]);
+  W.activatePlace(place(9));
+  assert.deepEqual(all(), [9]);
+  W.activatePlace({ generator: 'archipelago-v1' });
+  assert.deepEqual(all(), [], 'a place without landmarks has none');
+  W.activatePlace(place(5));
+  W.deactivatePlace();
+  assert.deepEqual(all(), []);
+});
+
+test('Story 030 AC25: a deep-frozen place activates and is left unchanged', () => {
+  const W = loadMath(false);
+  const deepFreeze = (o) => {
+    if (o && typeof o === 'object') Object.values(o).forEach(deepFreeze);
+    return Object.freeze(o);
+  };
+  W.registerGenerator('rise', GEN_RISE);
+  const place = deepFreeze(PEAK([{ dx: 0, dz: 0, r: 1, top: 2 }]));
+  const copy = JSON.stringify(place);
+  W.activatePlace(place);
+  assert.equal(W.getNearbyColliders(100, 0, 1, []).length, 1);
+  assert.equal(JSON.stringify(place), copy);
+});
+
+// Story 030, note "Trap": judging the spawn must not read or disturb landmark shapes.
+test('Story 030 trap: a hub with broken landmarks is reported by field and nothing throws', () => {
+  const W = loadV();
+  const rows = [
+    ['nope', 'terrain.landmarks'],
+    [[null], 'terrain.landmarks[0]'],
+    [[landmark([null])], 'ridge colliders[0]'],
+    [[landmark('nope')], 'ridge colliders'],
+  ];
+  for (const [landmarks, field] of rows) expectOne(W, rec({ landmarks }, { kind: 'hub' }), field, field, field);
+});
+
+test('Story 030 trap: validating a record leaves the active shapes as they were, also when a generator throws', () => {
+  const W = loadV();
+  W.registerGenerator('boom', { params: {}, heightAt() { throw new Error('boom'); }, climateAt: GEN_A.climateAt });
+  W.activatePlace(rec({ landmarks: [landmark([goodCollider])] }).terrain);
+  const before = [...W.getNearbyColliders(1, 1, 1, [])];
+  assert.equal(before.length, 1);
+  const same = (label) => {
+    const now = [...W.getNearbyColliders(1, 1, 1, [])];
+    assert.equal(now.length, 1, label);
+    assert.equal(now[0], before[0], label);
+  };
+  W.validatePlaceTerrain(rec({ landmarks: [landmark([{ ...goodCollider, dx: 9 }])] }));
+  same('after a passing record');
+  assert.throws(() => W.validatePlaceTerrain(rec({ generator: 'boom', params: {} })), /boom/);
+  same('after a generator that throws');
+});
+
+// Story 030, AC 25 port: every shape regions.js made before this story, [x, z, r, topY, standable, pad] in call
+// order, recorded from the game at that time. Never regenerate these from the current code.
+const BEFORE_030 = [
+  [0, 0, 7.35, 6.269826, 1, 1], [0, 0, 4.65, 6.299826, 1, 1], [-3.6, -7.8, 0.68, 11.269826, 1, 0],
+  [3.6, -7.8, 0.68, 11.269826, 1, 0], [-4.8, -11, 0.85, 7.611575, 1, 0], [4.8, -11, 0.85, 7.667765, 1, 0],
+  [50, -9.1, 0.68, 9.326903, 1, 0], [50, -2.9, 0.68, 9.326903, 1, 0], [54, -14, 0.68, 10.503617, 1, 0],
+  [54, -2, 0.68, 8.996972, 1, 0], [60, -15, 0.68, 11.004218, 1, 0], [60, -3, 0.68, 10.506054, 1, 0],
+  [66, -18, 0.68, 11.448168, 1, 0], [66, -2, 0.68, 8.141737, 1, 0], [74, -17, 0.68, 10.677818, 1, 0],
+  [74, -3, 0.68, 11.021892, 1, 0], [70, -10, 3.6, 6.080403, 1, 0], [70, -10, 1.35, 19.430403, 0, 0],
+  [64.030014, -76.456775, 1.15, 15.8, 0, 0], [60.03591, -76.3737, 1.15, 15.8, 0, 0], [60.063532, -79.659094, 1.15, 15.8, 0, 0],
+  [64.055674, -79.508875, 1.15, 15.8, 0, 0], [52.5, -72.5, 0.68, 8.888695, 1, 0], [65.5, -66.5, 0.68, 8.960791, 1, 0],
+  [36, 60, 1.85, 1.15, 1, 0], [34, 63.2, 1.85, 1.15, 1, 0], [32, 66.4, 1.85, 1.15, 1, 0],
+  [30, 69.6, 1.85, 1.15, 1, 0], [28, 72.8, 1.85, 1.15, 1, 0], [26, 76, 1.85, 1.15, 1, 0],
+  [64, 70, 4.4, 12.03374, 1, 0], [61, 68.8, 0.68, 17.40374, 1, 0], [67, 71.2, 0.68, 17.40374, 1, 0],
+  [64, 70, 0.85, 13.33374, 1, 0], [-66, -23.5, 2.3, 14.636966, 0, 0], [-66, -4.5, 2.3, 14.636966, 0, 0],
+  [-88, -19.5, 1.45, 12.81894, 0, 0], [-88, -8.5, 1.45, 12.81894, 0, 0], [-78.5, -19.8, 0.52, 7.755525, 0, 0],
+  [-69.6, -18.5, 0.52, 7.650134, 0, 0], [-80.8, -9.2, 0.52, 7.259502, 0, 0], [-70, -9, 0.52, 7.652653, 0, 0],
+  [-73, -19.8, 0.62, 5.778322, 0, 0], [-74.2, -8.2, 0.62, 4.941592, 0, 0], [-81.2, -18.6, 0.62, 7.107652, 0, 0],
+  [-60, -76, 2, 16.873205, 1, 0], [-61.25, -77.75, 2, 17.929777, 1, 0], [-62.5, -79.5, 2, 18.949418, 1, 0],
+  [-63.75, -81.25, 2, 19.646619, 1, 0], [-65, -83, 2, 19.668418, 1, 0], [-54.5, -75.5, 0.68, 16.267623, 1, 0],
+  [-63.5, -70.5, 0.68, 17.1899, 1, 0], [-61.8, -84.2, 0.68, 24.126181, 1, 0], [-73, -82, 0.68, 24.084348, 1, 0],
+  [-68, -88, 4.8, 20.15, 1, 0], [-68, -88, 1.5, 36.6, 0, 0], [-19.5, 62, 0.68, -3.973514, 1, 0],
+  [-8.5, 62, 0.68, -4.022051, 1, 0], [-19.5, 68, 0.68, -4.532598, 1, 0], [-8.5, 68, 0.68, -4.514481, 1, 0],
+  [-19.5, 74, 0.68, -4.353492, 1, 0], [-8.5, 74, 0.68, -4.302058, 1, 0], [-19.5, 80, 0.68, -4.409077, 1, 0],
+  [-8.5, 80, 0.68, -4.367983, 1, 0], [-19.5, 86, 0.68, -4.617451, 1, 0], [-8.5, 86, 0.68, -4.615116, 1, 0],
+  [-24, 72, 0.68, -8.317657, 1, 0], [-4, 76, 0.68, -8.701776, 1, 0], [-25, 84, 0.68, -8.066103, 1, 0],
+  [-3, 88, 0.68, -8.575384, 1, 0], [-14, 94, 11.2, -10.45, 1, 0], [-14, 94, 8.4, -9.35, 1, 0],
+  [-14, 94, 5.8, -8.35, 1, 0], [-14, 97.6, 0.92, -6.9, 1, 0], [-6.8, 94, 0.62, -3.7, 1, 0],
+  [-8.908831, 99.091169, 0.62, -3.7, 1, 0], [-14, 101.2, 0.62, -3.7, 1, 0], [-19.091169, 99.091169, 0.62, -3.7, 1, 0],
+  [-21.2, 94, 0.62, -3.7, 1, 0], [-19.091169, 88.908831, 0.62, -3.7, 1, 0], [-14, 86.8, 0.62, -3.7, 1, 0],
+  [-8.908831, 88.908831, 0.62, -3.7, 1, 0], [82, 4, 0.95, 6.401005, 1, 0], [78, -94, 0.95, 7.755886, 1, 0],
+  [74, 52, 0.95, 6.663817, 1, 0], [-98, -28, 0.95, 12.266448, 1, 0], [-48, -78, 0.95, 12.92, 1, 0],
+  [-32, 92, 0.95, -9.96778, 1, 0],
+];
+
+test("Story 030 AC25 port: the hub's shapes match all 88 recorded before the story, in the same order", () => {
+  const code = ['regions.js', 'world.js', 'places.js'].map((f) => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8')).join('\n');
+  const sandbox = { Math, Map, Set, Array, Float32Array, Uint16Array, console, __WORLD_MATH_ONLY__: true };
+  vm.runInNewContext(code + "\nactivatePlace(PLACES.find((r) => r.kind === 'hub').terrain);\nthis.__got = getNearbyColliders(0, 0, 1000, []);", sandbox);
+  const got = [...sandbox.__got];
+  assert.equal(BEFORE_030.length, 88);
+  assert.equal(got.length, 88);
+  const matches = (c, [x, z, r, topY, standable, pad]) =>
+    Math.abs(c.x - x) <= 0.001 && Math.abs(c.z - z) <= 0.001 && Math.abs(c.r - r) <= 0.001 &&
+    Math.abs(c.topY - topY) <= 0.001 && c.standable === !!standable && c.pad === !!pad;
+  const unused = new Set(got);
+  for (const row of BEFORE_030) {
+    const hit = [...unused].find((c) => matches(c, row));
+    assert.ok(hit, 'no shape for ' + row);
+    unused.delete(hit);
+  }
+  BEFORE_030.forEach((row, i) => assert.ok(matches(got[i], row), 'shape ' + i + ' is ' + JSON.stringify(got[i]) + ', was ' + row));
+});

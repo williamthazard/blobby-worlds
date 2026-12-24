@@ -841,6 +841,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   let skyProgress = 0;
   let totemCol = null;
   let colliders = [];
+  let activated = null;
   const mockScene = fullWorld ? null : new THREE.Scene();
   const mockCamera = fullWorld ? null : new THREE.PerspectiveCamera();
   const mockRenderer = fullWorld ? null : new THREE.WebGLRenderer();
@@ -920,6 +921,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
       DAY_SKY_MAX_LIT: 8,
       heightAt: () => 2.0,
       validatePlaceTerrain: LAND.check,
+      activatePlace: (terrain) => { activated = terrain; },
       terrainNormalAt: (_x, _z, out) => {
         const o = out || {};
         o.x = 0; o.y = 1; o.z = 0;
@@ -990,6 +992,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
     THREE,
     rafQueue,
     getTotemCol: () => totemCol,
+    getActivated: () => activated,
     setColliders: (c) => { colliders = c; },
     getQualityState: () => (fullWorld ? dbg.getQuality() : quality),
     getSkyProgress: () => skyProgress,
@@ -1099,6 +1102,29 @@ test('shipped records: the page starts with no console error and no reload line'
   assert.equal(run.alerts.length, 0);
   assert.notEqual(run.doc.getElementById('bootNote').removed, true);
   assert.ok(run.rafQueue.length > 0, 'the frame loop started');
+});
+
+// Story 030, note "Switched on at start": the hub's terrain is active once game.js has started.
+test('Story 030 start: after game.js starts, all 88 hub shapes are found', () => {
+  const { dbg } = loadGameHarness({ fullWorld: true });
+  const found = dbg.getNearbyColliders(0, 0, 200, []);
+  const shapes = vm.runInNewContext(PLACES_CODE + '\nPLACES[0].terrain.landmarks', {})
+    .flatMap((l) => l.colliders.map((c) => [l.x + c.dx, l.z + c.dz, c.r]));
+  assert.equal(shapes.length, 88);
+  for (const [x, z, r] of shapes) {
+    assert.ok(found.some((c) => Math.abs(c.x - x) < 1e-6 && Math.abs(c.z - z) < 1e-6 && c.r === r), 'missing shape at ' + x + ', ' + z);
+  }
+});
+
+test('Story 030 start: game.js activates the terrain of the hub record that boot returned, not the PLACES global', () => {
+  const marked = PLACES_CODE + `
+const realBoot = WorldDef.boot;
+WorldDef.boot = (records, opts) => {
+  const r = realBoot(records, opts);
+  return { ...r, records: r.records.map((x) => (x.kind === 'hub' ? { ...x, terrain: { ...x.terrain, fromBoot: true } } : x)) };
+};`;
+  const { getActivated } = loadGameHarness({ placesCode: marked });
+  assert.equal(getActivated()?.fromBoot, true);
 });
 
 test('hub spawn in the sea, shipped: one reload line, one log line naming terrain.spawn, nothing else starts', () => {

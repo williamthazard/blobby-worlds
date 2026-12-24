@@ -82,7 +82,7 @@ function archipelagoHeightAt(x, z) {
 // ---------- generator registry & active place (GDD world-terrain, Core Rules 1-3) ----------
 
 // archipelago-v1: the first registry entry. It declares no params. Its Regions elevation and climate
-// mods move with the anchor, but Regions trails, colliders and landmarks are in world coordinates, so
+// mods move with the anchor, but Regions trails and landmark meshes are in world coordinates, so
 // it lines up only at anchor (0, 0) until those move into place data (GDD Open Questions 2 and 4).
 const ARCHIPELAGO_V1 = { params: {}, heightAt: archipelagoHeightAt, climateAt: archipelagoClimateAt };
 // generatorId -> { params, heightAt(x, z, params), climateAt(x, z, out, params) }. Entries are code.
@@ -94,6 +94,8 @@ let _gen = ARCHIPELAGO_V1;
 let _anchorX = 0;
 let _anchorZ = 0;
 let _params = ARCHIPELAGO_V1.params;
+// The active place's solid shapes, built at activation. Replaced, never emptied in place.
+let _landmarkShapes = [];
 
 /**
  * Height of the active place at place-local (x, z): its generator at (x + anchor.x, z + anchor.z).
@@ -104,10 +106,13 @@ function heightAt(x, z) {
 }
 
 /**
- * Makes `place` the active place. `place` is a terrain block: {generator: id, anchor?: {x, z}, params?: {}}.
- * A missing anchor is {0, 0}; missing params are {}. Returns nothing.
+ * Makes `place` the active place. `place` is a terrain block: {generator: id, anchor?: {x, z}, params?: {},
+ * landmarks?: [{x, z, colliders?}]}. A missing anchor is {0, 0}; missing params are {}. The landmarks'
+ * solid shapes are evaluated now, on the new land; `place` is not written to. Returns nothing.
  * Throws if `generator` is not a registry id; the active place is left unchanged. Validation of the
- * rest of the record is Stories 026 and 029.
+ * rest of the record is Stories 026 and 029, so a broken landmark must not reach this call.
+ * Example: activatePlace({ generator: 'archipelago-v1',
+ *   landmarks: [{ id: 'post', x: 4, z: 0, clear: 1, colliders: [{ dx: 0, dz: 0, r: 1, top: 2 }] }] })
  */
 function activatePlace(place) {
   const id = place ? place.generator : undefined;
@@ -119,17 +124,29 @@ function activatePlace(place) {
   _anchorX = anchor ? anchor.x : 0;
   _anchorZ = anchor ? anchor.z : 0;
   _params = place.params || {};
+  const shapes = [];
+  for (const l of place.landmarks || []) {
+    for (const c of l.colliders || []) {
+      const x = l.x + c.dx;
+      const z = l.z + c.dz;
+      const topY = c.topY !== undefined ? c.topY : c.top + (c.base === 'own' ? heightAt(x, z) : heightAt(l.x, l.z));
+      shapes.push({ x, z, r: c.r, topY, standable: !!c.standable, pad: !!c.pad });
+    }
+  }
+  _landmarkShapes = shapes;
 }
 
 /**
- * Ends the active place and falls back to the default (archipelago-v1 at anchor (0, 0)).
- * Safe when no place is active. Returns nothing.
+ * Ends the active place and falls back to the default (archipelago-v1 at anchor (0, 0)) with no
+ * landmark shapes. Safe when no place is active. Returns nothing.
+ * Example: deactivatePlace()
  */
 function deactivatePlace() {
   _gen = ARCHIPELAGO_V1;
   _anchorX = 0;
   _anchorZ = 0;
   _params = ARCHIPELAGO_V1.params;
+  _landmarkShapes = [];
 }
 
 /**
@@ -240,14 +257,14 @@ const validatePlaceTerrain = (() => {
     const s = t.spawn;
     if (!(isObj(s) && fin(s.x) && fin(s.z))) return bad('terrain.spawn', 'terrain.spawn needs finite x and z');
     if (!judge) return;
-    const saved = [_gen, _anchorX, _anchorZ, _params];
+    const saved = [_gen, _anchorX, _anchorZ, _params, _landmarkShapes];
     let h, surface;
     try {
-      activatePlace(t);
+      activatePlace({ ...t, landmarks: undefined }); // not checked yet, and not needed for the land
       h = heightAt(s.x, s.z);
       surface = surfaceAt(s.x, s.z);
     } finally {
-      [_gen, _anchorX, _anchorZ, _params] = saved;
+      [_gen, _anchorX, _anchorZ, _params, _landmarkShapes] = saved;
     }
     if (!(h > MIN_DRY_HEIGHT && (surface === 'grass' || surface === 'sand'))) {
       bad('terrain.spawn', 'terrain.spawn is not dry: height ' + h + ' (must be above ' + MIN_DRY_HEIGHT + '), surface ' + surface);
@@ -351,6 +368,12 @@ function clearTotemCollider() {
   _hasTotemCollider = false;
 }
 
+/**
+ * Every solid shape whose circle overlaps or touches the circle (x, z, radius): built chunks' scatter,
+ * the totem, then the active place's landmark shapes, which do not depend on chunks. Empties, fills and
+ * returns `out` (a new array if omitted). Records are shared: treat them as read-only.
+ * Example: getNearbyColliders(P.x, P.z, 1.2, buf)
+ */
 function getNearbyColliders(x, z, radius, out) {
   if (!out) out = [];
   out.length = 0;
@@ -386,8 +409,14 @@ function getNearbyColliders(x, z, radius, out) {
     }
   }
 
-  if (typeof Regions !== 'undefined' && typeof Regions.getNearbyColliders === 'function') {
-    Regions.getNearbyColliders(x, z, radius, out);
+  for (let i = 0; i < _landmarkShapes.length; i++) {
+    const c = _landmarkShapes[i];
+    const dx = c.x - x;
+    const dz = c.z - z;
+    const limit = radius + c.r;
+    if (dx * dx + dz * dz <= limit * limit) {
+      out.push(c);
+    }
   }
 
   return out;

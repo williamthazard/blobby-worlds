@@ -184,6 +184,18 @@ function loadRegions(withThree = false, extraOpts = {}) {
   };
 }
 
+// The solid shapes live in the hub's place data (Story 030): the real land with the hub active.
+function loadHubLand() {
+  const code = ['regions.js', 'world.js', 'places.js'].map((f) => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8')).join('\n');
+  const sandbox = { Math, Map, Set, Array, Float32Array, Uint16Array, console, __WORLD_MATH_ONLY__: true };
+  vm.runInNewContext(
+    code + "\nactivatePlace(PLACES.find((r) => r.kind === 'hub').terrain);\nthis.__W = { heightAt, getNearbyColliders };",
+    sandbox
+  );
+  return sandbox.__W;
+}
+const HUB_LAND = loadHubLand();
+
 test('Regions defines 7 named anchored regions, 8 guided totems, Tidecaller Pearl, and 6 secret shrines', () => {
   const { Regions: R } = loadRegions(false);
   assert.equal(R.LIST.length, 7, 'Must define Star Sanctuary + 6 distinct regions');
@@ -275,20 +287,20 @@ test('Regions.buildWorldLandmarks builds skyline landmarks, Sunken City, relic, 
   assert.ok(built.animated.length >= 4, 'Landmarks should include animated crystals/rings/lanterns');
 
   // Verify height-aware standable colliders exist on wooden pier and Sunken Star-Temple
-  const pierCols = R.getNearbyColliders(36, 65, 8, []);
+  const pierCols = HUB_LAND.getNearbyColliders(36, 65, 8, []);
   assert.ok(
     pierCols.some(c => c.standable && c.topY > 0.5 && c.topY < 2.0),
     'Wooden pier on Twilight Basalt Coast must register standable deck colliders'
   );
-  const templeCols = R.getNearbyColliders(-14, 94, 14, []);
+  const templeCols = HUB_LAND.getNearbyColliders(-14, 94, 14, []);
   assert.ok(
     templeCols.some(c => c.standable && c.topY < -5.0),
     'Sunken Star-Temple must register submerged standable terrace colliders'
   );
 
   // Verify Star Sanctuary starting pad registers standable floor pads so Starkeeper boots sit ON TOP of the dais!
-  const sancCols = R.getNearbyColliders(0, 2.5, 1, []);
-  const hSanc = hFn(0, 0);
+  const sancCols = HUB_LAND.getNearbyColliders(0, 2.5, 1, []);
+  const hSanc = HUB_LAND.heightAt(0, 0);
   assert.ok(
     sancCols.some(c => c.standable && c.pad && Math.abs(c.topY - (hSanc + 0.10)) < 0.01),
     'Star Sanctuary inner compass dais must register standable floor pad collider at hSanc + 0.10'
@@ -399,12 +411,12 @@ test('Sub-Project 4 landmarks: botanical Hollow Great-Tree canopy, underwater ca
   }
 
   // 4. Preserve ALL existing standable colliders & ring clearances
-  const pierCols = R.getNearbyColliders(36, 65, 8, []);
+  const pierCols = HUB_LAND.getNearbyColliders(36, 65, 8, []);
   assert.ok(pierCols.some((c) => c.standable && c.topY > 0.5 && c.topY < 2.0));
-  const templeCols = R.getNearbyColliders(-14, 94, 14, []);
+  const templeCols = HUB_LAND.getNearbyColliders(-14, 94, 14, []);
   assert.ok(templeCols.some((c) => c.standable && c.topY < -5.0));
-  const sancCols = R.getNearbyColliders(0, 2.5, 1, []);
-  const hSanc = hFn(0, 0);
+  const sancCols = HUB_LAND.getNearbyColliders(0, 2.5, 1, []);
+  const hSanc = HUB_LAND.heightAt(0, 0);
   assert.ok(sancCols.some((c) => c.standable && c.pad && Math.abs(c.topY - (hSanc + 0.10)) < 0.01));
 
   const obRings = built.animated.filter((a) => a.kind === 'ring' && Math.hypot(a.mesh.position.x - 70, a.mesh.position.z + 10) < 1);
@@ -448,7 +460,7 @@ test('Sub-Project 4 landmarks: botanical Hollow Great-Tree canopy, underwater ca
 
   // 5b. Sunken Star-Temple altar pedestal (templePedH) must clear Totem 5 (-14, 94) and register a standable collider
   const totem5 = R.TOTEM_ROUTE[4];
-  const hTemple = hFn(totem5.x, totem5.z);
+  const hTemple = HUB_LAND.heightAt(totem5.x, totem5.z);
   const templeAltars = sunkenSwaps.filter(
     (s) => s.key === 'shrine_pedestal' && Math.hypot(s.holder.position.x - totem5.x, s.holder.position.z - totem5.z) < 6.0
   );
@@ -459,7 +471,7 @@ test('Sub-Project 4 landmarks: botanical Hollow Great-Tree canopy, underwater ca
     distToTotem5 >= 2.8 && distToTotem5 <= 4.5,
     `Sunken Star-Temple altar pedestal must be clear of Totem 5 (>=2.8u) and inside upper terrace (<=4.5u), got ${distToTotem5.toFixed(2)}`
   );
-  const altarCols = R.getNearbyColliders(altarPos.x, altarPos.z, 0.5, []);
+  const altarCols = HUB_LAND.getNearbyColliders(altarPos.x, altarPos.z, 0.5, []);
   assert.ok(
     altarCols.some((c) => c.standable && Math.abs(c.topY - (hTemple + 3.15 + 1.45)) < 0.05),
     'Sunken Star-Temple flanking altar pedestal must register a standable collider on top of its pedestal'

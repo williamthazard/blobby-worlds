@@ -28,7 +28,142 @@ const PLACES = [
       fast: { nearBase: 26, nearOpen: 6, farBase: 78, farOpen: 20 },
     },
     motif: ['lantern-ring'],
-    terrain: { generator: 'archipelago-v1', spawn: { x: 0, z: 2.5 } },
+    terrain: {
+      generator: 'archipelago-v1',
+      spawn: { x: 0, z: 2.5 },
+      // The solid shapes of the buildings regions.js draws: keep the positions in step with its meshes.
+      landmarks: [
+        { id: 'star-sanctuary', x: 0, z: 0, clear: 12, colliders: [
+          // dais
+          { dx: 0, dz: 0, r: 7.35, top: 0.07, standable: true, pad: true },
+          { dx: 0, dz: 0, r: 4.65, top: 0.1, standable: true, pad: true },
+          // north arch posts
+          { dx: -3.6, dz: -7.8, r: 0.68, top: 5.07, standable: true },
+          { dx: 3.6, dz: -7.8, r: 0.68, top: 5.07, standable: true },
+          // lantern pedestals
+          { dx: -4.8, dz: -11, r: 0.85, top: 1.55, base: 'own', standable: true },
+          { dx: 4.8, dz: -11, r: 0.85, top: 1.55, base: 'own', standable: true },
+        ] },
+        { id: 'ruins-gate', x: 50, z: -6, clear: 0.68, colliders: [
+          { dx: 0, dz: -3.1, r: 0.68, top: 4, standable: true },
+          { dx: 0, dz: 3.1, r: 0.68, top: 4, standable: true },
+        ] },
+        { id: 'sun-dial-obelisk', x: 70, z: -10, clear: 9, colliders: [
+          // colonnade
+          { dx: -16, dz: -4, r: 0.68, top: 5.27, base: 'own', standable: true },
+          { dx: -16, dz: 8, r: 0.68, top: 3.87, base: 'own', standable: true },
+          { dx: -10, dz: -5, r: 0.68, top: 5.87, base: 'own', standable: true },
+          { dx: -10, dz: 7, r: 0.68, top: 5.47, base: 'own', standable: true },
+          { dx: -4, dz: -8, r: 0.68, top: 6.27, base: 'own', standable: true },
+          { dx: -4, dz: 8, r: 0.68, top: 3.07, base: 'own', standable: true },
+          { dx: 4, dz: -7, r: 0.68, top: 5.47, base: 'own', standable: true },
+          { dx: 4, dz: 7, r: 0.68, top: 5.87, base: 'own', standable: true },
+          // obelisk
+          { dx: 0, dz: 0, r: 3.6, top: 0.85, standable: true },
+          { dx: 0, dz: 0, r: 1.35, top: 14.2 },
+        ] },
+        { id: 'great-tree', x: 62, z: -78, clear: 10, colliders: [
+          // roots
+          { dx: 2.030014, dz: 1.543225, r: 1.15, top: 8.6 },
+          { dx: -1.96409, dz: 1.6263, r: 1.15, top: 8.6 },
+          { dx: -1.936468, dz: -1.659094, r: 1.15, top: 8.6 },
+          { dx: 2.055674, dz: -1.508875, r: 1.15, top: 8.6 },
+          // waypoints
+          { dx: -9.5, dz: 5.5, r: 0.68, top: 2.8, base: 'own', standable: true },
+          { dx: 3.5, dz: 11.5, r: 0.68, top: 2.8, base: 'own', standable: true },
+        ] },
+        { id: 'wooden-pier', x: 36, z: 60, clear: 1.85, colliders: [
+          // deck, over the water
+          { dx: 0, dz: 0, r: 1.85, topY: 1.15, standable: true },
+          { dx: -2, dz: 3.2, r: 1.85, topY: 1.15, standable: true },
+          { dx: -4, dz: 6.4, r: 1.85, topY: 1.15, standable: true },
+          { dx: -6, dz: 9.6, r: 1.85, topY: 1.15, standable: true },
+          { dx: -8, dz: 12.8, r: 1.85, topY: 1.15, standable: true },
+          { dx: -10, dz: 16, r: 1.85, topY: 1.15, standable: true },
+        ] },
+        { id: 'tidecallers-arch', x: 64, z: 70, clear: 9, colliders: [
+          // base, arch posts, pearl pedestal
+          { dx: 0, dz: 0, r: 4.4, top: 0.7, standable: true },
+          { dx: -3, dz: -1.2, r: 0.68, top: 6.07, standable: true },
+          { dx: 3, dz: 1.2, r: 0.68, top: 6.07, standable: true },
+          { dx: 0, dz: 0, r: 0.85, top: 2, standable: true },
+        ] },
+        { id: 'canyon-arch', x: -66, z: -14, clear: 2.3, colliders: [
+          { dx: 0, dz: -9.5, r: 2.3, top: 11 },
+          { dx: 0, dz: 9.5, r: 2.3, top: 11 },
+        ] },
+        { id: 'sun-gate', x: -86, z: -14, clear: 10, colliders: [
+          // posts
+          { dx: -2, dz: -5.5, r: 1.45, top: 9.4 },
+          { dx: -2, dz: 5.5, r: 1.45, top: 9.4 },
+          // palms
+          { dx: 7.5, dz: -5.8, r: 0.52, top: 6.02, base: 'own' },
+          { dx: 16.4, dz: -4.5, r: 0.52, top: 5.67, base: 'own' },
+          { dx: 5.2, dz: 4.8, r: 0.52, top: 6.16, base: 'own' },
+          { dx: 16, dz: 5, r: 0.52, top: 5.53, base: 'own' },
+          // willows
+          { dx: 13, dz: -5.8, r: 0.62, top: 4.84, base: 'own' },
+          { dx: 11.8, dz: 5.8, r: 0.62, top: 4.675, base: 'own' },
+          { dx: 4.8, dz: -4.6, r: 0.62, top: 5.005, base: 'own' },
+        ] },
+        { id: 'summit-star-spire', x: -68, z: -88, clear: 10, colliders: [
+          // stairs
+          { dx: 8, dz: 12, r: 2, top: 0.4, base: 'own', standable: true },
+          { dx: 6.75, dz: 10.25, r: 2, top: 0.4, base: 'own', standable: true },
+          { dx: 5.5, dz: 8.5, r: 2, top: 0.4, base: 'own', standable: true },
+          { dx: 4.25, dz: 6.75, r: 2, top: 0.4, base: 'own', standable: true },
+          { dx: 3, dz: 5, r: 2, top: 0.4, base: 'own', standable: true },
+          // waypoint pillars
+          { dx: 13.5, dz: 12.5, r: 0.68, top: 3.1, base: 'own', standable: true },
+          { dx: 4.5, dz: 17.5, r: 0.68, top: 2.7, base: 'own', standable: true },
+          { dx: 6.2, dz: 3.8, r: 0.68, top: 4.8, base: 'own', standable: true },
+          { dx: -5, dz: 6, r: 0.68, top: 5, base: 'own', standable: true },
+          // spire
+          { dx: 0, dz: 0, r: 4.8, top: 0.95, standable: true },
+          { dx: 0, dz: 0, r: 1.5, top: 17.4 },
+        ] },
+        { id: 'sunken-star-temple', x: -14, z: 94, clear: 11.2, colliders: [
+          // coral arch posts
+          { dx: -5.5, dz: -32, r: 0.68, top: 6.87, base: 'own', standable: true },
+          { dx: 5.5, dz: -32, r: 0.68, top: 6.87, base: 'own', standable: true },
+          { dx: -5.5, dz: -26, r: 0.68, top: 6.87, base: 'own', standable: true },
+          { dx: 5.5, dz: -26, r: 0.68, top: 6.87, base: 'own', standable: true },
+          { dx: -5.5, dz: -20, r: 0.68, top: 6.87, base: 'own', standable: true },
+          { dx: 5.5, dz: -20, r: 0.68, top: 6.87, base: 'own', standable: true },
+          { dx: -5.5, dz: -14, r: 0.68, top: 6.87, base: 'own', standable: true },
+          { dx: 5.5, dz: -14, r: 0.68, top: 6.87, base: 'own', standable: true },
+          { dx: -5.5, dz: -8, r: 0.68, top: 6.87, base: 'own', standable: true },
+          { dx: 5.5, dz: -8, r: 0.68, top: 6.87, base: 'own', standable: true },
+          // broken columns
+          { dx: -10, dz: -22, r: 0.68, top: 3.1, base: 'own', standable: true },
+          { dx: 10, dz: -18, r: 0.68, top: 2.6, base: 'own', standable: true },
+          { dx: -11, dz: -10, r: 0.68, top: 3.4, base: 'own', standable: true },
+          { dx: 11, dz: -6, r: 0.68, top: 2.9, base: 'own', standable: true },
+          // terraces
+          { dx: 0, dz: 0, r: 11.2, top: 1.05, standable: true },
+          { dx: 0, dz: 0, r: 8.4, top: 2.15, standable: true },
+          { dx: 0, dz: 0, r: 5.8, top: 3.15, standable: true },
+          // altar
+          { dx: 0, dz: 3.6, r: 0.92, top: 4.6, standable: true },
+          // ringed columns
+          { dx: 7.2, dz: 0, r: 0.62, top: 7.8, standable: true },
+          { dx: 5.09117, dz: 5.09117, r: 0.62, top: 7.8, standable: true },
+          { dx: 0, dz: 7.2, r: 0.62, top: 7.8, standable: true },
+          { dx: -5.09117, dz: 5.09117, r: 0.62, top: 7.8, standable: true },
+          { dx: -7.2, dz: 0, r: 0.62, top: 7.8, standable: true },
+          { dx: -5.09117, dz: -5.09117, r: 0.62, top: 7.8, standable: true },
+          { dx: 0, dz: -7.2, r: 0.62, top: 7.8, standable: true },
+          { dx: 5.09117, dz: -5.09117, r: 0.62, top: 7.8, standable: true },
+        ] },
+        // secret shrines
+        { id: 'ruins-alcove', x: 82, z: 4, clear: 0.95, colliders: [{ dx: 0, dz: 0, r: 0.95, top: 1.52, standable: true }] },
+        { id: 'forest-glade', x: 78, z: -94, clear: 0.95, colliders: [{ dx: 0, dz: 0, r: 0.95, top: 1.52, standable: true }] },
+        { id: 'coast-grotto', x: 74, z: 52, clear: 0.95, colliders: [{ dx: 0, dz: 0, r: 0.95, top: 1.52, standable: true }] },
+        { id: 'canyon-crown', x: -98, z: -28, clear: 0.95, colliders: [{ dx: 0, dz: 0, r: 0.95, top: 1.52, standable: true }] },
+        { id: 'frost-tarn', x: -48, z: -78, clear: 0.95, colliders: [{ dx: 0, dz: 0, r: 0.95, top: 1.52, standable: true }] },
+        { id: 'sunken-vault', x: -32, z: 92, clear: 0.95, colliders: [{ dx: 0, dz: 0, r: 0.95, top: 1.52, standable: true }] },
+      ],
+    },
     gates: [
       { world: 'sunlit-ruins', x: 25.4, z: -3.1, spoke: [[7.6, 0.8], [13.5, -0.5], [19.5, -1.8], [25.4, -3.1]] },
     ],

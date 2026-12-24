@@ -365,32 +365,6 @@ const Regions = (() => {
     return out;
   }
 
-  // ---------- Spatial Landmark Colliders (Height-Aware 3D) ----------
-
-  const _landmarkColliders = [];
-
-  function addCollider(x, z, r, topY, standable, pad) {
-    _landmarkColliders.push({ x, z, r, topY, standable: !!standable, pad: !!pad });
-  }
-
-  function clearLandmarkColliders() {
-    _landmarkColliders.length = 0;
-  }
-
-  function getNearbyColliders(x, z, radius, out) {
-    if (!out) out = [];
-    for (let i = 0; i < _landmarkColliders.length; i++) {
-      const c = _landmarkColliders[i];
-      const dx = c.x - x;
-      const dz = c.z - z;
-      const lim = radius + c.r;
-      if (dx * dx + dz * dz <= lim * lim) {
-        out.push(c);
-      }
-    }
-    return out;
-  }
-
   function hash2(a, b) {
     const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453123;
     return s - Math.floor(s);
@@ -398,12 +372,12 @@ const Regions = (() => {
 
   // ---------- Monumental Landmarks & Sunken City Builder ----------
 
+  // Meshes only: the solid shapes are the hub's terrain.landmarks in places.js. Move both together.
   // opts.lowEnd (low-end boot, decided once): no pearl PointLight, which every lit shader would
   // otherwise loop over, and swapped GLB props drop their hidden placeholders from the scene graph,
   // where three.js still updated their matrices every frame (the landmark animation list is unchanged).
   function buildWorldLandmarks(scene, heightAt, terrainNormalAt, textures, opts) {
     const lowEnd = !!(opts && opts.lowEnd);
-    clearLandmarkColliders();
     const group = new THREE.Group();
     const animated = [];
     const secretObjs = [];
@@ -826,9 +800,7 @@ const Regions = (() => {
     // 1. STAR SANCTUARY (0, 0): Compass Stone Plaza, Carved North Starlight Arch & Star-Lantern Pedestals
     const hSanc = heightAt(0, 0);
     addShadowMesh(new THREE.CylinderGeometry(7.2, 7.6, 0.42, 24), ruinStone, 0, hSanc - 0.14, 0);
-    addCollider(0, 0, 7.35, hSanc + 0.07, true, true);
     addShadowMesh(new THREE.CylinderGeometry(4.6, 4.7, 0.46, 16), mossyStone, 0, hSanc - 0.13, 0);
-    addCollider(0, 0, 4.65, hSanc + 0.10, true, true);
     // Flush inlaid golden compass ring + 8 cardinal rune bezel pips sitting level with inner dais top (hSanc + 0.10)
     addShadowMesh(gRing, goldMat, 0, hSanc + 0.068, 0, Math.PI * 0.5, 0, 0, 4.4, 4.4, 0.36);
     for (let k = 0; k < 8; k++) {
@@ -843,8 +815,6 @@ const Regions = (() => {
     );
     addStarRuneCollar(sancArchHolder, -3.55, 0.52, 0, 0.68, runeGoldMat, 1.8, 0.2);
     addStarRuneCollar(sancArchHolder, 3.55, 0.52, 0, 0.68, runeGoldMat, 1.8, 1.4);
-    addCollider(-3.6, -7.8, 0.68, hSanc + 0.35 + 4.4 + 0.32, true);
-    addCollider(3.6, -7.8, 0.68, hSanc + 0.35 + 4.4 + 0.32, true);
 
     const sancCrystal = addShadowMesh(gOrb, crystalGold, 0, hSanc + 8.55, -7.8, 0, 0, 0, 0.75, 1.1, 0.75);
     const sancHalo = makeGlow(0xffe070, 2.8, 0.65);
@@ -863,7 +833,6 @@ const Regions = (() => {
         px, py, pz, i * Math.PI, 1.55
       );
       addStarRuneCollar(pedH, 0, 1.42, 0, 0.62, runeGoldMat, 2.1, i * 1.1);
-      addCollider(px, pz, 0.85, py + 1.55, true);
       const spOrb = addShadowMesh(gOrb, crystalGold, px, py + 2.05, pz, 0, 0, 0, 0.32, 0.48, 0.32);
       const spGlow = makeGlow(0xffe070, 1.5, 0.48);
       spGlow.position.set(px, py + 2.05, pz);
@@ -878,8 +847,6 @@ const Regions = (() => {
       (fb) => buildCarvedArchLocal(fb, 6.2, 6.4, 1.2, mossyStone),
       50, hGateRuins, -6, Math.PI * 0.5, 6.4
     );
-    addCollider(50, -9.1, 0.68, hGateRuins + 4.0, true);
-    addCollider(50, -2.9, 0.68, hGateRuins + 4.0, true);
 
     const ruinsCols = [
       [54, -14, 4.6], [54, -2, 3.2],
@@ -897,7 +864,6 @@ const Regions = (() => {
         (fb) => buildCarvedColumnLocal(fb, rc[2] + 0.35, mat, broken),
         rc[0], y0, rc[1], i * 0.7, rc[2] + 0.35
       );
-      addCollider(rc[0], rc[1], 0.68, y0 + 0.35 + rc[2] + 0.32, true);
     }
     // Ruined stone lintel spanning intact column pair
     const hLintel = Math.min(heightAt(60, -15), heightAt(66, -18)) + 5.4;
@@ -906,10 +872,8 @@ const Regions = (() => {
     // Towering 14u Sun-Dial Obelisk skyline landmark at (70, -10) — floating rings orbit cleanly ABOVE stone tip (hOb + 14.15)!
     const hOb = heightAt(70, -10);
     addShadowMesh(new THREE.CylinderGeometry(3.4, 3.9, 0.9, 12), ruinStone, 70, hOb + 0.4, -10);
-    addCollider(70, -10, 3.6, hOb + 0.85, true);
     addShadowMesh(new THREE.CylinderGeometry(2.3, 2.7, 0.55, 8), mossyStone, 70, hOb + 1.05, -10);
     addShadowMesh(new THREE.CylinderGeometry(0.55, 1.35, 13.5, 6), ruinStone, 70, hOb + 7.4, -10);
-    addCollider(70, -10, 1.35, hOb + 14.2, false);
     addStarRuneCollar(group, 70, hOb + 2.15, -10, 1.38, runeGoldMat, 1.9, 0.5);
     addStarRuneCollar(group, 70, hOb + 13.1, -10, 0.76, runeGoldMat, 2.2, 1.7);
     const obCrystal = addShadowMesh(gOrb, crystalGold, 70, hOb + 16.65, -10, 0, 0, 0, 0.78, 1.15, 0.78);
@@ -936,7 +900,6 @@ const Regions = (() => {
       const bz = -78 + Math.sin(a) * 2.55;
       addShadowMesh(new THREE.CylinderGeometry(0.75, 1.38, 8.8, 8), treeBark, bx, hTree + 4.2, bz, 0, a, 0);
       addShadowMesh(new THREE.CylinderGeometry(1.15, 1.65, 1.15, 8), mossyStone, bx, hTree + 0.55, bz, 0, a + 0.3, 0);
-      addCollider(bx, bz, 1.15, hTree + 8.6, false);
     }
 
     // Towering upper trunk + gnarled primary & secondary spreading limbs
@@ -1009,7 +972,6 @@ const Regions = (() => {
         (fb) => buildCarvedColumnLocal(fb, 2.8, mossyStone, true),
         fx, fy, fz, i * 1.4, 2.8
       );
-      addCollider(fx, fz, 0.68, fy + 2.8, true);
     }
 
     // 4. TWILIGHT BASALT COAST: Weathered Lake Hylia Wooden Pier (Bollards & Rope Trim) + Tidecaller's Arch & Pearl
@@ -1024,7 +986,6 @@ const Regions = (() => {
       const px = lerp(36, 26, t);
       const pz = lerp(60, 76, t);
       addShadowMesh(gBox, woodMat, px, pierDeckY - 0.14, pz, 0, pierAngle, 0, 3.4, 0.28, 3.6);
-      addCollider(px, pz, 1.85, pierDeckY, true);
       // Submerged support pilings + carved mooring bollards above deck
       addShadowMesh(gCol, treeBark, px + rxEdge, pierDeckY - 2.4, pz + rzEdge, 0, 0, 0, 0.34, 5.4, 0.34);
       addShadowMesh(gCol, treeBark, px - rxEdge, pierDeckY - 2.4, pz - rzEdge, 0, 0, 0, 0.34, 5.4, 0.34);
@@ -1056,7 +1017,6 @@ const Regions = (() => {
     const rz = RELIC_SITE.z;
     const hRelic = heightAt(rx, rz);
     addShadowMesh(new THREE.CylinderGeometry(4.2, 4.8, 0.8, 12), coastalStone, rx, hRelic + 0.3, rz);
-    addCollider(rx, rz, 4.4, hRelic + 0.7, true);
     const archYaw = Math.atan2(2.4, 6.0);
     const tideArchH = mountSwappableProp(
       'ruin_arch',
@@ -1065,8 +1025,6 @@ const Regions = (() => {
     );
     addStarRuneCollar(tideArchH, -3.15, 0.55, 0, 0.72, runeAquaMat, 2.0, 0.1);
     addStarRuneCollar(tideArchH, 3.15, 0.55, 0, 0.72, runeAquaMat, 2.0, 1.3);
-    addCollider(rx - 3.0, rz - 1.2, 0.68, hRelic + 0.35 + 5.4 + 0.32, true);
-    addCollider(rx + 3.0, rz + 1.2, 0.68, hRelic + 0.35 + 5.4 + 0.32, true);
 
     // Interactive Tidecaller's Pearl Pedestal (floating pearl + ring orbit cleanly ABOVE stone pedestal top at hRelic + 2.03!)
     const pearlPedH = mountSwappableProp(
@@ -1075,7 +1033,6 @@ const Regions = (() => {
       rx, hRelic + 0.65, rz, -archYaw, 1.38
     );
     addStarRuneCollar(pearlPedH, 0, 1.26, 0, 0.68, runeAquaMat, 2.2, 0.8);
-    addCollider(rx, rz, 0.85, hRelic + 2.0, true);
     const pearlMesh = addShadowMesh(new THREE.SphereGeometry(0.46, 16, 12), crystalAqua, rx, hRelic + 2.88, rz);
     const pearlRing = addShadowMesh(gRing, goldMat, rx, hRelic + 2.88, rz, 0.65, 0.3, 0, 0.68, 0.68, 0.68);
     const pearlHalo = makeGlow(0x64f6ee, 3.2, 0.92);
@@ -1105,19 +1062,15 @@ const Regions = (() => {
     // 5. CANYON OASIS (-86, -14): Natural Sandstone Arch, Sun-Gate & Palm / Willow / Lilypad Spring Grove
     const hArch = heightAt(-66, -14);
     addShadowMesh(new THREE.CylinderGeometry(1.7, 2.6, 11.5, 8), sandstone, -66, hArch + 5.2, -23.5);
-    addCollider(-66, -23.5, 2.3, hArch + 11.0, false);
     addShadowMesh(new THREE.CylinderGeometry(1.7, 2.6, 11.5, 8), sandstone, -66, hArch + 5.2, -4.5);
-    addCollider(-66, -4.5, 2.3, hArch + 11.0, false);
     addShadowMesh(gArch, sandstone, -66, hArch + 10.6, -14, 0, Math.PI * 0.5, 0, 9.6, 6.2, 5.2);
 
     // Sandstone Sun-Gate at (-88, -14) with carved plinths & glowing Star-Rune collars
     const hGate = heightAt(-86, -14);
     addShadowMesh(new THREE.BoxGeometry(2.8, 0.7, 2.8), sandstone, -88, hGate + 0.35, -19.5);
     addShadowMesh(new THREE.BoxGeometry(2.2, 9.6, 2.2), sandstone, -88, hGate + 4.6, -19.5);
-    addCollider(-88, -19.5, 1.45, hGate + 9.4, false);
     addShadowMesh(new THREE.BoxGeometry(2.8, 0.7, 2.8), sandstone, -88, hGate + 0.35, -8.5);
     addShadowMesh(new THREE.BoxGeometry(2.2, 9.6, 2.2), sandstone, -88, hGate + 4.6, -8.5);
-    addCollider(-88, -8.5, 1.45, hGate + 9.4, false);
     addShadowMesh(gBox, sandstone, -88, hGate + 9.8, -14, 0, 0, 0, 2.6, 1.5, 13.8);
     addStarRuneCollar(group, -88, hGate + 1.85, -19.5, 1.55, runeGoldMat, 1.8, 0.2);
     addStarRuneCollar(group, -88, hGate + 1.85, -8.5, 1.55, runeGoldMat, 1.8, 1.1);
@@ -1154,7 +1107,6 @@ const Regions = (() => {
         },
         op[0], oy, op[1], op[3], op[2]
       );
-      addCollider(op[0], op[1], 0.52, oy + op[2] * 0.7, false);
     }
 
     const oasisWillows = [
@@ -1183,7 +1135,6 @@ const Regions = (() => {
         },
         ow[0], oy, ow[1], ow[3], ow[2]
       );
-      addCollider(ow[0], ow[1], 0.62, oy + ow[2] * 0.55, false);
     }
 
     // Floating Lilypads & Lotus blossoms on the Canyon Oasis emerald spring (WATER_Y = 0)
@@ -1235,7 +1186,6 @@ const Regions = (() => {
       addShadowMesh(gBox, frostStone, sx, sy + 0.15, sz, 0, 0.64, 0, 4.6, 0.5, 1.8);
       addShadowMesh(gBox, frostStone, sx - 1.95, sy + 0.42, sz + 1.35, 0, 0.64, 0, 0.48, 0.36, 1.75);
       addShadowMesh(gBox, frostStone, sx + 1.95, sy + 0.42, sz - 1.35, 0, 0.64, 0, 0.48, 0.36, 1.75);
-      addCollider(sx, sz, 2.0, sy + 0.4, true);
     }
 
     const frostMarkers = [
@@ -1253,15 +1203,12 @@ const Regions = (() => {
         (fb) => buildCarvedColumnLocal(fb, fm.h, frostStone, broken),
         fm.x, fy, fm.z, fm.ry, fm.h
       );
-      addCollider(fm.x, fm.z, 0.68, fy + fm.h, true);
     }
 
     const hPeak = heightAt(-68, -88);
     addShadowMesh(new THREE.CylinderGeometry(4.4, 5.2, 1.1, 12), frostStone, -68, hPeak + 0.4, -88);
-    addCollider(-68, -88, 4.8, hPeak + 0.95, true);
     addShadowMesh(new THREE.CylinderGeometry(2.6, 3.2, 0.65, 8), frostStone, -68, hPeak + 1.18, -88);
     addShadowMesh(new THREE.CylinderGeometry(0.45, 1.45, 16.5, 6), frostStone, -68, hPeak + 9.1, -88);
-    addCollider(-68, -88, 1.5, hPeak + 17.4, false);
     addStarRuneCollar(group, -68, hPeak + 2.3, -88, 1.48, runeIceMat, 1.7, 0.6);
     addStarRuneCollar(group, -68, hPeak + 16.4, -88, 0.72, runeIceMat, 2.3, 1.9);
     // Floating crystal & orbiting ring elevated cleanly ABOVE stone spire pinnacle (hPeak + 17.35)!
@@ -1296,7 +1243,6 @@ const Regions = (() => {
       const hL = heightAt(axL, az);
       const hR = heightAt(axR, az);
       const archBaseY = Math.min(hL, hR);
-      const colH = 6.2;
 
       mountSwappableProp(
         'ruin_arch',
@@ -1304,9 +1250,6 @@ const Regions = (() => {
         -14, archBaseY, az, 0, 10.6,
         { caustics: true }
       );
-      addCollider(axL, az, 0.68, hL + 0.35 + colH + 0.32, true);
-      addCollider(axR, az, 0.68, hR + 0.35 + colH + 0.32, true);
-
       // Multi-lobe caustic-lit branching reef coral clusters encrusting arch footings
       addShadowMesh(gCoralFan, coralMats[a % 3], axL + 0.8, hL + 0.55, az + 0.35, 0.25, a, 0.18, 0.95, 1.25, 0.52);
       addShadowMesh(gCoralFan, coralMats[(a + 2) % 3], axL + 0.35, hL + 0.38, az - 0.55, -0.2, a + 1.2, -0.22, 0.72, 0.88, 0.48);
@@ -1348,7 +1291,6 @@ const Regions = (() => {
         sb[0], sy, sb[1], sb[3], sb[2],
         { caustics: true }
       );
-      addCollider(sb[0], sb[1], 0.68, sy + sb[2], true);
     }
 
     // Grand 3-Tiered Sunken Star-Temple at (-14, 94)
@@ -1356,11 +1298,8 @@ const Regions = (() => {
     const tz = 94;
     const hT = heightAt(tx, tz);
     addShadowMesh(new THREE.CylinderGeometry(11.0, 12.2, 1.1, 16), sunkenStone, tx, hT + 0.5, tz);
-    addCollider(tx, tz, 11.2, hT + 1.05, true);
     addShadowMesh(new THREE.CylinderGeometry(8.2, 9.2, 1.1, 16), sunkenStone, tx, hT + 1.6, tz);
-    addCollider(tx, tz, 8.4, hT + 2.15, true);
     addShadowMesh(new THREE.CylinderGeometry(5.6, 6.4, 1.0, 16), sunkenStone, tx, hT + 2.65, tz);
-    addCollider(tx, tz, 5.8, hT + 3.15, true);
 
     // Flanking caustic-lit temple altar pedestal on upper terrace (clear of Totem 5 at (-14, 94) and ringed columns at r=7.2)
     const altarX = tx;
@@ -1372,7 +1311,6 @@ const Regions = (() => {
       { caustics: true }
     );
     addStarRuneCollar(templePedH, 0, 1.34, 0, 0.68, runeAquaMat, 2.1, 0.3);
-    addCollider(altarX, altarZ, 0.92, hT + 3.15 + 1.45, true);
 
     // 8 ringed temple columns + glowing Celestial Tide-Dome crown shining up through the turquoise bay!
     for (let i = 0; i < 8; i++) {
@@ -1385,7 +1323,6 @@ const Regions = (() => {
         cx, hT + 2.0, cz, ang, 5.8,
         { caustics: true }
       );
-      addCollider(cx, cz, 0.62, hT + 7.8, true);
     }
     const domeRingA = addShadowMesh(gRing, crystalAqua, tx, hT + 9.2, tz, 0.25, 0, 0, 5.2, 5.2, 1.6);
     const domeRingB = addShadowMesh(gRing, goldMat, tx, hT + 9.2, tz, -0.35, 0.8, 0, 3.8, 3.8, 1.2);
@@ -1411,7 +1348,6 @@ const Regions = (() => {
         { caustics: !!sec.underwater }
       );
       addStarRuneCollar(secHolder, 0, 1.40, 0, 0.66, collarMat, 2.2, i * 0.9);
-      addCollider(sec.x, sec.z, 0.95, sh + 1.52, true);
 
       const gemMat = makeMat(null, sec.underwater ? 0x6ef6ee : 0xffd95a, 0.22, 0.28, {
         emissive: sec.underwater ? 0x165e64 : 0x5c3e06,
@@ -1483,8 +1419,6 @@ const Regions = (() => {
     getElevationMod,
     getClimateMod,
     getTrailWeight,
-    getNearbyColliders,
-    clearLandmarkColliders,
     buildWorldLandmarks,
     animateLandmarks,
   };
