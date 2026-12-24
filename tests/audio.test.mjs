@@ -148,13 +148,12 @@ test('Sound provides 7 distinct generative regional soundtracks & soundscapes st
       );
     }
 
-    // Play chord, groove beat steps, melody pluck, and ambient soundscape cue without throwing
+    // Play chord, groove beat steps, and ambient soundscape cue without throwing
     const before = ctx.calls.length;
     Sound.playChord();
     for (let s = 0; s < 8; s++) Sound.playBeatStep();
-    Sound.pluck();
     Sound.playAmbientCue();
-    assert.ok(ctx.calls.length > before, `Region ${id} must synthesize audio nodes for chord, beat groove, pluck & ambient cue`);
+    assert.ok(ctx.calls.length > before, `Region ${id} must synthesize audio nodes for chord, beat groove & ambient cue`);
   }
 
   assert.equal(modesSeen.size, 7, 'Each of the 7 regions should have a distinct musical mode/voicing');
@@ -440,19 +439,28 @@ test('turning back twice keeps the same pair and progress, and asking for where 
   assert.deepEqual(musicState(Sound), { steady: modeOf(Sound, 'sunlitRuins') });
 });
 
-test('while muted, the plucked melody still moves through its phrase and makes no note', () => {
-  // Arrange
-  const ctx = makeMockAudioContext();
-  const Sound = loadAudio(ctx);
-  Sound.start();
-  Sound.toggle();
-  Sound.phraseLeft = 10;
-  const nodesBefore = ctx.calls.length;
+test('each region plays one melody: every lead note lands on the beat', () => {
+  const regions = Object.keys(loadAudio(makeMockAudioContext()).REGIONS);
+  for (const id of regions) {
+    // Arrange
+    const ctx = makeMockAudioContext();
+    const Sound = loadAudio(ctx);
+    Sound.setRegion(id);
+    const times = [];
+    Sound.playLeadNote = (freq, t) => times.push(t);
+    const startedAt = ctx.currentTime;
 
-  // Act
-  for (let i = 0; i < 3; i++) Sound.pluck();
+    // Act
+    Sound.start();
+    runClock(Sound, ctx, 30);
 
-  // Assert
-  assert.equal(Sound.phraseLeft, 7, 'each pluck moves the phrase on');
-  assert.equal(ctx.calls.length, nodesBefore, 'no sound node is made');
+    // Assert
+    const stepSec = Sound.getRegionTheme(id).stepMs / 1000;
+    const offBeat = times.filter((t) => {
+      const steps = (t - startedAt) / stepSec;
+      return Math.abs(steps - Math.round(steps)) > 0.001;
+    });
+    assert.ok(times.length > 10, `${id} plays its tune (got ${times.length} notes)`);
+    assert.deepEqual(offBeat, [], `${id} has lead notes off the beat`);
+  }
 });

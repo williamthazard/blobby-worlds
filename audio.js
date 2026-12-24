@@ -31,15 +31,12 @@ const Sound = {
   muted: false,
   activeRegion: 'sanctuary',
   chordIndex: 0,
-  melodyStep: 2,
-  phraseLeft: 4,
   beatIndex: 0,
   barIndex: 0,
   _timer: null,          // the one look-ahead scheduler tick (see _tick)
   _nextChord: 0,         // audio-clock time of each music part's next note
   _nextBeat: 0,
   _nextAmb: 0,
-  _nextPluck: Infinity,  // the plucked melody's next note; Infinity until start() schedules it
   _tickBound: null,      // () => this._tick(), created once so each timer reuses it
   _paused: false,        // Pause feature: true while pause() holds the music loops stopped
   // Story 009: a transformation in progress, or null: { from, to, p, dir, t, useTo }. p runs 0..1
@@ -68,7 +65,6 @@ const Sound = {
       chordMs: 4200,
       stepMs: 360,
       stepsPerBar: 6,
-      pluckMin: 650, pluckSpan: 1350,
       padWaveA: 'sine', padWaveB: 'triangle', padDetune: 5, padVol: 0.044,
       melodyTimbre: 'celesta', melodyVol: 0.115, melodyDur: 1.05,
       groove: 'waltzHarp',
@@ -90,7 +86,6 @@ const Sound = {
       chordMs: 3200,
       stepMs: 220,
       stepsPerBar: 8,
-      pluckMin: 360, pluckSpan: 720,
       padWaveA: 'triangle', padWaveB: 'sine', padDetune: 4, padVol: 0.038,
       melodyTimbre: 'flute', melodyVol: 0.135, melodyDur: 0.54,
       groove: 'heroicStrum',
@@ -112,7 +107,6 @@ const Sound = {
       chordMs: 3600,
       stepMs: 255,
       stepsPerBar: 8,
-      pluckMin: 340, pluckSpan: 720,
       padWaveA: 'sine', padWaveB: 'triangle', padDetune: 7, padVol: 0.032,
       melodyTimbre: 'marimba', melodyVol: 0.145, melodyDur: 0.34,
       groove: 'forestBounce',
@@ -134,7 +128,6 @@ const Sound = {
       chordMs: 4200,
       stepMs: 310,
       stepsPerBar: 6,
-      pluckMin: 520, pluckSpan: 1100,
       padWaveA: 'sine', padWaveB: 'triangle', padDetune: 6, padVol: 0.045,
       melodyTimbre: 'reed', melodyVol: 0.115, melodyDur: 0.92,
       groove: 'coastalSway',
@@ -156,7 +149,6 @@ const Sound = {
       chordMs: 2800,
       stepMs: 195,
       stepsPerBar: 8,
-      pluckMin: 280, pluckSpan: 600,
       padWaveA: 'triangle', padWaveB: 'sine', padDetune: 3, padVol: 0.032,
       melodyTimbre: 'oud', melodyVol: 0.145, melodyDur: 0.42,
       groove: 'desertDrums',
@@ -178,7 +170,6 @@ const Sound = {
       chordMs: 5200,
       stepMs: 410,
       stepsPerBar: 8,
-      pluckMin: 720, pluckSpan: 1400,
       padWaveA: 'sine', padWaveB: 'sine', padDetune: 3, padVol: 0.042,
       melodyTimbre: 'bell', melodyVol: 0.125, melodyDur: 1.85,
       groove: 'frostBells',
@@ -200,7 +191,6 @@ const Sound = {
       chordMs: 5600,
       stepMs: 460,
       stepsPerBar: 8,
-      pluckMin: 700, pluckSpan: 1400,
       padWaveA: 'sine', padWaveB: 'sine', padDetune: 9, padVol: 0.054,
       melodyTimbre: 'waterHarp', melodyVol: 0.130, melodyDur: 1.55,
       groove: 'sunkenSonar',
@@ -242,8 +232,6 @@ const Sound = {
     if (!this.ctx) {
       this._steadyRegion = next;
       this.chordIndex = 0;
-      this.melodyStep = 2;
-      this.phraseLeft = 4;
       this.beatIndex = 0;
       this.barIndex = 0;
       return next;
@@ -354,7 +342,6 @@ const Sound = {
     this._nextChord = now;
     this._nextBeat = now;
     this._nextAmb = now + this._ambientDelay();
-    this._nextPluck = now + this._pluckDelay();
     this._tick();
   },
 
@@ -426,9 +413,9 @@ const Sound = {
     const chordLen = theme.chords.length;
 
     // One loop in time order: a beat is played before a chord boundary that comes after it,
-    // because playBeatStep reads chordIndex - 1. Ties go chord, beat, ambient, pluck.
+    // because playBeatStep reads chordIndex - 1. Ties go chord, beat, ambient.
     for (;;) {
-      const earliest = Math.min(this._nextChord, this._nextBeat, this._nextAmb, this._nextPluck);
+      const earliest = Math.min(this._nextChord, this._nextBeat, this._nextAmb);
       if (earliest >= horizon) break;
       if (this._nextChord === earliest) {
         if (this._nextChord < now - MUSIC_LATE_TOL) {
@@ -458,18 +445,13 @@ const Sound = {
           this.playBeatStep(this._nextBeat);
           this._nextBeat += stepSec;
         }
-      } else if (this._nextAmb === earliest) {
+      } else {
         if (this._nextAmb < now - MUSIC_LATE_TOL) {
           this._nextAmb = now + this._ambientDelay(); // a missed cue is dropped, not bunched
         } else {
           this.playAmbientCue(this._nextAmb);
           this._nextAmb += this._ambientDelay();
         }
-      } else if (this._nextPluck < now - MUSIC_LATE_TOL) {
-        this._nextPluck = now + this._pluckDelay(); // a missed pluck is dropped, not bunched
-      } else {
-        this.pluck(this._nextPluck);
-        this._nextPluck += this._pluckDelay();
       }
     }
     this._timer = setTimeout(this._tickBound, MUSIC_TICK_MS);
@@ -478,18 +460,6 @@ const Sound = {
   // Seconds until the next ambient cue: 2.2 to 4.2 s, as the old timer did (2200 + rand * 2000 ms).
   _ambientDelay() {
     return 2.2 + Math.random() * 2.0;
-  },
-
-  // Seconds until the next pluck, as the original (never started) pluck timer had it: the theme's
-  // pluckMin + rand * pluckSpan ms, plus a 1.1-2.0 s breath after each phrase of 3-6 notes.
-  _pluckDelay() {
-    const theme = this._musicTheme();
-    let rest = 0;
-    if (this.phraseLeft <= 0) {
-      rest = 1.1 + Math.random() * 0.9;
-      this.phraseLeft = 3 + Math.floor(Math.random() * 4);
-    }
-    return (theme.pluckMin + Math.random() * theme.pluckSpan) / 1000 + rest;
   },
 
   // dur (seconds) is optional: a chord picked up mid-span after a stall lasts only the rest of its span.
@@ -725,18 +695,6 @@ const Sound = {
     } else {
       this.bling(freq, t, vol, dur, 'sine');
     }
-  },
-
-  pluck(t = this.ctx && this.ctx.currentTime) {
-    if (!this.ctx) return; // muted: the phrase still moves on, and playLeadNote makes no note (Rule 12)
-    const theme = this._musicTheme();
-    const scale = theme.scale;
-    const delta = Math.random() < 0.18
-      ? (Math.random() < 0.5 ? -2 : 2)
-      : (Math.random() < 0.5 ? -1 : 1);
-    this.melodyStep = Math.max(0, Math.min(scale.length - 1, this.melodyStep + delta));
-    this.phraseLeft--;
-    this.playLeadNote(scale[this.melodyStep], t, theme.melodyTimbre, theme.melodyVol, theme.melodyDur);
   },
 
   playAmbientCue(t = this.ctx && this.ctx.currentTime) {
