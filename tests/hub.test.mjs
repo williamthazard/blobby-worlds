@@ -349,8 +349,8 @@ function gateScene({ total = 8, built = true, opensAfter = 'P', broken = {}, spo
   const [x, z] = spoke[spoke.length - 1];
   const records = [
     { id: 'hub', kind: 'hub', gates: [{ world: 'G', x, z, spoke }] },
-    { id: 'P', kind: 'world', built: true, opensAfter: null, motif: ['colonnade'], totems: { total }, palette: { accent: PRE_ACCENT } },
-    { id: 'G', kind: 'world', built, opensAfter, motif: ['nope'], totems: { total: 8 }, palette: { accent: OWN_ACCENT }, ...broken },
+    { id: 'P', name: 'Pine Vale', kind: 'world', built: true, opensAfter: null, motif: ['colonnade'], totems: { total }, palette: { accent: PRE_ACCENT } },
+    { id: 'G', name: 'Glow Cave', kind: 'world', built, opensAfter, motif: ['nope'], totems: { total: 8 }, palette: { accent: OWN_ACCENT }, ...broken },
   ];
   const sandbox = { console };
   vm.runInNewContext(GATE_SRC + `
@@ -533,6 +533,131 @@ test('Open, Lit and Coming soon: own emblem, no pips, door and glow to match', (
   assert.deepEqual(looks({ built: false }, {}), ['comingSoon', false, false, false]);
   assert.deepEqual(looks({ opensAfter: null }, {}), ['open', true, true, false]);
   assert.deepEqual(looks({}, { P: 8, G: 8 }), ['lit', true, true, true]);
+});
+
+// Story 067: the words for each gate, and when they are said.
+const { gateLabel, announceGates } = load();
+const named = (name, ...args) => ({ name, ...rec(...args) });
+const NAMED = [named('Sunlit Ruins', 'W1', null, true, 8), named('Deep Forest', 'W2', 'W1', true, 8),
+  named('Cloud Isle', 'W3', 'W2', false)];
+const label = (id, totems, { records = NAMED, failed = [], rest = {} } = {}) =>
+  gateLabel(id, records, totems, new Set(failed), rest);
+
+test('AC 12a: each of the five states has its Rule 5 string', () => {
+  assert.equal(label('W1', {}), 'Open. Sunlit Ruins.');
+  assert.equal(label('W1', t({ W1: 8 })), 'Lit. Sunlit Ruins, all stars found.');
+  assert.equal(label('W2', t({ W1: 3 })), 'Sealed. Light Sunlit Ruins first, 3 of 8.');
+  assert.equal(label('W3', {}), 'Cloud Isle. Not ready yet.');
+  assert.equal(label('W1', {}, { failed: ['W1'] }), 'Sunlit Ruins. Not ready yet.');
+});
+
+test('AC 12a: an unbuilt or missing required world gives "Sealed. Not ready yet."', () => {
+  const after = (pre) => [...NAMED, named('Far Shore', 'W4', pre, true, 8)];
+  for (const pre of ['W3', 'gone']) {
+    assert.equal(label('W4', {}, { records: after(pre) }), 'Sealed. Not ready yet.', pre);
+  }
+});
+
+test('a built world resting with stars already found says only that it is not ready', () => {
+  assert.equal(label('W1', t({ W1: 8 }), { failed: ['W1'], rest: { W1: 30 } }), 'Sunlit Ruins. Not ready yet.');
+});
+
+test('a world with a missing or non-text name says "Not ready yet."', () => {
+  for (const name of [undefined, 7, '']) {
+    assert.equal(label('X', {}, { records: [{ ...rec('X', null, false), name }] }), 'Not ready yet.', String(name));
+  }
+});
+
+const spot = (label, x = 0) => ({ group: { position: { x, z: 0 } }, label, heard: '' });
+function listener(gates) {
+  const said = [];
+  const at = (x, z = 0) => announceGates(gates, { x, z }, (words) => said.push(words));
+  return { said, at };
+}
+
+test('AC 12: 6.0 m along the ground counts as near, and just outside does not', () => {
+  for (const [x, z, words] of [[6, 0, ['A']], [0, -6, ['A']], [6.001, 0, []], [4.3, 4.3, []]]) {
+    const { said, at } = listener([spot('A')]);
+    at(x, z);
+    assert.deepEqual(said, words, `${x}, ${z}`);
+  }
+});
+
+test('AC 12: said once while the player stays, emptied once on leaving, said once on return', () => {
+  const { said, at } = listener([spot('A')]);
+  at(20);
+  assert.deepEqual(said, [], 'no gate in range');
+  at(5);
+  for (let i = 0; i < 60; i++) at(3);
+  assert.deepEqual(said, ['A']);
+  at(7);
+  at(8);
+  assert.deepEqual(said, ['A', '']);
+  at(5);
+  at(5);
+  assert.deepEqual(said, ['A', '', 'A']);
+});
+
+test('leaving one gate as another is entered ends with the new label, in either list order', () => {
+  for (const flip of [false, true]) {
+    const gates = [spot('A', 0), spot('B', 20)];
+    const { said, at } = listener(flip ? [...gates].reverse() : gates);
+    at(0);
+    at(20);
+    assert.deepEqual(said, ['A', 'B']);
+  }
+});
+
+test('Rule 5: a state change while near says the new label once', () => {
+  const { gate, show } = gateScene();
+  const { said, at } = listener([gate]);
+  const frames = (lit) => {
+    for (let i = 0; i < 3; i++) {
+      show(lit);
+      at(5);
+    }
+  };
+  frames({ P: 3 });
+  frames({ P: 4 });
+  frames({ P: 8 });
+  assert.deepEqual(said, ['Sealed. Light Pine Vale first, 3 of 8.', 'Sealed. Light Pine Vale first, 4 of 8.',
+    'Open. Glow Cave.']);
+});
+
+test('leaving on the very frame the words change still empties the area', () => {
+  const { gate, show } = gateScene();
+  const { said, at } = listener([gate]);
+  show({ P: 3 });
+  at(5);
+  show({ P: 4 });
+  at(-1.5); // 6.5 m from the gate
+  assert.deepEqual(said, ['Sealed. Light Pine Vale first, 3 of 8.', '']);
+});
+
+test('a state change that keeps the same words is not said again', () => {
+  const { H, gate, failed, show } = gateScene({ built: false, opensAfter: null });
+  const { said, at } = listener([gate]);
+  show();
+  at(5);
+  failed.add('G');
+  H.join('G');
+  show();
+  at(5);
+  assert.equal(gate.state, 'resting');
+  assert.deepEqual(said, ['Glow Cave. Not ready yet.']);
+});
+
+test('Rule 5: a resting gate says it is not ready, then its new label once when the rest ends', () => {
+  const { H, gate, failed, show, tick } = gateScene({ opensAfter: null });
+  const { said, at } = listener([gate]);
+  failed.add('G');
+  H.join('G');
+  for (let second = 0; second < 62; second++) {
+    show();
+    at(5);
+    tick(1);
+  }
+  assert.deepEqual(said, ['Glow Cave. Not ready yet.', 'Open. Glow Cave.']);
 });
 
 test('a Coming soon gate is four visible meshes, placed on the land facing back along its spoke', () => {

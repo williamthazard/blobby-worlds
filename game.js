@@ -32,6 +32,8 @@ const carriedTotems = {}; // no live totems yet
 const hubCtx = { place: 'hub', phase: '', paused: false, loading: false, contextLost: false, dead: false, hidden: false, covered: false, failedWorlds };
 const hubGates = HubGates.buildGates(scene, PLACE_RECORDS, heightAt, Textures.sets, Shaders.createGlowSprite);
 HubGates.showGates(hubGates, PLACE_RECORDS, carriedTotems, failedWorlds);
+const gateInfo = document.getElementById('gateInfo');
+const sayGate = (words) => { gateInfo.textContent = words; };
 
 // ---------- 1. Species & Constants ----------
 
@@ -4671,6 +4673,7 @@ function loop(now) {
 
   Physics.updatePlayer(dt, time, player, buildLookCandidates());
   HubGates.clearView(hubGates, camera.position, P);
+  HubGates.announceGates(hubGates, P, sayGate);
   updateAirUI();
   updateWish(dt);
   updatePickups(dt, time);

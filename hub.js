@@ -1,6 +1,7 @@
 'use strict';
 // Sanctuary hub & gates, Rules 4, 5 and 9, F1, F2, F5, Visual requirements
-// (design/gdd/sanctuary-hub-gates.md). Stories 023, 024, 037 (state) and 066 (gate meshes).
+// (design/gdd/sanctuary-hub-gates.md). Stories 023, 024, 037 (state), 066 (gate meshes) and
+// 067 (gate labels).
 // THREE is touched only inside functions, so the state functions load without it.
 const HubGates = (() => {
   const rest = {}; // { [worldId]: seconds of hub play time since it last failed }; session only, never saved
@@ -38,6 +39,21 @@ const HubGates = (() => {
     const lit = totems[pre.id] && totems[pre.id].lit;
     const filled = typeof lit === 'number' && lit > 0 ? Math.min(lit, total) : 0; // NaN fails > 0
     return { kind: total <= pipsMax ? 'pips' : 'ring', total, filled, fraction: filled / total };
+  }
+
+  /** Rule 5: the plain words for the gate of `worldId`, never drawn on screen. Arguments as in gateState. */
+  function gateLabel(worldId, records, totems, failedWorlds, rest, cooldownS) {
+    const state = gateState(worldId, records, totems, failedWorlds, rest, cooldownS);
+    const w = records.find((r) => r.id === worldId);
+    if (state === 'open') return `Open. ${w.name}.`;
+    if (state === 'lit') return `Lit. ${w.name}, all stars found.`;
+    if (state === 'sealed') {
+      const pre = records.find((r) => r.id === w.opensAfter);
+      const { total, filled } = pipsFor(pre, totems);
+      return total ? `Sealed. Light ${pre.name} first, ${filled} of ${total}.` : 'Sealed. Not ready yet.';
+    }
+    // A world that failed the start check is kept as not built, and its name may be bad.
+    return typeof w.name === 'string' && w.name ? `${w.name}. Not ready yet.` : 'Not ready yet.';
   }
 
   // opensAfter steps back to the first world. Bounded, so a looping world ends at records.length.
@@ -306,7 +322,7 @@ const HubGates = (() => {
     const frame = add(new THREE.Mesh(merge(frameParts),
       standard({ color: 0x1c2030, emissive: accent, emissiveIntensity: 0.8, roughness: 0.7, metalness: 0 })));
 
-    return { id: entry.world, pre, group, stone: stoneMesh, leaves, own, required, pips, glow, frame, state: null, filled: 0 };
+    return { id: entry.world, pre, group, stone: stoneMesh, leaves, own, required, pips, glow, frame, state: null, filled: 0, label: '', heard: '' };
   }
 
   /**
@@ -360,7 +376,10 @@ const HubGates = (() => {
       const state = gateState(gate.id, records, totems, failedWorlds, rest);
       const filled = state === 'sealed' ? pipsFor(gate.pre, totems).filled : 0;
       const changed = state !== gate.state || filled !== gate.filled;
-      if (changed) applyLook(gate, state, filled);
+      if (changed) {
+        applyLook(gate, state, filled);
+        gate.label = gateLabel(gate.id, records, totems, failedWorlds, rest);
+      }
       if (!changed && state !== 'resting') continue;
       const normal = state === 'resting' ? gateState(gate.id, records, totems) : state;
       const emblem = state === 'sealed' ? gate.required : gate.own;
@@ -391,8 +410,30 @@ const HubGates = (() => {
     }
   }
 
+  /**
+   * Call each frame after showGates. `say(label)` once when the `player` ({ x, z }) comes within
+   * `infoM` metres of a gate along the ground, again if its label changes while they stay, and
+   * `say('')` once when they leave, so the same words are read again next time.
+   * gate.heard is the label said on this visit, '' for none.
+   */
+  function announceGates(gates, player, say, infoM = 6) {
+    let words = null;
+    for (const gate of gates) {
+      const { x, z } = gate.group.position;
+      if (Math.hypot(player.x - x, player.z - z) <= infoM) {
+        if (gate.heard === gate.label) continue;
+        gate.heard = gate.label;
+        words = gate.label;
+      } else if (gate.heard) {
+        gate.heard = '';
+        if (words === null) words = ''; // never over another gate's label
+      }
+    }
+    if (words !== null) say(words);
+  }
+
   return Object.freeze({
-    gateState, pipsFor, nextGate, rests, join, hubTick,
-    LOOK_BRIGHTNESS, GATE_SHAPE, emblemBrightness, gateYaw, buildGates, showGates, clearView,
+    gateState, pipsFor, gateLabel, nextGate, rests, join, hubTick,
+    LOOK_BRIGHTNESS, GATE_SHAPE, emblemBrightness, gateYaw, buildGates, showGates, clearView, announceGates,
   });
 })();

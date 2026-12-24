@@ -2823,6 +2823,36 @@ test('Story 066: the game loop hides the closed door while it stands between the
   assert.equal(gate.leaves[0].visible, true);
 });
 
+test('Story 067: walking up to the gate puts its words in the spoken area once, and leaving empties it', () => {
+  const { dbg, doc, frame, gate } = gateHarness();
+  const { P } = dbg;
+  const writes = [];
+  Object.defineProperty(doc.getElementById('gateInfo'), 'textContent', {
+    set: (v) => writes.push(v),
+    get: () => writes.at(-1) ?? '',
+  });
+  const stand = (metres) => { // in front of the door
+    P.x = gate.group.position.x + Math.sin(gate.group.rotation.y) * metres;
+    P.z = gate.group.position.z + Math.cos(gate.group.rotation.y) * metres;
+    for (let i = 0; i < 10; i++) frame();
+  };
+  stand(12);
+  assert.deepEqual(writes, []);
+  stand(3);
+  assert.deepEqual(writes, ['Sunlit Ruins. Not ready yet.']);
+  stand(12);
+  stand(3);
+  assert.deepEqual(writes, ['Sunlit Ruins. Not ready yet.', '', 'Sunlit Ruins. Not ready yet.']);
+});
+
+test('Story 067: index.html has the polite spoken area the game writes to', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<div id="gateInfo" aria-live="polite"><\/div>/);
+  const [css] = html.match(/#gateInfo \{[^}]*\}/);
+  assert.match(css, /clip-path/);
+  assert.doesNotMatch(css, /display|visibility/, 'screen readers skip a hidden area');
+});
+
 test('Escape with the controls panel open only closes the panel and does not pause', () => {
   const { dbg, win, doc } = loadGameHarness({ hash: '#test' });
   pressKey(win, 'KeyH', 'h');

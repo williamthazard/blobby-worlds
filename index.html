@@ -1011,6 +1011,19 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+
+  /* Spoken words for the gates. Clipped, not display:none, which screen readers skip. */
+  #gateInfo {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    pointer-events: none;
+  }
 </style>
 </head>
 <body>
@@ -1052,6 +1065,7 @@
   <h3 id="regionBannerTitle">Star Sanctuary</h3>
   <p id="regionBannerSub">Ancient Hilltop of the First Lantern</p>
 </div>
+<div id="gateInfo" aria-live="polite"></div>
 <div id="aimReticle"><div id="aimDot"></div></div>
 <div id="damageFlash"></div>
 <div id="deathOverlay">
