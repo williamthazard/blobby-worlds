@@ -465,9 +465,15 @@ const WorldDef = (() => {
 
   /**
    * The verb registry (GDD "Verb registry", rule 9): verbId -> { paramName: [min, max] }.
-   * Empty at MVP; Sunlit Ruins' story adds the first entry. Ids and numbers only, never code.
+   * At MVP it holds only wake-stone (Sunlit Ruins, story 129). Frozen all the way down, so a
+   * caller cannot widen a range at run time. Ids and numbers only, never code.
    */
-  const verbRegistry = Object.freeze({});
+  const verbRegistry = Object.freeze({
+    'wake-stone': Object.freeze({
+      wake_rise_s: Object.freeze([0.5, 2.0]),
+      beam_slide_s: Object.freeze([0.3, 1.5]),
+    }),
+  });
 
   // Rule 9: a world's mechanic is a known verb plus params inside that verb's ranges.
   // introAt is not checked here (story 026). A hub carrying mechanic is checkKindFields' job.

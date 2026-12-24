@@ -17,7 +17,7 @@ function loadWorldDef(musicSource) {
 
 const RawWorldDef = loadWorldDef();
 
-// The shipped registry is empty, so the shared WorldDef binding injects a test registry by
+// The shipped registry holds only wake-stone, so the shared WorldDef binding injects a test registry by
 // default: the fixture WORLD names "align-sundial" and "test-verb" is the AC 9 verb.
 // A test passes its own opts.verbRegistry to override; RawWorldDef is the untouched module.
 const TEST_VERBS = { 'align-sundial': {}, 'test-verb': { strength: [1, 5] } };
@@ -1192,9 +1192,10 @@ const SCHEMA_CORE = RawWorldDef.SCHEMA.core;
 const show = (v) => (typeof v === 'string' ? JSON.stringify(v) : typeof v === 'object' ? JSON.stringify(v) : String(v));
 const unbuilt = (rec) => ({ ...without(rec, 'terrain', 'totems', 'gates', 'ambience'), built: false });
 
-test('Story 021: the shipped verb registry is empty and frozen, and an unlisted verb is Rejected by default', () => {
-  assert.equal(Object.keys(RawWorldDef.verbRegistry).length, 0);
+test('Story 021: the shipped verb registry is frozen and holds only wake-stone, and an unlisted verb is Rejected by default', () => {
+  assert.deepEqual([...Object.keys(RawWorldDef.verbRegistry)], ['wake-stone']);
   assert.equal(Object.isFrozen(RawWorldDef.verbRegistry), true);
+  assert.equal(Object.isFrozen(RawWorldDef.verbRegistry['wake-stone']), true);
   const r = RawWorldDef.check([clone(HUB), clone(WORLD)]);
   assert.equal(r.ok, false);
   assert.deepEqual(fieldsHere(r), ['mechanic.verb']);
