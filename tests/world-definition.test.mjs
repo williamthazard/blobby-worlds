@@ -1365,13 +1365,13 @@ test('AC 23: the same world with built false passes, even with total 0', () => {
   assert.equal(checkWorld({ ...clone(WORLD), totems: { total: 0 }, built: false }).ok, true);
 });
 
-test('AC 23: total -1, NaN, Infinity, "8", missing, and totems not an object are Rejected on totems.total', () => {
-  for (const totems of [{ total: -1 }, { total: NaN }, { total: Infinity }, { total: '8' }, { total: null }, {}, 5, 'x', [], true]) {
+test('AC 23: total -1, NaN, Infinity, "8", not whole, missing, and totems not an object are Rejected on totems.total', () => {
+  for (const totems of [{ total: -1 }, { total: 0.5 }, { total: 2.5 }, { total: NaN }, { total: Infinity }, { total: '8' }, { total: null }, {}, 5, 'x', [], true]) {
     let r;
     assert.doesNotThrow(() => { r = checkWorld({ ...clone(WORLD), totems }); });
     assert.deepEqual(fieldsHere(r), ['totems.total'], JSON.stringify(totems));
   }
-  assert.equal(checkWorld({ ...clone(WORLD), totems: { total: 0.5 } }).ok, true, 'any finite number above 0 passes');
+  assert.equal(checkWorld({ ...clone(WORLD), totems: { total: 1 } }).ok, true, 'any whole number above 0 passes');
 });
 
 // Story 022: AC 6 (Frozen records) and AC 20 (finished worlds open the next gate).

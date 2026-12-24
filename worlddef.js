@@ -514,7 +514,7 @@ const WorldDef = (() => {
   const absent = (v) => v === undefined || v === null;
 
   // Rule 10, built records only: the blocks the kind needs. Only presence is checked, and
-  // for a world totems.total above 0 (AC 23); inner fields belong to other systems.
+  // for a world a whole totems.total above 0 (AC 23); inner fields belong to other systems.
   function checkBuiltBlocks(r, id, err) {
     if (r.built !== true || !hasOwn(BUILT_BLOCKS, r.kind)) return;
     for (const b of BUILT_BLOCKS[r.kind]) {
@@ -523,13 +523,13 @@ const WorldDef = (() => {
     if (r.kind === 'world') checkTotemsTotal(r.totems, id, err);
   }
 
-  // AC 23: a built world's totems.total must be a finite number above 0 (the guard progress()
-  // uses), or the world can never be finished. A missing block is already reported as missing.
+  // AC 23: a built world's totems.total must be a whole number above 0: with 0 it can never be
+  // finished, and a gate draws one pip each. A missing block is already reported as missing.
   function checkTotemsTotal(totems, id, err) {
     if (absent(totems)) return;
     const total = isRecord(totems) ? totems.total : undefined;
-    if (!Number.isFinite(total) || total <= 0) {
-      err(id, 'totems.total', `built world ${show(id)} needs totems.total above 0, not ${show(total)} (rule 10)`);
+    if (!Number.isInteger(total) || total <= 0) {
+      err(id, 'totems.total', `built world ${show(id)} needs a whole totems.total above 0, not ${show(total)} (rule 10)`);
     }
   }
 
@@ -568,7 +568,7 @@ const WorldDef = (() => {
    * or falsy, WorldDef.verbRegistry is used.
    * Rules 9 and 10: a world's mechanic names a known verb with params inside its ranges; every
    * record carries its core fields; a built record carries its blocks, and a built world has
-   * totems.total above 0.
+   * a whole totems.total above 0.
    *
    * Example:
    *   const r = WorldDef.check([hubRecord, worldRecord]);
