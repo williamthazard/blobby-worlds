@@ -816,7 +816,7 @@ test("Story 030 AC25 port: the hub's shapes match all 88 recorded before the sto
   vm.runInNewContext(code + "\nactivatePlace(PLACES.find((r) => r.kind === 'hub').terrain);\nthis.__got = getNearbyColliders(0, 0, 1000, []);", sandbox);
   const got = [...sandbox.__got];
   assert.equal(BEFORE_030.length, 88);
-  assert.equal(got.length, 88);
+  assert.equal(got.length, 90); // story 066's two gate posts come after the recorded ones
   const matches = (c, [x, z, r, topY, standable, pad]) =>
     Math.abs(c.x - x) <= 0.001 && Math.abs(c.z - z) <= 0.001 && Math.abs(c.r - r) <= 0.001 &&
     Math.abs(c.topY - topY) <= 0.001 && c.standable === !!standable && c.pad === !!pad;

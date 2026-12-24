@@ -26,6 +26,13 @@ if (placeReload) {
 // The hub's buildings are solid only while it is the active place.
 activatePlace(PLACE_RECORDS.find((r) => r.kind === 'hub').terrain);
 
+// The hub's gates, built before the boot warm so every look is compiled before play.
+const failedWorlds = new Set(); // story 051 replaces it
+const carriedTotems = {}; // no live totems yet
+const hubCtx = { place: 'hub', phase: '', paused: false, loading: false, contextLost: false, dead: false, hidden: false, covered: false, failedWorlds };
+const hubGates = HubGates.buildGates(scene, PLACE_RECORDS, heightAt, Textures.sets, Shaders.createGlowSprite);
+HubGates.showGates(hubGates, PLACE_RECORDS, carriedTotems, failedWorlds);
+
 // ---------- 1. Species & Constants ----------
 
 const LAND = [
@@ -4639,6 +4646,16 @@ function loop(now) {
   time += dt;
   playSec += Math.min(frameSec, 1);
 
+  hubCtx.phase = Flow.status.phase;
+  hubCtx.paused = Flow.status.paused;
+  hubCtx.loading = Flow.status.loading;
+  hubCtx.contextLost = Flow.status.contextLost;
+  hubCtx.dead = Flow.status.dead;
+  hubCtx.hidden = !!document.hidden;
+  hubCtx.covered = Flow.status.endingCard; // the one cover over play that the other flags miss
+  HubGates.hubTick(Math.min(frameSec, 1), hubCtx);
+  HubGates.showGates(hubGates, PLACE_RECORDS, carriedTotems, failedWorlds);
+
   if (hitStopT > 0) {
     hitStopT = Math.max(0, hitStopT - dt);
     updateCombatVfx(dt);
@@ -4653,6 +4670,7 @@ function loop(now) {
   }
 
   Physics.updatePlayer(dt, time, player, buildLookCandidates());
+  HubGates.clearView(hubGates, camera.position, P);
   updateAirUI();
   updateWish(dt);
   updatePickups(dt, time);

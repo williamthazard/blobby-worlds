@@ -162,10 +162,15 @@ const PLACES = [
         { id: 'canyon-crown', x: -98, z: -28, clear: 0.95, colliders: [{ dx: 0, dz: 0, r: 0.95, top: 1.52, standable: true }] },
         { id: 'frost-tarn', x: -48, z: -78, clear: 0.95, colliders: [{ dx: 0, dz: 0, r: 0.95, top: 1.52, standable: true }] },
         { id: 'sunken-vault', x: -32, z: 92, clear: 0.95, colliders: [{ dx: 0, dz: 0, r: 0.95, top: 1.52, standable: true }] },
+        // the Sunlit Ruins gate's posts, drawn by hub.js; the doorway between them is open ground
+        { id: 'sunlit-gate', x: 26.6, z: 2.3, clear: 0.55, colliders: [
+          { dx: -1.02, dz: 1.66, r: 0.55, top: 4.2, standable: true },
+          { dx: 1.02, dz: -1.66, r: 0.55, top: 4.2, standable: true },
+        ] },
       ],
     },
     gates: [
-      { world: 'sunlit-ruins', x: 25.4, z: -3.1, spoke: [[7.6, 0.8], [13.5, -0.5], [19.5, -1.8], [25.4, -3.1]] },
+      { world: 'sunlit-ruins', landmark: 'sunlit-gate', x: 26.6, z: 2.3, spoke: [[7.6, 0.8], [13.5, -0.5], [19.5, -1.8], [23.2, 0.2], [26.6, 2.3]] },
     ],
   },
   {

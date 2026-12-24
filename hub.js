@@ -1,6 +1,7 @@
 'use strict';
-// Sanctuary hub & gates, Rules 4 and 9, F1, F2, F5 (design/gdd/sanctuary-hub-gates.md).
-// Stories 023, 024 and 037: no rendering.
+// Sanctuary hub & gates, Rules 4, 5 and 9, F1, F2, F5, Visual requirements
+// (design/gdd/sanctuary-hub-gates.md). Stories 023, 024, 037 (state) and 066 (gate meshes).
+// THREE is touched only inside functions, so the state functions load without it.
 const HubGates = (() => {
   const rest = {}; // { [worldId]: seconds of hub play time since it last failed }; session only, never saved
   let step = 0; // this tick's dt, for advance (module level so hubTick creates no closure)
@@ -91,5 +92,307 @@ const HubGates = (() => {
     ctx.failedWorlds.forEach(advance);
   }
 
-  return Object.freeze({ gateState, pipsFor, nextGate, rests, join, hubTick });
+  // ---------- Story 066: how the gates look ----------
+
+  /** Emblem emissive intensity per look. A Resting gate warms from `comingSoon` to its normal value. */
+  const LOOK_BRIGHTNESS = Object.freeze({ comingSoon: 0.18, sealed: 0.75, open: 0.75, lit: 1.1 });
+
+  /** Metres, gate-local: the posts stand at x = ±postX. The hub's colliders in places.js match. */
+  const GATE_SHAPE = Object.freeze({ postX: 1.95, postWidth: 0.78 });
+
+  const SINK = 0.3; // posts and door reach into the ground, so uneven land shows no gap
+  const POST_H = 3.3;
+  const CAP_H = 0.28;
+  const BEAM_W = 5.4;
+  const BEAM_H = 0.62;
+  const BEAM_D = 0.95;
+  const BEAM_Y = POST_H + CAP_H; // beam underside, and the top of the door
+  const SEAM = 0.1; // the groove between the closed leaves
+  const LEAF_D = 0.24;
+  const HINGE_X = GATE_SHAPE.postX - GATE_SHAPE.postWidth / 2;
+  const LEAF_W = HINGE_X - SEAM / 2;
+  const OPEN_ANGLE = 1.75; // radians: swung back past square, clear of the doorway
+  const PIP_STEP = 0.55;
+
+  /**
+   * Emblem brightness of a gate in `state`. `normalState` and `rest` (seconds) count only while
+   * Resting: a missing, negative or NaN rest is 0.
+   */
+  function emblemBrightness(state, normalState, rest, cooldownS = 60) {
+    if (state !== 'resting') return LOOK_BRIGHTNESS[state];
+    const share = rest > 0 ? Math.min(rest / cooldownS, 1) : 0;
+    const from = LOOK_BRIGHTNESS.comingSoon;
+    return from + (LOOK_BRIGHTNESS[normalState] - from) * share;
+  }
+
+  /** rotation.y that turns a gate's front (local +z) back along the last step of its spoke. */
+  function gateYaw(spoke) {
+    const [ax, az] = spoke[spoke.length - 2];
+    const [bx, bz] = spoke[spoke.length - 1];
+    return Math.atan2(ax - bx, az - bz);
+  }
+
+  // One geometry from many (position, normal, uv), so one draw call.
+  function merge(parts) {
+    const flat = parts.map((g) => (g.index ? g.toNonIndexed() : g));
+    const out = new THREE.BufferGeometry();
+    for (const [name, size] of [['position', 3], ['normal', 3], ['uv', 2]]) {
+      const data = new Float32Array(flat.reduce((n, g) => n + g.attributes[name].array.length, 0));
+      let at = 0;
+      for (const g of flat) {
+        data.set(g.attributes[name].array, at);
+        at += g.attributes[name].array.length;
+      }
+      out.setAttribute(name, new THREE.BufferAttribute(data, size));
+    }
+    return out;
+  }
+
+  // A stone block centred at (x, y, z). UVs in metres, one texture repeat per 2 m, so every
+  // face shows courses at one scale instead of one stretched picture.
+  function block(w, h, d, x, y, z) {
+    const g = new THREE.BoxGeometry(w, h, d);
+    g.translate(x, y, z);
+    const { position: p, normal: n, uv } = g.attributes;
+    for (let i = 0; i < p.count; i++) {
+      const side = Math.abs(n.getX(i)) > 0.5;
+      const flatTop = Math.abs(n.getY(i)) > 0.5;
+      uv.setXY(i, (side ? p.getZ(i) : p.getX(i)) / 2, (flatTop ? p.getZ(i) : p.getY(i)) / 2);
+    }
+    return g;
+  }
+
+  // Standard material, colours converted as regions.js makeMat does.
+  function standard(opts) {
+    const m = new THREE.MeshStandardMaterial(opts);
+    m.color.convertSRGBToLinear();
+    m.emissive.convertSRGBToLinear();
+    return m;
+  }
+
+  function stone(sets, color) {
+    const opts = { color, roughness: 0.86, metalness: 0.04 };
+    for (const k of ['map', 'normalMap', 'roughnessMap']) if (sets.stone && sets.stone[k]) opts[k] = sets.stone[k];
+    return standard(opts);
+  }
+
+  // Half sun: a bar, a half ring on it, a pointer and five rays. `y` is the beam's top.
+  function halfSun(y) {
+    const hub = y + 0.14;
+    const parts = [
+      new THREE.BoxGeometry(1.9, 0.14, 0.26).translate(0, y + 0.07, 0),
+      new THREE.TorusGeometry(0.85, 0.07, 6, 24, Math.PI).translate(0, hub, 0),
+      new THREE.ConeGeometry(0.2, 0.72, 4).translate(0, hub + 0.36, 0),
+    ];
+    for (let deg = 30; deg <= 150; deg += 30) {
+      const a = (deg * Math.PI) / 180;
+      parts.push(new THREE.BoxGeometry(0.09, 0.24, 0.2).rotateZ(a - Math.PI / 2)
+        .translate(Math.cos(a) * 1.06, hub + Math.sin(a) * 1.06, 0));
+    }
+    return parts;
+  }
+
+  const EMBLEMS = new Map([['colonnade', halfSun]]); // by motif id
+  const diamond = (y) => [new THREE.OctahedronGeometry(0.6).translate(0, y + 0.6, 0)];
+
+  // A world whose record failed the start check keeps its gate (Coming soon), so its fields may be bad.
+  const accentOf = (r) => (r && r.palette && r.palette.accent) || 0xffffff;
+
+  function emblemMesh(motif, accent) {
+    const key = Array.isArray(motif) && motif.find((m) => EMBLEMS.has(m));
+    const material = standard({ color: 0x46536e, emissive: accent, roughness: 0.7, metalness: 0 });
+    return new THREE.Mesh(merge((EMBLEMS.get(key) || diamond)(BEAM_Y + BEAM_H)), material);
+  }
+
+  // Where pip i of `total` sits, and its size: a row on the beam, or a circle on the door.
+  function pipSpot(kind, total, i) {
+    if (kind === 'ring') {
+      const r = 1.15;
+      const a = (i / total) * Math.PI * 2; // from the top, clockwise
+      const scale = Math.min(1, (Math.PI * 2 * r) / (total * 0.5));
+      return { x: Math.sin(a) * r, y: 1.8 + Math.cos(a) * r, z: LEAF_D / 2 + 0.05, scale };
+    }
+    const scale = Math.min(1, (BEAM_W - 0.2) / ((total - 1) * PIP_STEP + 0.4));
+    return { x: (i - (total - 1) / 2) * PIP_STEP * scale, y: BEAM_Y + BEAM_H / 2, z: BEAM_D / 2 + 0.05, scale };
+  }
+
+  // All the marks in two meshes, lit and unlit; the draw range picks which of each shows.
+  function pipMeshes(pre, accent) {
+    const { kind, total } = pipsFor(pre, {});
+    if (!total) return null;
+    const make = (shape, material) => {
+      const geo = merge(Array.from({ length: total }, (_, i) => {
+        const s = pipSpot(kind, total, i);
+        return shape().scale(s.scale, s.scale, s.scale).translate(s.x, s.y, s.z);
+      }));
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.userData.perMark = geo.attributes.position.count / total;
+      return mesh;
+    };
+    return {
+      total,
+      onDoor: kind === 'ring',
+      lit: make(() => new THREE.OctahedronGeometry(0.2),
+        standard({ color: accent, emissive: accent, emissiveIntensity: 1.1, roughness: 0.5, metalness: 0 })),
+      unlit: make(() => new THREE.TorusGeometry(0.155, 0.045, 6, 14),
+        standard({ color: 0x1c2030, roughness: 0.9, metalness: 0 })),
+    };
+  }
+
+  function buildGate(entry, view, records, sets, createGlow) {
+    const accent = accentOf(records.find((r) => r.id === entry.world));
+    const group = new THREE.Group();
+    const add = (mesh, shadows) => {
+      if (shadows) mesh.castShadow = mesh.receiveShadow = true;
+      group.add(mesh);
+      return mesh;
+    };
+
+    const parts = [block(BEAM_W, BEAM_H, BEAM_D, 0, BEAM_Y + BEAM_H / 2, 0)];
+    for (const x of [-GATE_SHAPE.postX, GATE_SHAPE.postX]) {
+      const w = GATE_SHAPE.postWidth;
+      parts.push(
+        block(w, POST_H + SINK, w, x, (POST_H - SINK) / 2, 0),
+        block(1.05, 0.35 + SINK, 1.05, x, (0.35 - SINK) / 2, 0),
+        block(1.05, CAP_H, 1.05, x, POST_H + CAP_H / 2, 0));
+    }
+    const stoneMesh = add(new THREE.Mesh(merge(parts), stone(sets, 0xc9c4b8)), true);
+
+    const doorMat = stone(sets, 0x8d939c); // cooler and darker than the frame, so the door stands out from it
+    // Each leaf's origin is its hinge, so opening is one rotation.
+    const leaves = [1, -1].map((side) => {
+      const h = BEAM_Y + SINK;
+      const y = (BEAM_Y - SINK) / 2;
+      // Each leaf shows the whole stone picture, twice over its height: a pair of carved doors. In
+      // metres, as block does, the courses run across both leaves and it reads as a wall.
+      const slab = new THREE.BoxGeometry(LEAF_W, h, LEAF_D).translate((side * LEAF_W) / 2, y, 0);
+      const { uv } = slab.attributes;
+      for (let i = 0; i < uv.count; i++) uv.setY(i, uv.getY(i) * 2);
+      const slabs = [slab];
+      // One leaf carries a thin lip behind the seam, so the land behind never shows through it.
+      if (side === 1) slabs.push(block(SEAM, h, 0.04, LEAF_W + SEAM / 2, y, 0.02 - LEAF_D / 2));
+      const leaf = add(new THREE.Mesh(merge(slabs), doorMat), true);
+      leaf.position.x = -side * HINGE_X;
+      return leaf;
+    });
+
+    const own = add(emblemMesh(view.motif, accent));
+    let required = null;
+    let pre;
+    let pips = null;
+    if (view.opensAfter !== null) {
+      pre = records.find((r) => r.id === view.opensAfter);
+      const preAccent = accentOf(pre);
+      required = add(emblemMesh(pre && pre.motif, preAccent));
+      pips = pipMeshes(pre, preAccent);
+      if (pips) {
+        for (const marks of [pips.lit, pips.unlit]) {
+          add(marks);
+          if (!pips.onDoor) continue;
+          leaves[0].add(marks); // carried by a door half, so clearView hides them with it
+          marks.position.x = HINGE_X;
+        }
+      }
+    }
+
+    const glow = add(createGlow(accent, 1, 0, true));
+    glow.position.set(0, 1.7, 0);
+
+    // A ring of light following the opening, just in front of the caps.
+    const frameParts = [new THREE.BoxGeometry(HINGE_X * 2, 0.08, 0.08).translate(0, BEAM_Y - 0.04, 0.55)];
+    for (const x of [-HINGE_X + 0.04, HINGE_X - 0.04]) {
+      frameParts.push(new THREE.BoxGeometry(0.08, BEAM_Y, 0.08).translate(x, BEAM_Y / 2, 0.55));
+    }
+    const frame = add(new THREE.Mesh(merge(frameParts),
+      standard({ color: 0x1c2030, emissive: accent, emissiveIntensity: 0.8, roughness: 0.7, metalness: 0 })));
+
+    return { id: entry.world, pre, group, stone: stoneMesh, leaves, own, required, pips, glow, frame, state: null, filled: 0 };
+  }
+
+  /**
+   * Builds every hub gate, with the meshes of all five looks, and adds one group per gate to
+   * `scene`. Call once at start, before the boot warm, then showGates. `records` are the checked
+   * place records; `createGlow` is Shaders.createGlowSprite. Returns the list for showGates.
+   */
+  function buildGates(scene, records, heightAt, textureSets, createGlow) {
+    const hub = records.find((r) => r.kind === 'hub');
+    const gates = [];
+    for (const world of records) {
+      if (world === hub) continue;
+      const view = WorldDef.gateView(world, hub);
+      for (const entry of view.gates) {
+        const gate = buildGate(entry, view, records, textureSets, createGlow);
+        gate.group.position.set(entry.x, heightAt(entry.x, entry.z), entry.z);
+        gate.group.rotation.y = gateYaw(entry.spoke);
+        scene.add(gate.group);
+        gates.push(gate);
+      }
+    }
+    return gates;
+  }
+
+  function applyLook(gate, state, filled) {
+    gate.state = state;
+    gate.filled = filled;
+    const open = state === 'open' || state === 'lit';
+    const sealed = state === 'sealed';
+    gate.leaves[0].rotation.y = open ? OPEN_ANGLE : 0;
+    gate.leaves[1].rotation.y = open ? -OPEN_ANGLE : 0;
+    gate.own.visible = !sealed;
+    if (gate.required) gate.required.visible = sealed;
+    if (gate.pips) {
+      const { total, lit, unlit } = gate.pips;
+      lit.visible = sealed && filled > 0;
+      unlit.visible = sealed && filled < total;
+      lit.geometry.setDrawRange(0, filled * lit.userData.perMark);
+      unlit.geometry.setDrawRange(filled * unlit.userData.perMark, (total - filled) * unlit.userData.perMark);
+    }
+    gate.glow.visible = open;
+    const size = state === 'lit' ? 3.8 : 2.6;
+    gate.glow.scale.set(size, size, 1);
+    gate.glow.material.opacity = state === 'lit' ? 0.6 : 0.35;
+    gate.frame.visible = state === 'lit';
+  }
+
+  /** Call each frame of play: shows each gate's current look. Arguments as in gateState. */
+  function showGates(gates, records, totems, failedWorlds) {
+    for (const gate of gates) {
+      const state = gateState(gate.id, records, totems, failedWorlds, rest);
+      const filled = state === 'sealed' ? pipsFor(gate.pre, totems).filled : 0;
+      const changed = state !== gate.state || filled !== gate.filled;
+      if (changed) applyLook(gate, state, filled);
+      if (!changed && state !== 'resting') continue;
+      const normal = state === 'resting' ? gateState(gate.id, records, totems) : state;
+      const emblem = state === 'sealed' ? gate.required : gate.own;
+      emblem.material.emissiveIntensity = emblemBrightness(state, normal, rest[gate.id]);
+    }
+  }
+
+  /**
+   * Call each frame after the camera moves. A closed door is not solid, so it hides itself while it
+   * stands between the camera (`eye`) and the `player` (both { x, z }): walking through never loses them.
+   */
+  function clearView(gates, eye, player) {
+    for (const gate of gates) {
+      const { x, z } = gate.group.position;
+      const s = Math.sin(gate.group.rotation.y);
+      const c = Math.cos(gate.group.rotation.y);
+      // Gate-local: metres in front of the door, then where the line of sight crosses its plane.
+      const eyeFront = (eye.x - x) * s + (eye.z - z) * c;
+      const playerFront = (player.x - x) * s + (player.z - z) * c;
+      let between = false;
+      if (gate.state !== 'open' && gate.state !== 'lit' && eyeFront * playerFront < 0) {
+        const eyeAcross = (eye.x - x) * c - (eye.z - z) * s;
+        const playerAcross = (player.x - x) * c - (player.z - z) * s;
+        const at = eyeAcross + ((playerAcross - eyeAcross) * eyeFront) / (eyeFront - playerFront);
+        between = Math.abs(at) < GATE_SHAPE.postX;
+      }
+      for (const leaf of gate.leaves) leaf.visible = !between;
+    }
+  }
+
+  return Object.freeze({
+    gateState, pipsFor, nextGate, rests, join, hubTick,
+    LOOK_BRIGHTNESS, GATE_SHAPE, emblemBrightness, gateYaw, buildGates, showGates, clearView,
+  });
 })();

@@ -26,6 +26,16 @@ function loadTerrain() {
 }
 
 const { WorldDef: WD, HubGates: HG, PLACES: VM_PLACES } = loadRecords();
+
+// The gates built with the vendored three.js (geometry needs no canvas), on flat ground.
+function buildRealGates() {
+  const code = ['vendor/three.min.js', 'music-keys.js', 'worlddef.js', 'hub.js', 'places.js'].map(src).join('\n');
+  const sandbox = { console };
+  vm.runInNewContext(code + `
+this.scene = new THREE.Scene();
+this.gates = HubGates.buildGates(this.scene, PLACES, () => 0, {}, () => new THREE.Sprite());`, sandbox);
+  return sandbox;
+}
 const T = loadTerrain();
 // JSON round-trip: vm-realm arrays and objects would fail deepStrictEqual.
 const PLACES = JSON.parse(JSON.stringify(VM_PLACES));
@@ -123,8 +133,40 @@ test('Hub gate: exactly one gate, for sunlit-ruins, with only the fields the sto
   assert.equal(HUB.gates.length, 1);
   const g = HUB.gates[0];
   assert.equal(g.world, 'sunlit-ruins');
-  // No `ring` (its default applies) and no `landmark` (story 066 draws the first one).
-  assert.deepEqual(Object.keys(g).sort(), ['spoke', 'world', 'x', 'z']);
+  // No `ring` (its default applies).
+  assert.deepEqual(Object.keys(g).sort(), ['landmark', 'spoke', 'world', 'x', 'z']);
+  const mark = HUB.terrain.landmarks.find((l) => l.id === g.landmark);
+  assert.equal(g.landmark, 'sunlit-gate');
+  assert.deepEqual([mark.x, mark.z], [g.x, g.z]);
+});
+
+test('Story 066: the gate posts drawn by hub.js stand on their colliders, and the doorway is open', () => {
+  const g = HUB.gates[0];
+  const { postX, postWidth } = HG.GATE_SHAPE;
+  const yaw = HG.gateYaw(VM_PLACES[0].gates[0].spoke);
+  const marks = HUB.terrain.landmarks.find((l) => l.id === g.landmark).colliders;
+  assert.equal(marks.length, 2);
+  for (const side of [1, -1]) {
+    // three's rotation.y takes local (x, 0, 0) to (x cos, 0, -x sin).
+    const at = { x: g.x + side * postX * Math.cos(yaw), z: g.z - side * postX * Math.sin(yaw) };
+    const hit = marks.find((c) => dist({ x: g.x + c.dx, z: g.z + c.dz }, at) <= 0.05);
+    assert.ok(hit && hit.r >= postWidth / 2, `post ${side}`);
+  }
+
+  // The meshes themselves: the stone near the ground (posts and bases) is centred on the post offset.
+  const { gates, scene } = buildRealGates();
+  const p = gates[0].stone.geometry.attributes.position;
+  for (const side of [1, -1]) {
+    const xs = [];
+    for (let i = 0; i < p.count; i++) if (p.getY(i) < 1 && p.getX(i) * side > 0) xs.push(p.getX(i));
+    assert.ok(Math.abs((Math.min(...xs) + Math.max(...xs)) / 2 - side * postX) < 1e-5);
+  }
+  assert.deepEqual([scene.children[0].position.x, scene.children[0].position.z], [g.x, g.z]);
+
+  // Every shape of the hub leaves 1 m clear around the middle of the doorway.
+  for (const l of HUB.terrain.landmarks) {
+    for (const c of l.colliders) assert.ok(dist({ x: l.x + c.dx, z: l.z + c.dz }, g) - c.r >= 1, l.id);
+  }
 });
 
 test('Hub gate: the centre is 9.6 m to 40 m from spawn, and on dry ground', () => {
@@ -154,11 +196,11 @@ test('Land and state: validatePlaceTerrain returns no errors for the hub, and th
 // Story 030, AC 25: the hub's solid shapes are place data. The clearings world.js keeps free of trees and rocks
 // today, for Stories 125 and 127; any other landmark clears only its own largest shape.
 const CLEARINGS = { 'star-sanctuary': 12, 'sun-dial-obelisk': 9, 'great-tree': 10, 'tidecallers-arch': 9, 'sun-gate': 10, 'summit-star-spire': 10 };
-test("Story 030 AC25: the hub's landmarks have unique ids, today's clearings and 88 shapes in all", () => {
+test("Story 030 AC25: the hub's landmarks have unique ids, today's clearings and 90 shapes in all", () => {
   const list = HUB.terrain.landmarks;
   assert.equal(new Set(list.map((l) => l.id)).size, list.length);
   for (const l of list) assert.equal(l.clear, CLEARINGS[l.id] ?? Math.max(...l.colliders.map((c) => c.r)), l.id);
-  assert.equal(list.reduce((n, l) => n + l.colliders.length, 0), 88);
+  assert.equal(list.reduce((n, l) => n + l.colliders.length, 0), 90);
 });
 
 test('AC 24: at 0 lit the sky is exactly night, and at 16 lit exactly day', () => {

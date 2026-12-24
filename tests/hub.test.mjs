@@ -337,3 +337,209 @@ test('next gate: a chain that breaks at a missing record counts the steps up to 
   assert.equal(next([...broken, rec('C', null, true, 8)], t({ A: 8 })), 'C');
   assert.equal(next([...SEVEN.slice(0, 4), ...broken], t({ W1: 8, W2: 8, W3: 8, A: 8 })), 'B');
 });
+
+// Story 066: the gates' looks, built with the vendored three.js (geometry needs no canvas).
+const GATE_SRC = ['../vendor/three.min.js', '../music-keys.js', '../worlddef.js', '../hub.js']
+  .map((f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n');
+const PRE_ACCENT = 0xff8800;
+const OWN_ACCENT = 0x9abcf5;
+
+// Gate world G opens after P. P's motif is the half sun, G's is unknown (the fallback shape).
+function gateScene({ total = 8, built = true, opensAfter = 'P', broken = {}, spoke = [[0, 0], [5, 0]] } = {}) {
+  const [x, z] = spoke[spoke.length - 1];
+  const records = [
+    { id: 'hub', kind: 'hub', gates: [{ world: 'G', x, z, spoke }] },
+    { id: 'P', kind: 'world', built: true, opensAfter: null, motif: ['colonnade'], totems: { total }, palette: { accent: PRE_ACCENT } },
+    { id: 'G', kind: 'world', built, opensAfter, motif: ['nope'], totems: { total: 8 }, palette: { accent: OWN_ACCENT }, ...broken },
+  ];
+  const sandbox = { console };
+  vm.runInNewContext(GATE_SRC + `
+const records = ${JSON.stringify(records)};
+this.H = HubGates;
+this.records = records;
+this.scene = new THREE.Scene();
+this.gates = HubGates.buildGates(this.scene, records, () => 2, {}, () => new THREE.Sprite(new THREE.SpriteMaterial()));
+this.linear = (hex) => new THREE.Color(hex).convertSRGBToLinear().getHex();`, sandbox);
+  const { H, gates, linear } = sandbox;
+  const failed = new Set();
+  const show = (lit = {}) => H.showGates(gates, sandbox.records, t(lit), failed);
+  const tick = (dt, o) => H.hubTick(dt, ctx(failed, o));
+  return { H, gate: gates[0], scene: sandbox.scene, linear, failed, show, tick };
+}
+const marks = (mesh) => (mesh.visible ? mesh.geometry.drawRange.count / mesh.userData.perMark : 0);
+const doorOpen = (gate) => gate.leaves.every((l) => l.rotation.y !== 0);
+
+test('AC 27: resting brightness is Coming soon at 0, halfway at 30, normal at 60 and beyond', () => {
+  const { H } = gateScene();
+  const { comingSoon, open, lit } = H.LOOK_BRIGHTNESS;
+  for (const [normal, end] of [['open', open], ['lit', lit]]) {
+    const at = (rest) => H.emblemBrightness('resting', normal, rest, 60);
+    assert.equal(at(0), comingSoon);
+    assert.ok(Math.abs(at(30) - (comingSoon + end) / 2) < 1e-12);
+    assert.equal(at(60), end);
+    assert.equal(at(600), end);
+    let last = at(0);
+    for (let rest = 0.5; rest <= 70; rest += 0.5) {
+      assert.ok(at(rest) >= last, `never falls at ${rest}`);
+      last = at(rest);
+    }
+    for (const bad of [-5, NaN, undefined]) assert.equal(at(bad), comingSoon, String(bad));
+  }
+  for (const state of ['comingSoon', 'sealed', 'open', 'lit']) assert.equal(H.emblemBrightness(state, state), H.LOOK_BRIGHTNESS[state]);
+});
+
+test('AC 27: a resting gate warms as hub time passes, holds when it does not, and ends Open', () => {
+  const { H, gate, failed, show, tick } = gateScene({ opensAfter: null });
+  const glow = () => gate.own.material.emissiveIntensity;
+  failed.add('G');
+  H.join('G');
+  show();
+  assert.equal(glow(), H.LOOK_BRIGHTNESS.comingSoon);
+  assert.equal(doorOpen(gate), false);
+  tick(30);
+  show();
+  const half = glow();
+  assert.ok(half > H.LOOK_BRIGHTNESS.comingSoon && half < H.LOOK_BRIGHTNESS.open);
+  for (const stop of [{ paused: true }, { dead: true }, { place: 'W2' }]) {
+    tick(10, stop);
+    show();
+    assert.equal(glow(), half, JSON.stringify(stop));
+  }
+  tick(30);
+  show();
+  assert.equal(glow(), H.LOOK_BRIGHTNESS.open);
+  assert.equal(doorOpen(gate), true);
+});
+
+test("Sealed shows the required world's emblem, 3 of 8 pips lit, and a closed door", () => {
+  const { H, gate, linear, show } = gateScene();
+  show({ P: 3 });
+  assert.equal(gate.state, 'sealed');
+  assert.deepEqual([gate.required.visible, gate.own.visible], [true, false]);
+  assert.equal(gate.required.material.emissive.getHex(), linear(PRE_ACCENT));
+  assert.equal(gate.required.material.emissiveIntensity, H.LOOK_BRIGHTNESS.sealed);
+  assert.notEqual(gate.required.geometry.attributes.position.count, gate.own.geometry.attributes.position.count);
+  assert.deepEqual([marks(gate.pips.lit), marks(gate.pips.unlit)], [3, 5]);
+  assert.equal(gate.pips.unlit.geometry.drawRange.start, 3 * gate.pips.unlit.userData.perMark);
+  assert.equal(doorOpen(gate), false);
+  assert.equal(gate.glow.visible, false);
+  show({ P: 4 });
+  assert.deepEqual([marks(gate.pips.lit), marks(gate.pips.unlit)], [4, 4], 'follows the count');
+});
+
+test('12 pips fit on the beam; above 12 the marks ring the door instead', () => {
+  const box = (total) => {
+    const { gate, show } = gateScene({ total });
+    show({ P: 5 });
+    assert.deepEqual([marks(gate.pips.lit), marks(gate.pips.unlit)], [5, total - 5]);
+    gate.pips.unlit.geometry.computeBoundingBox();
+    return gate.pips.unlit.geometry.boundingBox;
+  };
+  const row = box(12);
+  assert.ok(row.max.x <= 2.7 && row.min.y > 3.58, 'on the beam');
+  const ring = box(13);
+  assert.ok(ring.max.y < 3.58 && ring.min.y < 1.5 && ring.max.x < 1.56, 'on the door');
+});
+
+test('a world with a broken palette or motif still gets its Coming soon gate, with the fallback emblem', () => {
+  for (const broken of [{ palette: undefined }, { palette: 'blue' }, { palette: {} }, { motif: 'colonnade' }, { motif: undefined }]) {
+    const { gate, show } = gateScene({ built: false, opensAfter: null, broken });
+    show();
+    assert.equal(gate.state, 'comingSoon', JSON.stringify(broken));
+    assert.equal(gate.own.geometry.attributes.position.count, gateScene().gate.own.geometry.attributes.position.count);
+  }
+});
+
+test('the closed door is two halves with a seam, and nothing shows through it', () => {
+  const { gate, show } = gateScene({ built: false, opensAfter: null });
+  show();
+  // Each leaf's own span across the doorway, in gate metres: the slab in front, and the lip behind the seam.
+  const spans = gate.leaves.map((leaf) => {
+    const p = leaf.geometry.attributes.position;
+    const xs = (front) => Array.from({ length: p.count }, (_, i) => i).filter((i) => !front || p.getZ(i) > 0.1).map((i) => p.getX(i) + leaf.position.x);
+    return { front: [Math.min(...xs(true)), Math.max(...xs(true))], all: [Math.min(...xs(false)), Math.max(...xs(false))] };
+  });
+  const [left, right] = spans;
+  const seam = right.front[0] - left.front[1];
+  assert.ok(seam > 0.05 && seam < 0.15, `seam ${seam}`);
+  assert.ok(left.all[1] >= right.all[0] - 1e-6, 'the lip closes the seam');
+});
+
+test('a closed door hides itself only while it stands between the camera and the player', () => {
+  // The gate stands at (5, 0) and faces -x, so its doorway runs along z.
+  const { H, gate, show } = gateScene({ built: false, opensAfter: null });
+  show();
+  const doorShown = (eye, player) => {
+    H.clearView([gate], { x: eye[0], z: eye[1] }, { x: player[0], z: player[1] });
+    assert.equal(gate.leaves[0].visible, gate.leaves[1].visible);
+    return gate.leaves[0].visible;
+  };
+  assert.equal(doorShown([-6, 0], [3, 0]), true, 'player in front, camera behind them');
+  assert.equal(doorShown([-4, 0], [7, 0]), false, 'player walked through');
+  assert.equal(doorShown([14, 1], [3, -1]), false, 'camera on the far side, player in front');
+  assert.equal(doorShown([-4, 0], [7, 12]), true, 'the line of sight passes beside the gate');
+  assert.equal(doorShown([6, 0], [17, 0]), true, 'camera came through too');
+  assert.equal(doorShown([5, 0], [5, 0]), true, 'both in the doorway');
+
+  const open = gateScene({ opensAfter: null });
+  open.show();
+  open.H.clearView([open.gate], { x: -4, z: 0 }, { x: 7, z: 0 });
+  assert.equal(open.gate.leaves[0].visible, true, 'an open door is already out of the way');
+});
+
+test('a closed door hides itself at an angled gate too', () => {
+  // The gate stands at (3, 4) and faces (-0.6, -0.8). Points are [metres in front, metres across].
+  const { H, gate, show } = gateScene({ built: false, opensAfter: null, spoke: [[0, 0], [3, 4]] });
+  show();
+  const at = ([front, across]) => ({ x: 3 - 0.6 * front - 0.8 * across, z: 4 - 0.8 * front + 0.6 * across });
+  for (const [eye, player, shown] of [
+    [[8, 1], [-3, -1], false], // crosses 0.5 m from the middle
+    [[8, -6], [-3, 4], false], // crosses 1.3 m from the middle
+    [[8, 1], [-3, 6], true], // passes 4.6 m to the side
+    [[8, -9], [-3, -1], true], // passes 3.2 m to the other side
+    [[6, 5], [2, -4], true], // both in front
+    [[-2, 5], [-7, -4], true], // both behind
+  ]) {
+    H.clearView([gate], at(eye), at(player));
+    assert.equal(gate.leaves[0].visible, shown, `camera ${eye}, player ${player}`);
+  }
+});
+
+test('a circle of pips hides with the door it sits on; a row on the beam stays', () => {
+  const shown = (o) => !o || (o.visible && shown(o.parent));
+  for (const [total, onDoor] of [[16, true], [8, false]]) {
+    const { H, gate, scene, show } = gateScene({ total });
+    show({ P: 5 });
+    scene.updateMatrixWorld(true);
+    const { lit, unlit } = gate.pips;
+    const middle = lit.localToWorld(lit.position.clone().set(0, 0, 0));
+    assert.ok(Math.hypot(middle.x - 5, middle.z) < 1e-9, 'centred on the gate');
+    H.clearView([gate], { x: -6, z: 0 }, { x: 3, z: 0 });
+    assert.deepEqual([shown(lit), shown(unlit)], [true, true], `${total}: player in front`);
+    H.clearView([gate], { x: -4, z: 0 }, { x: 7, z: 0 });
+    assert.deepEqual([shown(lit), shown(unlit)], [!onDoor, !onDoor], `${total}: player behind`);
+  }
+});
+
+test('Open, Lit and Coming soon: own emblem, no pips, door and glow to match', () => {
+  const looks = (opts, lit) => {
+    const { gate, linear, show } = gateScene(opts);
+    show(lit);
+    assert.equal(gate.own.visible, true);
+    assert.equal(gate.own.material.emissive.getHex(), linear(OWN_ACCENT));
+    if (gate.pips) assert.deepEqual([gate.pips.lit.visible, gate.pips.unlit.visible], [false, false]);
+    return [gate.state, doorOpen(gate), gate.glow.visible, gate.frame.visible];
+  };
+  assert.deepEqual(looks({ built: false }, {}), ['comingSoon', false, false, false]);
+  assert.deepEqual(looks({ opensAfter: null }, {}), ['open', true, true, false]);
+  assert.deepEqual(looks({}, { P: 8, G: 8 }), ['lit', true, true, true]);
+});
+
+test('a Coming soon gate is four visible meshes, placed on the land facing back along its spoke', () => {
+  const { gate, scene, show } = gateScene({ built: false, opensAfter: null });
+  show();
+  assert.equal(gate.group.children.filter((c) => c.visible).length, 4);
+  assert.equal(scene.children[0], gate.group);
+  assert.deepEqual([gate.group.position.x, gate.group.position.y, gate.group.position.z], [5, 2, 0]);
+  assert.equal(gate.group.rotation.y, -Math.PI / 2);
+});

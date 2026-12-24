@@ -790,7 +790,8 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const regionsCode = fs.readFileSync(new URL('../regions.js', import.meta.url), 'utf8');
   const musicKeysCode = fs.readFileSync(new URL('../music-keys.js', import.meta.url), 'utf8');
   const worldDefCode = fs.readFileSync(new URL('../worlddef.js', import.meta.url), 'utf8');
-  const placeCodes = [musicKeysCode, worldDefCode, placesCode ?? ''];
+  const hubCode = fs.readFileSync(new URL('../hub.js', import.meta.url), 'utf8');
+  const placeCodes = [musicKeysCode, worldDefCode, placesCode ?? '', hubCode];
   const worldCode = fullWorld ? fs.readFileSync(new URL('../world.js', import.meta.url), 'utf8') : null;
   const modelsCode = fs.readFileSync(new URL('../models.js', import.meta.url), 'utf8');
   const rigCode = fs.readFileSync(new URL('../rig.js', import.meta.url), 'utf8');
@@ -1105,12 +1106,12 @@ test('shipped records: the page starts with no console error and no reload line'
 });
 
 // Story 030, note "Switched on at start": the hub's terrain is active once game.js has started.
-test('Story 030 start: after game.js starts, all 88 hub shapes are found', () => {
+test('Story 030 start: after game.js starts, all 90 hub shapes are found', () => {
   const { dbg } = loadGameHarness({ fullWorld: true });
   const found = dbg.getNearbyColliders(0, 0, 200, []);
   const shapes = vm.runInNewContext(PLACES_CODE + '\nPLACES[0].terrain.landmarks', {})
     .flatMap((l) => l.colliders.map((c) => [l.x + c.dx, l.z + c.dz, c.r]));
-  assert.equal(shapes.length, 88);
+  assert.equal(shapes.length, 90);
   for (const [x, z, r] of shapes) {
     assert.ok(found.some((c) => Math.abs(c.x - x) < 1e-6 && Math.abs(c.z - z) < 1e-6 && c.r === r), 'missing shape at ' + x + ', ' + z);
   }
@@ -2772,6 +2773,54 @@ test('a paused frame does not move the player; the first frame after resume does
   pressKey(win, 'KeyP', 'p');
   frame();
   assert.ok(dbg.P.y < 30, 'play resumes and gravity acts again');
+});
+
+// Story 066: the hub's gates in the real loop. Top-level consts of game.js are read inside its own context.
+function gateHarness() {
+  const h = loadGameHarness({ hash: '#test' });
+  const { failedWorlds, hubGates, HubGates, camera } = vm.runInContext('({ failedWorlds, hubGates, HubGates, camera })', h.sandbox);
+  let t = 1000;
+  const frame = (sec = 1 / 60) => h.rafQueue[h.rafQueue.length - 1](t += sec * 1000);
+  frame(); // the first frame sets the clock
+  return { ...h, frame, failedWorlds, camera, gate: hubGates[0], rest: () => HubGates.rests()['sunlit-ruins'] };
+}
+
+test('Story 066: the game loop runs the rest clock and shows the gate, and holds it while dead or hidden', () => {
+  const { dbg, doc, frame, failedWorlds, gate, rest } = gateHarness();
+  assert.equal(gate.state, 'comingSoon');
+  failedWorlds.add('sunlit-ruins');
+  for (let i = 0; i < 30; i++) frame(1);
+  assert.equal(gate.state, 'resting');
+  assert.ok(Math.abs(rest() - 30) < 1e-6, `rest ${rest()}`);
+  dbg.P.dead = true;
+  frame(1);
+  dbg.P.dead = false;
+  doc.hidden = true;
+  frame(1);
+  doc.hidden = false;
+  assert.ok(Math.abs(rest() - 30) < 1e-6, `held at ${rest()}`);
+  for (let i = 0; i < 31; i++) frame(1);
+  assert.equal(gate.state, 'comingSoon', 'the rest ends by itself');
+});
+
+test('Story 066: the game loop hides the closed door while it stands between the camera and the player', () => {
+  const { dbg, frame, camera, gate } = gateHarness();
+  const { P } = dbg;
+  assert.equal(gate.leaves[0].visible, true);
+  const dx = camera.position.x - P.x;
+  const dz = camera.position.z - P.z;
+  P.x = gate.group.position.x - dx / 2; // the gate half way between the two
+  P.z = gate.group.position.z - dz / 2;
+  camera.position.x = P.x + dx;
+  camera.position.z = P.z + dz;
+  frame();
+  assert.equal(gate.leaves[0].visible, false);
+  P.x += dx; // the player on the camera's side
+  P.z += dz;
+  camera.position.x += dx;
+  camera.position.z += dz;
+  frame();
+  assert.equal(gate.leaves[0].visible, true);
 });
 
 test('Escape with the controls panel open only closes the panel and does not pause', () => {

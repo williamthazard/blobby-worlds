@@ -178,6 +178,8 @@ const Regions = (() => {
     [[0, 0], [-22, -4], [-46, -9], [-66, -14], [-86, -14]],
     // North-West -> Frostpeak walkable alpine ascent
     [[0, 0], [-18, -22], [-38, -46], [-56, -68], [-68, -88]],
+    // Short side path from the east path to the Sunlit Ruins gate
+    [[19.5, -1.8], [23.2, 0.2], [26.6, 2.3]],
   ];
 
   function distToSegmentSq(px, pz, ax, az, bx, bz) {
