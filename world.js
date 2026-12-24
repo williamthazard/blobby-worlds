@@ -157,6 +157,11 @@ function registerGenerator(id, entry) {
   GENERATORS[id] = entry;
 }
 
+/**
+ * Unit normal of the active place's ground at place-local (x, z), written into `out` (a new object if
+ * omitted). Returns `out`. The slope comes from heightAt sampled 0.15 to each side on x and on z;
+ * out.y is 1 on flat ground and falls toward 0 as it steepens.
+ */
 function terrainNormalAt(x, z, out) {
   if (!out) out = { x: 0, y: 1, z: 0 };
   const eps = 0.15;
@@ -201,6 +206,12 @@ function climateAt(x, z, out) {
 const _surfNorm = { x: 0, y: 1, z: 0 };
 const _surfClimate = { desert: 0, snow: 0, forest: 0, meadow: 0 };
 
+/**
+ * Ground kind of the active place at place-local (x, z): the first that applies of 'water' (height below
+ * 0.15), 'stone' (normal y below 0.78), 'snow' (height above 13.5 or snow weight above 0.55), 'sand'
+ * (height below 1.55 or desert weight above 0.45), 'stone' (height above 6.5 and snow weight above 0.2),
+ * else 'grass'.
+ */
 function surfaceAt(x, z) {
   const h = heightAt(x, z);
   if (h < WATER_Y + 0.15) return 'water';

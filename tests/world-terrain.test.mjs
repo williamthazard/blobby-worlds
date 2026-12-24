@@ -16,7 +16,7 @@ function loadMath(withRegions) {
   if (withRegions) code = fs.readFileSync(REGIONS_URL, 'utf8') + '\n' + code;
   const sandbox = { Math, Map, Set, Array, Float32Array, Uint16Array, console, __WORLD_MATH_ONLY__: true };
   vm.runInNewContext(
-    code + '\nthis.__W = { heightAt, climateAt, surfaceAt, terrainNormalAt, getNearbyColliders, validatePlaceTerrain, ' + NEW_API + ' };',
+    code + '\nthis.__W = { heightAt, climateAt, surfaceAt, terrainNormalAt, getNearbyColliders, setTotemCollider, validatePlaceTerrain, ' + NEW_API + ' };',
     sandbox
   );
   return sandbox.__W;
@@ -827,4 +827,117 @@ test("Story 030 AC25 port: the hub's shapes match all 88 recorded before the sto
     unused.delete(hit);
   }
   BEFORE_030.forEach((row, i) => assert.ok(matches(got[i], row), 'shape ' + i + ' is ' + JSON.stringify(got[i]) + ', was ' + row));
+});
+
+// ---------- Story 027: ground kinds, slope and the touch rule (GDD Rule 5, Formulas: Surface slope) ----------
+
+// height is a number or (x, z) => number; climate overrides meadow's weights.
+const land = (height, climate = {}) => ({
+  params: {},
+  heightAt: typeof height === 'function' ? height : () => height,
+  climateAt: (x, z, out) => Object.assign(meadow(out), climate),
+});
+const rampX = (h, g) => (x) => h + g * x;
+const rampZ = (h, g) => (x, z) => h + g * z;
+
+function on(generator) {
+  const W = loadMath(false);
+  W.registerGenerator('t', generator);
+  W.activatePlace({ generator: 't' });
+  return W;
+}
+
+// rows of [name, height, climate, expected], each read at (0, 0).
+function readsAs(rows) {
+  for (const [name, height, climate, expected] of rows) {
+    assert.equal(on(land(height, climate)).surfaceAt(0, 0), expected, name);
+  }
+}
+
+test('Story 027 AC4: height 0.149 is water, 0.15 and 1.0 are sand', () => {
+  readsAs([
+    ['height 0.149', 0.149, {}, 'water'],
+    ['height 0.15', 0.15, {}, 'sand'],
+    ['height 1.0', 1.0, {}, 'sand'],
+  ]);
+});
+
+test('Story 027 AC5: flat and ramp land read grass, snow, sand and stone', () => {
+  readsAs([
+    ['flat 5 meadow', 5, {}, 'grass'],
+    ['flat 14', 14, {}, 'snow'],
+    ['flat 1.5', 1.5, {}, 'sand'],
+    ['height 7, snow 0.25', 7, { snow: 0.25 }, 'stone'],
+    ['ramp 0.8286 (n.y 0.770)', rampX(3, 0.8286), {}, 'stone'],
+    ['ramp 0.7762 (n.y 0.790)', rampX(3, 0.7762), {}, 'grass'],
+  ]);
+});
+
+test('Story 027 AC5: every height, climate and slope limit holds on both sides', () => {
+  readsAs([
+    ['height 1.54', 1.54, {}, 'sand'],
+    ['height 1.55', 1.55, {}, 'grass'],
+    ['height 13.5', 13.5, {}, 'grass'],
+    ['height 13.51', 13.51, {}, 'snow'],
+    ['snow 0.55', 5, { snow: 0.55 }, 'grass'],
+    ['snow 0.56', 5, { snow: 0.56 }, 'snow'],
+    ['desert 0.45', 5, { desert: 0.45 }, 'grass'],
+    ['desert 0.46', 5, { desert: 0.46 }, 'sand'],
+    ['high stone at height 6.5', 6.5, { snow: 0.25 }, 'grass'],
+    ['high stone at height 6.51', 6.51, { snow: 0.25 }, 'stone'],
+    ['high stone at snow 0.2', 7, { snow: 0.2 }, 'grass'],
+    ['high stone at snow 0.21', 7, { snow: 0.21 }, 'stone'],
+    ['slope 0.802 along x', rampX(3, 0.802), {}, 'grass'],
+    ['slope 0.8025 along x', rampX(3, 0.8025), {}, 'stone'],
+    ['slope 0.802 along z', rampZ(3, 0.802), {}, 'grass'],
+    ['slope 0.8025 along z', rampZ(3, 0.8025), {}, 'stone'],
+  ]);
+});
+
+test('Story 027 AC5: the rules apply in order water, stone, snow, sand, high stone', () => {
+  readsAs([
+    ['snow beats sand', 1, { snow: 0.6 }, 'snow'],
+    ['sand beats high stone', 7, { snow: 0.25, desert: 0.5 }, 'sand'],
+    ['steep beats snow', rampX(20, 3), {}, 'stone'],
+    ['water beats steep', rampX(0.1, 3), {}, 'water'],
+    ['exactly 0.15 and steep', rampX(0.15, 3), {}, 'stone'],
+  ]);
+});
+
+// One solid shape of radius 1 at (10, 0), from each of the three places getNearbyColliders searches.
+const TOUCH_SOURCES = [
+  ['chunk scatter', (W) => W.chunks.set(W.chunkKey(0, 0), { colliders: [{ x: 10, z: 0, r: 1, topY: 1 }] })],
+  ['totem', (W) => W.setTotemCollider(10, 0, 1)],
+  ['landmark', (W) => W.activatePlace({ generator: 'archipelago-v1', landmarks: [{ x: 10, z: 0, colliders: [{ dx: 0, dz: 0, r: 1, topY: 1 }] }] })],
+];
+
+test('Story 027 AC5: a collider at (10, 0) radius 1 is returned from 8.5 and not 8.3, and on an exact touch', () => {
+  for (const [name, add] of TOUCH_SOURCES) {
+    const W = loadMath(false);
+    add(W);
+    assert.equal(W.getNearbyColliders(8.5, 0, 0.6).length, 1, name + ': 1.5 <= 1.6');
+    assert.equal(W.getNearbyColliders(8.3, 0, 0.6).length, 0, name + ': 1.7 > 1.6');
+    assert.equal(W.getNearbyColliders(8.5, 0, 0.5).length, 1, name + ': exactly radius + r');
+    assert.equal(W.getNearbyColliders(10, 1.5, 0.5).length, 1, name + ': exactly radius + r, along z');
+    assert.equal(W.getNearbyColliders(10, 1.7, 0.6).length, 0, name + ': 1.7 > 1.6, along z');
+  }
+});
+
+test('Story 027 AC16: flat ground has n.y 1 and a gradient of 0.8 gives 0.781', () => {
+  assert.equal(on(land(5)).terrainNormalAt(0, 0).y, 1);
+  for (const [name, height] of [['along x', rampX(3, 0.8)], ['along z', rampZ(3, 0.8)]]) {
+    const y = on(land(height)).terrainNormalAt(0, 0).y;
+    assert.ok(Math.abs(y - 0.781) <= 0.001, name + ': ' + y);
+  }
+});
+
+test('Story 027 AC16: the slope is read from samples exactly 0.15 to each side', () => {
+  const normal = (height) => on(land(height)).terrainNormalAt(0, 0);
+  assert.equal(normal((x, z) => 3 + 100 * (Math.max(0, x - 0.15) + Math.max(0, z - 0.15))).y, 1, 'steep just past 0.15');
+  // A rise starting 0.001 inside the sample: dh = 0.1 over 0.3, so n = normalize(-1/3, 1, -1/3).
+  const n = normal((x, z) => 3 + 100 * (Math.max(0, x - 0.149) + Math.max(0, z - 0.149)));
+  const len = Math.hypot(1 / 3, 1, 1 / 3);
+  for (const [axis, want] of [['x', -1 / 3 / len], ['y', 1 / len], ['z', -1 / 3 / len]]) {
+    assert.ok(Math.abs(n[axis] - want) < 1e-9, 'n.' + axis + ' is ' + n[axis] + ', wanted ' + want);
+  }
 });
