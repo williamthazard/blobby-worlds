@@ -1,5 +1,5 @@
 // Key maths for the music system: GDD music.md, F1 (key distance) and F2 (key collection and pitch check).
-// Classic script: defines globals only. Pure data and maths: no audio, no three.js, no DOM. Nothing calls it yet.
+// Classic script: defines globals only. Pure data and maths: no audio, no three.js, no DOM. worlddef.js calls it.
 
 // Tunable values from music.md (hub home key, key_max_steps, key_cents_tol). Read by callers as defaults.
 const MUSIC_KEY_CONFIG = Object.freeze({

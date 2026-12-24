@@ -2,12 +2,27 @@
 // game.js - Blobby Worlds: "The Starkeeper"
 //
 // Consumes globals:
-//   THREE, Sound, Textures, Shaders, Env, Regions, world.js globals, Models, Rig, Physics, Animals, Enemies
+//   THREE, Sound, Textures, Shaders, Env, Regions, WorldDef, PLACES, world.js globals, Models, Rig, Physics, Animals, Enemies
 // Exposes:
 //   window.__GAME_DEBUG__
 // ============================================================
 
 'use strict';
+
+// ---------- 0. Place records ----------
+
+// Checked before the first land chunk or frame (world-definition rule 11): a broken hub stops the
+// script here. world.js has already made the canvas and landmarks by now; they are never drawn.
+const { records: PLACE_RECORDS, reload: placeReload } = WorldDef.boot(typeof PLACES === 'undefined' ? undefined : PLACES, { dev: location.hash === '#test', checkPlace: validatePlaceTerrain });
+if (placeReload) {
+  document.getElementById('bootNote').remove(); // only a finished boot would hide it
+  const note = document.createElement('div');
+  note.setAttribute('role', 'alert');
+  note.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:16px;background:#111;color:#fff;font:20px/1.4 sans-serif;text-align:center';
+  note.textContent = placeReload;
+  document.body.appendChild(note);
+  throw new Error('game.js stopped: the game could not load.');
+}
 
 // ---------- 1. Species & Constants ----------
 

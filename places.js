@@ -2,7 +2,7 @@
 // places.js - the shipped place records: the hub and Sunlit Ruins
 // (story 129; GDD world-definition.md, sunlit-ruins.md, sanctuary-hub-gates.md).
 // Classic script: defines the global PLACES only. Plain data: no functions, no logic.
-// Not in index.html yet; story 130 loads it and calls WorldDef.boot.
+// game.js passes it to WorldDef.boot when the page starts.
 // ============================================================
 
 const PLACES = [

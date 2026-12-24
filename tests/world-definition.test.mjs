@@ -1448,7 +1448,7 @@ function loadBoot() {
   const sandbox = { Math, Number, Array, Object, Set, console: { error: (...a) => logs.push(a.join(' ')) } };
   const src = ['../music-keys.js', '../worlddef.js', '../hub.js'].map((f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n');
   vm.runInNewContext(src + '\nthis.__W = WorldDef; this.__H = HubGates;', sandbox);
-  const boot = (records, dev = false) => sandbox.__W.boot(records, { dev, verbRegistry: TEST_VERBS });
+  const boot = (records, dev = false, checkPlace = undefined) => sandbox.__W.boot(records, { dev, verbRegistry: TEST_VERBS, checkPlace });
   return { logs, boot, gateView: sandbox.__W.gateView, gateState: sandbox.__H.gateState };
 }
 
@@ -1625,6 +1625,90 @@ test('Boot: records that is not an array, or has no hub, two hubs or a hub with 
   assert.equal(t.boot([hubOf('a'), hubOf('a'), A3()]).records, null);
   assert.equal(t.boot([{ ...hubOf('a'), id: 'plaza' }, A3()]).records, null);
   assert.equal(t.logs.length, 4);
+});
+
+// ---- Story 130: boot's optional checkPlace ----
+
+// A stand-in land check: the records with these ids are not dry. Its ids are the raw record.id, as world.js gives them.
+const wetAt = (...ids) => (r) => (ids.includes(r.id) ? [{ id: r.id, field: 'terrain.spawn', message: 'terrain.spawn is not dry' }] : []);
+
+test('checkPlace: one that finds nothing leaves records and logs as without it', () => {
+  const plainBoot = loadBoot();
+  const checked = loadBoot();
+  const list = () => [hubOf('a', 'b'), A3(), bad(B3())];
+
+  const without = plainBoot.boot(list());
+  const withEmpty = checked.boot(list(), false, () => []);
+
+  assert.deepEqual(plain(withEmpty), plain(without));
+  assert.deepEqual(checked.logs, plainBoot.logs);
+});
+
+test('checkPlace: each object record is checked once and a list entry that is not an object never reaches it', () => {
+  const t = loadBoot();
+  const seen = [];
+
+  t.boot([hubOf('a'), null, 'text', 7, [], A3()], false, (r) => { seen.push(r.id); return []; });
+
+  assert.deepEqual(seen, ['hub', 'a']);
+});
+
+test('checkPlace: a hub fault is fatal, with one log line naming the field', () => {
+  const t = loadBoot();
+
+  const out = t.boot([hubOf('a'), A3()], false, wetAt('hub'));
+
+  assert.equal(out.records, null);
+  assert.equal(out.reload, 'Could not load the game. Please reload the page.');
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /hub failed: hub terrain\.spawn: /);
+});
+
+test('checkPlace: a built world fault makes only that world unbuilt, with one log line', () => {
+  const t = loadBoot();
+
+  const { records, reload } = t.boot([hubOf('a', 'b'), A3(), B3()], false, wetAt('a'));
+
+  assert.equal(reload, null);
+  assert.deepEqual(records.map((r) => r.built), [true, false, true]);
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /"a": a terrain\.spawn: /);
+});
+
+test('checkPlace: a world with a land fault needs no gate entry, so the hub still loads', () => {
+  const t = loadBoot();
+
+  const { records } = t.boot([hubOf('a'), A3(), B3()], false, wetAt('b'));
+
+  assert.equal(records[2].built, false);
+});
+
+test('checkPlace: in a development build a hub fault and a world fault each throw naming the field', () => {
+  const t = loadBoot();
+  const list = () => [hubOf('a'), A3()];
+
+  assert.match(thrownBy(() => t.boot(list(), true, wetAt('hub'))), /hub terrain\.spawn: /);
+  assert.match(thrownBy(() => t.boot(list(), true, wetAt('a'))), /a terrain\.spawn: /);
+});
+
+test('checkPlace: a record fault and a land fault on one world give one log line', () => {
+  const t = loadBoot();
+
+  t.boot([hubOf('a'), bad(A3())], false, wetAt('a'));
+
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /bogus0.*terrain\.spawn/);
+});
+
+test('checkPlace: a fault on a record with no id is logged as (no id), never undefined', () => {
+  const t = loadBoot();
+  const { id, ...nameless } = hubOf('a');
+
+  t.boot([nameless, A3()], false, wetAt(undefined));
+
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /\(no id\) terrain\.spawn/);
+  assert.doesNotMatch(t.logs[0], /undefined/);
 });
 
 test('AC 27: gateView holds exactly name, motif, total, built, opensAfter and gates, and no subtitle', () => {

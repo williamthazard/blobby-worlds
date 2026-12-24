@@ -657,6 +657,7 @@ function makeMockDocument({ withCanvas = false } = {}) {
         for (const entry of list) entry.fn(evObj);
       },
       getListeners: (ev) => listeners[ev] || [],
+      remove: () => { el.removed = true; },
       getBoundingClientRect: () => el._rect || { left: 20, top: 400, width: 120, height: 120 },
       click: (extra) => {
         for (const entry of (listeners.click || [])) entry.fn({ target: el, ...extra });
@@ -678,7 +679,8 @@ function makeMockDocument({ withCanvas = false } = {}) {
     elements,
     head: { appendChild() {} },
     body: {
-      appendChild() {},
+      children: [],
+      appendChild(child) { this.children.push(child); },
       classList: {
         toggle: (c, force) => {
           if (force === undefined) {
@@ -707,7 +709,7 @@ function makeMockDocument({ withCanvas = false } = {}) {
   };
   if (withCanvas) {
     doc.createElement = (tag) => {
-      if (tag !== 'canvas') return { tagName: tag };
+      if (tag !== 'canvas') return { tagName: tag, style: {}, setAttribute(name, value) { this[name] = value; } };
       const canvas = {
         width: 0,
         height: 0,
@@ -763,10 +765,22 @@ function makeMockDocument({ withCanvas = false } = {}) {
   return doc;
 }
 
-function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRenderer = '' } = {}) {
+const PLACES_CODE = fs.readFileSync(new URL('../places.js', import.meta.url), 'utf8');
+
+// The real land check, from world.js's maths-only half: no textures and no scene, so starts stay quick.
+const LAND = { Math, Map, Set, Array, Float32Array, Uint16Array, console, __WORLD_MATH_ONLY__: true };
+vm.runInNewContext(
+  ['../regions.js', '../world.js'].map((f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n') +
+  '\nthis.check = validatePlaceTerrain;', LAND);
+
+// placesCode: the places.js source to run, or null for a page where it did not load.
+// errors: give an array to collect console.error lines instead of printing them.
+// A start that game.js stops by throwing comes back as `stop`, only when expectStop is set.
+function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRenderer = '', placesCode = PLACES_CODE, errors = null, expectStop = false } = {}) {
   const THREE = makeMockThree();
-  const doc = makeMockDocument({ withCanvas: fullWorld, gpuRenderer });
+  const doc = makeMockDocument({ withCanvas: fullWorld || expectStop, gpuRenderer });
   doc._gpuRenderer = gpuRenderer;
+  doc.getElementById('overlay').classList.add('booting'); // as in index.html: it hides Begin
   const rafQueue = [];
 
   const audioCode = fs.readFileSync(new URL('../audio.js', import.meta.url), 'utf8');
@@ -774,6 +788,9 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const shadersCode = fullWorld ? fs.readFileSync(new URL('../shaders.js', import.meta.url), 'utf8') : null;
   const envCode = fs.readFileSync(new URL('../env.js', import.meta.url), 'utf8');
   const regionsCode = fs.readFileSync(new URL('../regions.js', import.meta.url), 'utf8');
+  const musicKeysCode = fs.readFileSync(new URL('../music-keys.js', import.meta.url), 'utf8');
+  const worldDefCode = fs.readFileSync(new URL('../worlddef.js', import.meta.url), 'utf8');
+  const placeCodes = [musicKeysCode, worldDefCode, placesCode ?? ''];
   const worldCode = fullWorld ? fs.readFileSync(new URL('../world.js', import.meta.url), 'utf8') : null;
   const modelsCode = fs.readFileSync(new URL('../models.js', import.meta.url), 'utf8');
   const rigCode = fs.readFileSync(new URL('../rig.js', import.meta.url), 'utf8');
@@ -842,7 +859,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
     Uint8Array,
     Uint8ClampedArray,
     Int32Array,
-    console,
+    console: errors ? { ...console, error: (...a) => errors.push(a.join(' ')) } : console,
     performance: { now: () => 1000 },
     setTimeout: () => 1,
     clearTimeout: () => {},
@@ -902,6 +919,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
       WATER_Y: 0,
       DAY_SKY_MAX_LIT: 8,
       heightAt: () => 2.0,
+      validatePlaceTerrain: LAND.check,
       terrainNormalAt: (_x, _z, out) => {
         const o = out || {};
         o.x = 0; o.y = 1; o.z = 0;
@@ -946,16 +964,21 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
 
   const chunksToRun = fullWorld
     ? [
-      audioCode, texturesCode, shadersCode, envCode, regionsCode, worldCode,
+      audioCode, texturesCode, shadersCode, envCode, regionsCode, ...placeCodes, worldCode,
       modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
     ]
     : [
-      audioCode, envCode, regionsCode,
+      audioCode, envCode, regionsCode, ...placeCodes,
       'var worldLandmarks = Regions.buildWorldLandmarks(scene, heightAt, terrainNormalAt, Textures);',
       modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
     ];
 
-  vm.runInNewContext(chunksToRun.join('\n'), sandbox);
+  try {
+    vm.runInNewContext(chunksToRun.join('\n'), sandbox);
+  } catch (stop) {
+    if (!expectStop) throw stop;
+    return { doc, rafQueue, stop };
+  }
 
   const dbg = sandbox.window.__GAME_DEBUG__ || sandbox.__GAME_DEBUG__;
   return {
@@ -1011,6 +1034,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'env.js',
     'regions.js',
     'worlddef.js',
+    'places.js',
     'hub.js',
     'world.js',
     'models.js',
@@ -1032,6 +1056,92 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
   assert.ok(html.includes('<span class="ctrlDesc">Lock-on</span>'), 'controls row reads Lock-on');
   assert.ok(html.includes('Lock-on: Tab / Right-Click'), 'start screen line reads Lock-on');
   assert.ok(html.includes('aria-label="Toggle lock-on"'), 'touch Lock button label reads Toggle lock-on');
+});
+
+// ---- Story 130: the game checks its places when it starts ----
+
+const HUB_IN_THE_SEA = PLACES_CODE + '\nPLACES[0].terrain.spawn = { x: 140, z: 0 };';
+// Sunlit Ruins given everything a built world needs, with its spawn in the sea.
+const BUILT_WORLD_IN_THE_SEA = PLACES_CODE + `
+Object.assign(PLACES[1], {
+  built: true,
+  totems: { total: 8 },
+  ambience: {},
+  terrain: { generator: 'archipelago-v1', spawn: { x: 140, z: 0 }, landmarks: [{ id: 'first-stone', x: 39, z: -3.1, clear: 3 }] },
+});`;
+
+// Address '#test' is the development build; any other address is the shipped one.
+function startPage(placesCode, opts = {}) {
+  const errors = [];
+  const game = loadGameHarness({ placesCode, errors, expectStop: true, ...opts });
+  const alerts = game.doc.body.children.filter((c) => c.role === 'alert');
+  return { ...game, errors, alerts };
+}
+
+function assertStoppedWithReloadLine({ stop, alerts, errors, doc, rafQueue }) {
+  assert.ok(stop, 'game.js stopped');
+  assert.doesNotMatch(stop.message, /spawn|terrain|bogus/, 'the throw names no field');
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].textContent, 'Could not load the game. Please reload the page.');
+  assert.match(alerts[0].style.cssText, /position:fixed.*z-index:2147483647/);
+  assert.equal(doc.getElementById('bootNote').removed, true, 'Waking the sky is gone');
+  assert.equal(doc.getElementById('overlay').classList.contains('booting'), true, 'Begin stays hidden');
+  assert.equal(doc.getElementById('playBtn').getListeners('click').length, 0, 'Begin cannot start');
+  assert.equal(rafQueue.length, 0, 'no frame loop, so no world is shown');
+  assert.equal(errors.length, 1, errors.join('\n'));
+}
+
+test('shipped records: the page starts with no console error and no reload line', () => {
+  const run = startPage(PLACES_CODE, { fullWorld: true });
+
+  assert.equal(run.stop, undefined);
+  assert.deepEqual(run.errors, []);
+  assert.equal(run.alerts.length, 0);
+  assert.notEqual(run.doc.getElementById('bootNote').removed, true);
+  assert.ok(run.rafQueue.length > 0, 'the frame loop started');
+});
+
+test('hub spawn in the sea, shipped: one reload line, one log line naming terrain.spawn, nothing else starts', () => {
+  const run = startPage(HUB_IN_THE_SEA);
+
+  assertStoppedWithReloadLine(run);
+  assert.match(run.errors[0], /hub terrain\.spawn: .*not dry/);
+});
+
+test('hub spawn in the sea, development build: the start throws naming terrain.spawn', () => {
+  const run = startPage(HUB_IN_THE_SEA, { hash: '#test' });
+
+  assert.match(run.stop.message, /hub terrain\.spawn/);
+  assert.equal(run.alerts.length, 0);
+  assert.equal(run.rafQueue.length, 0);
+});
+
+test('built world spawn in the sea, shipped: one log line naming terrain.spawn and the hub still loads', () => {
+  const run = startPage(BUILT_WORLD_IN_THE_SEA);
+
+  assert.equal(run.stop, undefined);
+  assert.equal(run.alerts.length, 0);
+  assert.equal(run.errors.length, 1, run.errors.join('\n'));
+  assert.match(run.errors[0], /"sunlit-ruins": sunlit-ruins terrain\.spawn: .*not dry/);
+});
+
+test('built world spawn in the sea, development build: the start throws naming terrain.spawn', () => {
+  const run = startPage(BUILT_WORLD_IN_THE_SEA, { hash: '#test' });
+
+  assert.match(run.stop.message, /sunlit-ruins terrain\.spawn/);
+});
+
+test('a record fault and a land fault on the hub: one reload line and one log line naming both', () => {
+  const run = startPage(HUB_IN_THE_SEA + '\nPLACES[0].bogus = 1;');
+
+  assertStoppedWithReloadLine(run);
+  assert.match(run.errors[0], /hub bogus: .*hub terrain\.spawn: /);
+});
+
+test('places.js missing or blocked, shipped: the reload line shows instead of a blank page', () => {
+  const run = startPage(null);
+
+  assertStoppedWithReloadLine(run);
 });
 
 test('game.js exposes window.__GAME_DEBUG__, wires Physics/Models, and toggles quality button', () => {

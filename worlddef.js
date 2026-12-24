@@ -637,7 +637,10 @@ const WorldDef = (() => {
   }
 
   /**
-   * Boot step (Rule 11, AC 11, AC 25). `opts` is { dev, verbRegistry? }, passed on to check().
+   * Boot step (Rule 11, AC 11, AC 25). `opts` is { dev, verbRegistry?, checkPlace? }; check()
+   * reads verbRegistry. checkPlace(record) returns a list of { id, field, message } (the land
+   * check, world.js validatePlaceTerrain) and is called once per object record. Its errors
+   * count like check()'s own, under that record's id.
    * The hub fails when check() over the hub records alone is not ok, or when a built, passing
    * world has no gate entry in the hub's gates. dev: any error throws one Error naming every
    * record id, field and reason. Shipped, hub failing: one console.error and
@@ -647,19 +650,32 @@ const WorldDef = (() => {
    * that only clash with each other are not failing: they stay built.
    * Passing records are deep-frozen in place; the caller's failing records are unchanged.
    * Anything that is not a hub or a gateable world is left out of `records`.
+   *
+   * Example:
+   *   const r = WorldDef.boot(PLACES, { dev: false, checkPlace: validatePlaceTerrain });
+   *   if (r.reload) showMessage(r.reload); else startWith(r.records);
    */
   function boot(records, opts) {
     const list = Array.isArray(records) ? records : [];
     const hubs = list.filter((r) => isRecord(r) && r.kind === 'hub');
     const full = check(records, opts);
     const hubCheck = check(Array.isArray(records) ? hubs : records, opts);
+    if (opts && opts.checkPlace) {
+      for (const r of list.filter(isRecord)) {
+        // idOf: a record without a string id must not log or fail as "undefined"
+        const land = opts.checkPlace(r).map((e) => ({ ...e, id: idOf(r) }));
+        full.errors.push(...land);
+        if (r.kind === 'hub') hubCheck.errors.push(...land);
+      }
+    }
+    const hubOk = hubCheck.errors.length === 0;
     const failing = new Set(full.errors.map(culprit).filter((id) => id !== null));
     const worlds = list.filter(isGateable);
-    const gateErrors = hubCheck.ok ? missingGates(hubs[0], worlds, failing) : [];
+    const gateErrors = hubOk ? missingGates(hubs[0], worlds, failing) : [];
     const all = [...full.errors, ...gateErrors];
     if (opts && opts.dev) {
       if (all.length) throw new Error(`World definition check failed: ${all.map(errorLine).join('; ')}`);
-    } else if (!hubCheck.ok || gateErrors.length) {
+    } else if (!hubOk || gateErrors.length) {
       console.error(`World definition: the hub failed: ${[...hubCheck.errors, ...gateErrors].map(errorLine).join('; ')}`);
       return { records: null, reload: 'Could not load the game. Please reload the page.' };
     } else {
