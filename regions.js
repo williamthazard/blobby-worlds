@@ -1,5 +1,5 @@
 // ============================================================
-// regions.js - Anchored 6-Region World Geography, Dirt Trails,
+// regions.js - Anchored 6-Region World Geography,
 // Monumental Skyline Landmarks, Sunken Underwater City,
 // Tidecaller's Pearl Relic & 6 Off-Path Secret Star Shrines.
 //
@@ -161,57 +161,6 @@ const Regions = (() => {
     { id: 'frostTarn',   name: 'Glacial Tarn Mirror',      regionId: 'frostpeak',        x: -48, z: -78, underwater: false },
     { id: 'sunkenVault', name: 'Coral Vault of the Deep',  regionId: 'sunkenCity',       x: -32, z: 92,  underwater: true  },
   ];
-
-  // 6 Scenic winding dirt footpaths radiating from Star Sanctuary (0, 0)
-  const TRAILS = [
-    // East -> Sunlit Ruins
-    [[0, 0], [18, -2], [38, -5], [56, -8], [70, -10]],
-    // North-East -> Whispering Deep Forest
-    [[0, 0], [18, -18], [36, -40], [50, -60], [62, -78]],
-    // South-East -> Twilight Basalt Coast Cove, Pier & Tidecaller's Headland
-    [[0, 0], [18, 16], [34, 38], [43, 56], [54, 62], [64, 70]],
-    // Short spur to the weathered Lake Hylia wooden pier
-    [[43, 56], [39, 60]],
-    // South -> Sunken Bay sandy beach entry
-    [[0, 0], [-4, 16], [-10, 32], [-12, 42]],
-    // West -> Canyon Oasis arch & spring
-    [[0, 0], [-22, -4], [-46, -9], [-66, -14], [-86, -14]],
-    // North-West -> Frostpeak walkable alpine ascent
-    [[0, 0], [-18, -22], [-38, -46], [-56, -68], [-68, -88]],
-    // Short side path from the east path to the Sunlit Ruins gate
-    [[19.5, -1.8], [23.2, 0.2], [26.6, 2.3]],
-  ];
-
-  function distToSegmentSq(px, pz, ax, az, bx, bz) {
-    const abx = bx - ax;
-    const abz = bz - az;
-    const lenSq = abx * abx + abz * abz;
-    if (lenSq <= 1e-6) {
-      const dx = px - ax;
-      const dz = pz - az;
-      return dx * dx + dz * dz;
-    }
-    const t = clamp(((px - ax) * abx + (pz - az) * abz) / lenSq, 0, 1);
-    const cx = ax + abx * t;
-    const cz = az + abz * t;
-    const dx = px - cx;
-    const dz = pz - cz;
-    return dx * dx + dz * dz;
-  }
-
-  function getTrailWeight(x, z) {
-    if (x * x + z * z > 135 * 135) return 0;
-    let minD2 = 9999;
-    for (let t = 0; t < TRAILS.length; t++) {
-      const pts = TRAILS[t];
-      for (let i = 0; i < pts.length - 1; i++) {
-        const d2 = distToSegmentSq(x, z, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
-        if (d2 < minD2) minD2 = d2;
-      }
-    }
-    if (minD2 > 16.0) return 0;
-    return smoothstep(3.8, 1.45, Math.sqrt(minD2));
-  }
 
   function regionAt(x, z) {
     const r = Math.hypot(x, z);
@@ -1415,12 +1364,10 @@ const Regions = (() => {
     RELIC_SITE,
     TOTEM_ROUTE,
     SECRETS,
-    TRAILS,
     getRegionById,
     regionAt,
     getElevationMod,
     getClimateMod,
-    getTrailWeight,
     buildWorldLandmarks,
     animateLandmarks,
   };

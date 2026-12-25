@@ -5,7 +5,7 @@
 // Exports (globals):
 //   WATER_Y, CHUNK, VIEW_RADIUS, DAY_SKY_MAX_LIT,
 //   hash2, noise2, smoothstep, heightAt, terrainNormalAt,
-//   climateAt, surfaceAt, terrainColor, activatePlace, deactivatePlace,
+//   climateAt, surfaceAt, trailWeightAt, terrainColor, activatePlace, deactivatePlace,
 //   registerGenerator, groundIn, validatePlaceTerrain,
 //   MAX_CANOPY_R, getNearbyColliders, setTotemCollider, clearTotemCollider,
 //   setColliderGroup,
@@ -83,20 +83,39 @@ function archipelagoHeightAt(x, z) {
 // ---------- generator registry & active place (GDD world-terrain, Core Rules 1-3) ----------
 
 // archipelago-v1: the first registry entry. It declares no params. Its Regions elevation and climate
-// mods move with the anchor, but Regions trails and landmark meshes are in world coordinates, so
-// it lines up only at anchor (0, 0) until those move into place data (GDD Open Questions 2 and 4).
+// mods move with the anchor, but Regions landmark meshes are in world coordinates, so it lines up
+// only at anchor (0, 0) until those move into place data (GDD Open Questions 2 and 4).
 const ARCHIPELAGO_V1 = { params: {}, heightAt: archipelagoHeightAt, climateAt: archipelagoClimateAt };
 // generatorId -> { params, heightAt(x, z, params), climateAt(x, z, out, params) }. Entries are code.
 const GENERATORS = { 'archipelago-v1': ARCHIPELAGO_V1 };
 
 // The active place lives in module lets, so the hot path reads no objects. The default with no place
-// active is archipelago-v1 at anchor (0, 0), which is exactly today's map.
+// active is archipelago-v1 at anchor (0, 0): the hub's land, with no paths or clearings.
 let _gen = ARCHIPELAGO_V1;
 let _anchorX = 0;
 let _anchorZ = 0;
 let _params = ARCHIPELAGO_V1.params;
 // The active place's solid shapes, built at activation. Replaced, never emptied in place.
 let _landmarkShapes = [];
+// Its paths and clearings, built at activation and replaced like the shapes. `segs` holds ax, az, bx, bz
+// per segment; `clearings` holds x, z, radius squared per landmark.
+let _trails = buildTrails();
+let _clearings = [];
+
+// The box is 4 wider than the paths on each side: the weight is 0 from 3.8 out, so far land skips the loop.
+function buildTrails(list) {
+  const t = { segs: [], minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+  for (const pts of list || []) {
+    for (let i = 1; i < pts.length; i++) t.segs.push(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+    for (const [x, z] of pts) {
+      t.minX = Math.min(t.minX, x - 4);
+      t.maxX = Math.max(t.maxX, x + 4);
+      t.minZ = Math.min(t.minZ, z - 4);
+      t.maxZ = Math.max(t.maxZ, z + 4);
+    }
+  }
+  return t;
+}
 
 /**
  * Height of the active place at place-local (x, z): its generator at (x + anchor.x, z + anchor.z).
@@ -108,11 +127,13 @@ function heightAt(x, z) {
 
 /**
  * Makes `place` the active place. `place` is a terrain block: {generator: id, anchor?: {x, z}, params?: {},
- * landmarks?: [{x, z, colliders?}]}. A missing anchor is {0, 0}; missing params are {}. The landmarks'
- * solid shapes are evaluated now, on the new land; `place` is not written to. Returns nothing.
+ * landmarks?: [{x, z, clear?, colliders?}], trails?: [[[x, z], [x, z], ...]]}. A missing anchor is {0, 0};
+ * missing params are {}. Trails are paths and a landmark's `clear` is a radius kept free of scatter, both
+ * place-local. The landmarks' solid shapes are evaluated now, on the new land; `place` is not written to.
+ * Returns nothing.
  * A collider may name a `group` and say whether it starts `on` (default true); see setColliderGroup.
  * Throws if `generator` is not a registry id; the active place is left unchanged. Validation of the
- * rest of the record is Stories 026 and 029, so a broken landmark must not reach this call.
+ * rest of the record is Stories 026 and 029, so a broken landmark or trail must not reach this call.
  * Example: activatePlace({ generator: 'archipelago-v1',
  *   landmarks: [{ id: 'post', x: 4, z: 0, clear: 1, colliders: [{ dx: 0, dz: 0, r: 1, top: 2 }] }] })
  */
@@ -126,8 +147,11 @@ function activatePlace(place) {
   _anchorX = anchor ? anchor.x : 0;
   _anchorZ = anchor ? anchor.z : 0;
   _params = place.params || {};
+  _trails = buildTrails(place.trails);
   const shapes = [];
+  const clearings = [];
   for (const l of place.landmarks || []) {
+    clearings.push(l.x, l.z, l.clear * l.clear);
     for (const c of l.colliders || []) {
       const x = l.x + c.dx;
       const z = l.z + c.dz;
@@ -141,6 +165,7 @@ function activatePlace(place) {
     }
   }
   _landmarkShapes = shapes;
+  _clearings = clearings;
 }
 
 /**
@@ -158,7 +183,7 @@ function setColliderGroup(group, on) {
 
 /**
  * Ends the active place and falls back to the default (archipelago-v1 at anchor (0, 0)) with no
- * landmark shapes. Safe when no place is active. Returns nothing.
+ * landmark shapes, paths or clearings. Safe when no place is active. Returns nothing.
  * Example: deactivatePlace()
  */
 function deactivatePlace() {
@@ -167,6 +192,8 @@ function deactivatePlace() {
   _anchorZ = 0;
   _params = ARCHIPELAGO_V1.params;
   _landmarkShapes = [];
+  _trails = buildTrails();
+  _clearings = [];
 }
 
 /**
@@ -245,6 +272,29 @@ function surfaceAt(x, z) {
   return 'grass';
 }
 
+/**
+ * Path weight 0..1 of the active place at place-local (x, z): 1 within 1.45 of a trail line, 0 from 3.8
+ * on. Takes no place argument. Allocates nothing.
+ * Example: trailWeightAt(26, -3) // above 0.85 with the hub active
+ */
+function trailWeightAt(x, z) {
+  const t = _trails;
+  if (x < t.minX || x > t.maxX || z < t.minZ || z > t.maxZ) return 0;
+  const s = t.segs;
+  let minD2 = Infinity;
+  for (let i = 0; i < s.length; i += 4) {
+    const ax = s[i], az = s[i + 1], abx = s[i + 2] - ax, abz = s[i + 3] - az;
+    const lenSq = abx * abx + abz * abz;
+    const k = lenSq > 1e-6 ? Math.min(1, Math.max(0, ((x - ax) * abx + (z - az) * abz) / lenSq)) : 0;
+    const dx = x - (ax + abx * k);
+    const dz = z - (az + abz * k);
+    const d2 = dx * dx + dz * dz;
+    if (d2 < minD2) minD2 = d2;
+  }
+  if (minD2 > 16) return 0;
+  return smoothstep(3.8, 1.45, Math.sqrt(minD2));
+}
+
 // ---------- place terrain validation (GDD world-terrain, Rule 10; Story 026) ----------
 
 const MIN_DRY_HEIGHT = 0.9; // dry ground is above this (Rule 10)
@@ -252,17 +302,17 @@ const MIN_DRY_HEIGHT = 0.9; // dry ground is above this (Rule 10)
 /**
  * The ground of a terrain block at place-local (x, z), land only (its landmarks are left out):
  * { height, surface, dry }. Dry is height above 0.9 and grass or sand. Borrows the active place for a
- * moment and puts it back even if the generator throws. Not for per-frame use.
+ * moment and puts it back, paths and clearings too, even if the generator throws. Not for per-frame use.
  */
 function groundIn(terrain, x, z) {
-  const saved = [_gen, _anchorX, _anchorZ, _params, _landmarkShapes];
+  const saved = [_gen, _anchorX, _anchorZ, _params, _landmarkShapes, _trails, _clearings];
   try {
-    activatePlace({ ...terrain, landmarks: undefined }); // may be unchecked, and not needed for the land
+    activatePlace({ ...terrain, landmarks: undefined, trails: undefined }); // may be unchecked, and not needed for the land
     const height = heightAt(x, z);
     const surface = surfaceAt(x, z);
     return { height, surface, dry: height > MIN_DRY_HEIGHT && (surface === 'grass' || surface === 'sand') };
   } finally {
-    [_gen, _anchorX, _anchorZ, _params, _landmarkShapes] = saved;
+    [_gen, _anchorX, _anchorZ, _params, _landmarkShapes, _trails, _clearings] = saved;
   }
 }
 
@@ -733,8 +783,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
       if (h > 5)    out.lerp(PAL.rock, smoothstep(5, 9, h) * 0.30 * c.snow);
     }
 
-    if (h > WATER_Y + 0.65 && typeof Regions !== 'undefined' && typeof Regions.getTrailWeight === 'function') {
-      const tw = Regions.getTrailWeight(x, z);
+    if (h > WATER_Y + 0.65) {
+      const tw = trailWeightAt(x, z);
       if (tw > 0.01) out.lerp(PAL.dirt, tw * 0.86);
     }
 
@@ -1929,10 +1979,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
         if (h <= WATER_Y + 0.95 || h > 13.5) continue;
 
         // Keep worn dirt footpaths & Star Sanctuary stone compass plaza free of grass blades!
-        if (typeof Regions !== 'undefined' && typeof Regions.getTrailWeight === 'function') {
-          if (Regions.getTrailWeight(x, z) > 0.40) continue;
-          if (x * x + z * z < 7.8 * 7.8) continue;
-        }
+        if (trailWeightAt(x, z) > 0.40) continue;
+        if (typeof Regions !== 'undefined' && x * x + z * z < 7.8 * 7.8) continue;
 
         climateAt(x, z, _tmpClimate);
         if (_tmpClimate.desert > 0.55 || _tmpClimate.snow > 0.68) continue;
@@ -1984,9 +2032,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
       const z = oz + rz * (CHUNK - 2.0);
       const h = heightAt(x, z);
       if (h <= WATER_Y + 1.2 || h > 12.5) continue;
-      if (typeof Regions !== 'undefined' && typeof Regions.getTrailWeight === 'function') {
-        if (Regions.getTrailWeight(x, z) > 0.35 || x * x + z * z < 8.5 * 8.5) continue;
-      }
+      if (trailWeightAt(x, z) > 0.35) continue;
+      if (typeof Regions !== 'undefined' && x * x + z * z < 8.5 * 8.5) continue;
 
       climateAt(x, z, _tmpClimate);
       if (_tmpClimate.desert > 0.45 || _tmpClimate.snow > 0.55) continue;
@@ -2114,12 +2161,13 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     // --- sculpted props & spatial colliders strictly inside chunk bounds ---
     const byType = newPropsByType();
 
-    const hasRegions = typeof Regions !== 'undefined' && typeof Regions.getTrailWeight === 'function';
     const STEP = 4;
     for (let gx = -HALF_CHUNK + 2; gx <= HALF_CHUNK - 2; gx += STEP) {
       for (let gz = -HALF_CHUNK + 2; gz <= HALF_CHUNK - 2; gz += STEP) {
         const x = ox + gx + (hash2(ox + gx, oz + gz) - 0.5) * 2.8;
         const z = oz + gz + (hash2(oz + gz, ox + gx) - 0.5) * 2.8;
+        // Every kind keeps off paths and out of clearings; a blocked candidate is not redrawn.
+        if (!scatterOpen(x, z)) continue;
         const h = heightAt(x, z);
         const c = climateAt(x, z, _tmpClimate);
         const r = hash2(x * 3.1 + 11, z * 3.1 - 11);
@@ -2127,17 +2175,6 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
         // Natural age mix: ~20% young saplings (0.42..0.64 -> ~5u) + 80% towering mature trees (0.85..1.25 -> 9.5..14.5u!)
         const treeS = sRand < 0.22 ? 0.42 + (sRand / 0.22) * 0.22 : 0.85 + ((sRand - 0.22) / 0.78) * 0.40;
         const s = 0.78 + sRand * 0.48;
-
-        // Keep worn dirt trails, Star Sanctuary stone plaza, and landmark cores clear of random trees/rocks
-        const onTrail = hasRegions && Regions.getTrailWeight(x, z) > 0.28;
-        const onPlaza = hasRegions && (
-          x * x + z * z < 12 * 12 ||
-          Math.hypot(x - 70, z + 10) < 9 ||
-          Math.hypot(x - 62, z + 78) < 10 ||
-          Math.hypot(x - 64, z - 70) < 9 ||
-          Math.hypot(x + 86, z + 14) < 10 ||
-          Math.hypot(x + 68, z + 88) < 10
-        );
 
         if (h > WATER_Y + 0.9) {
           terrainNormalAt(x, z, _tmpNorm);
@@ -2156,11 +2193,11 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
           const p5 = p4 + (nearOasisWater ? 0 : c.desert * 0.052);
           const p6 = p5 + c.snow * 0.055;
 
-          if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p1) {
+          if (_tmpNorm.y >= 0.78 && r < p1) {
             byType.pine.push({ x, y: h - 0.08, z, s: treeS });
             colliders.push({ x, z, r: 0.42 * treeS, topY: h + 11.4 * treeS, standable: false, ...canopyOf('pine', h, 11.4 * treeS) });
-            byType.fern.push({ x: x + (hash2(x, z + 3) - 0.5) * 1.6, y: h - 0.03, z: z + (hash2(x + 3, z) - 0.5) * 1.6, s: 0.75 + sRand * 0.45 });
-          } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p2) {
+            pushFern(byType.fern, x + (hash2(x, z + 3) - 0.5) * 1.6, h - 0.03, z + (hash2(x + 3, z) - 0.5) * 1.6, 0.75 + sRand * 0.45);
+          } else if (_tmpNorm.y >= 0.78 && r < p2) {
             if (birchPatch > 0.50) {
               byType.birch.push({ x, y: h - 0.08, z, s: treeS });
               colliders.push({ x, z, r: 0.44 * treeS, topY: h + 9.2 * treeS, standable: false, ...canopyOf('birch', h, 9.2 * treeS) });
@@ -2168,23 +2205,23 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
               byType.tree.push({ x, y: h - 0.08, z, s: treeS });
               colliders.push({ x, z, r: 0.48 * treeS, topY: h + 9.8 * treeS, standable: false, ...canopyOf('oak', h, 9.8 * treeS) });
             }
-            byType.fern.push({ x: x + (hash2(x, z + 7) - 0.5) * 1.7, y: h - 0.03, z: z + (hash2(x + 7, z) - 0.5) * 1.7, s: 0.72 + sRand * 0.42 });
-          } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p3) {
+            pushFern(byType.fern, x + (hash2(x, z + 7) - 0.5) * 1.7, h - 0.03, z + (hash2(x + 7, z) - 0.5) * 1.7, 0.72 + sRand * 0.42);
+          } else if (_tmpNorm.y >= 0.78 && r < p3) {
             byType.palm.push({ x, y: h - 0.08, z, s: treeS });
             colliders.push({ x, z, r: 0.40 * treeS, topY: h + 8.4 * treeS, standable: false, ...canopyOf('palm', h, 8.4 * treeS) });
-          } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p4) {
+          } else if (_tmpNorm.y >= 0.78 && r < p4) {
             byType.willow.push({ x, y: h - 0.08, z, s: treeS });
             colliders.push({ x, z, r: 0.58 * treeS, topY: h + 8.8 * treeS, standable: false, ...canopyOf('willow', h, 8.8 * treeS) });
-          } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p5) {
+          } else if (_tmpNorm.y >= 0.78 && r < p5) {
             byType.cactus.push({ x, y: h - 0.05, z, s });
             colliders.push({ x, z, r: 0.65 * s, topY: h + 1.85 * s, standable: false });
-          } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.78 && r < p6) {
+          } else if (_tmpNorm.y >= 0.78 && r < p6) {
             byType.pineSnow.push({ x, y: h - 0.08, z, s: treeS });
             colliders.push({ x, z, r: 0.42 * treeS, topY: h + 11.4 * treeS, standable: false, ...canopyOf('pine', h, 11.4 * treeS) });
-          } else if (!onTrail && !onPlaza && r > 0.992) {
+          } else if (r > 0.992) {
             byType.runeStone.push({ x, y: h - 0.08, z, s });
             colliders.push({ x, z, r: 0.52 * s, topY: h + 2.25 * s, standable: true });
-          } else if (!onTrail && !onPlaza && r > 0.968) {
+          } else if (r > 0.968) {
             if (c.desert > 0.30 || c.snow > 0.30 || h < WATER_Y + 2.2) {
               byType.boulderRock.push({ x, y: h - 0.08, z, s });
               colliders.push({ x, z, r: 0.82 * s, topY: h + 1.28 * s, standable: true });
@@ -2192,10 +2229,10 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
               byType.rock.push({ x, y: h - 0.08, z, s });
               colliders.push({ x, z, r: 0.54 * s, topY: h + 1.35 * s, standable: true });
             }
-          } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.84 && (c.forest > 0.28 || c.meadow > 0.40) && r > 0.958) {
+          } else if (_tmpNorm.y >= 0.84 && (c.forest > 0.28 || c.meadow > 0.40) && r > 0.958) {
             byType.stump.push({ x, y: h - 0.06, z, s });
             colliders.push({ x, z, r: 0.72 * s, topY: h + 0.90 * s, standable: true });
-          } else if (!onTrail && !onPlaza && _tmpNorm.y >= 0.86 && (c.forest > 0.28 || (c.meadow > 0.45 && h > WATER_Y + 2.0)) && r > 0.946) {
+          } else if (_tmpNorm.y >= 0.86 && (c.forest > 0.28 || (c.meadow > 0.45 && h > WATER_Y + 2.0)) && r > 0.946) {
             byType.fallenLog.push({ x, y: h - 0.06, z, s });
             const logYaw = hash2(x, z) * Math.PI * 2;
             const sinY = Math.sin(logYaw);
@@ -2209,19 +2246,19 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
                 standable: true,
               });
             }
-          } else if (!onTrail && (c.forest > 0.35 || c.meadow > 0.45) && r > 0.86 && r <= 0.946) {
+          } else if ((c.forest > 0.35 || c.meadow > 0.45) && r > 0.86 && r <= 0.946) {
             // Broadleaf forest ferns & meadow shrubs
             byType.fern.push({ x, y: h - 0.03, z, s: 0.65 + sRand * 0.58 });
-          } else if (!onTrail && (c.meadow > 0.30 || c.forest > 0.24) && c.snow < 0.30 && c.desert < 0.35 && r > 0.79 && r <= 0.86) {
+          } else if ((c.meadow > 0.30 || c.forest > 0.24) && c.snow < 0.30 && c.desert < 0.35 && r > 0.79 && r <= 0.86) {
             byType.bush.push({ x, y: h - 0.04, z, s: 0.80 + sRand * 0.45 });
           }
-        } else if (h >= WATER_Y - 0.35 && h <= WATER_Y + 0.58 && !onTrail && r < 0.24) {
-          // Coastal shoreline marsh reeds
+        } else if (h >= WATER_Y - 0.35 && h <= WATER_Y + 0.58 && r < 0.24 && terrainNormalAt(x, z, _tmpNorm).y >= 0.70) {
+          // Coastal shoreline marsh reeds. Water plants test the slope last: it costs four height reads.
           byType.reed.push({ x, y: h - 0.04, z, s: 0.78 + sRand * 0.52 });
-        } else if (h >= WATER_Y - 1.75 && h < WATER_Y - 0.22 && !onTrail && !onPlaza && c.snow < 0.45 && r < 0.36) {
+        } else if (h >= WATER_Y - 1.75 && h < WATER_Y - 0.22 && c.snow < 0.45 && r < 0.36 && terrainNormalAt(x, z, _tmpNorm).y >= 0.70) {
           // Calm shallow cove & oasis lilypads
           byType.lilypad.push({ x, y: WATER_Y + 0.02, z, s: 0.78 + sRand * 0.52 });
-        } else if (h < WATER_Y - 2.6 && r < 0.15) {
+        } else if (h < WATER_Y - 2.6 && r < 0.15 && terrainNormalAt(x, z, _tmpNorm).y >= 0.70) {
           const baseY = h - 0.05;
           const maxScale = Math.max(0.35, (WATER_Y - 0.55 - baseY) / 3.3);
           byType.kelp.push({ x, y: baseY, z, s: Math.min(s, maxScale) });
@@ -2232,6 +2269,21 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     buildChunkProps(byType, chunk, meshes);
     buildChunkGrass(chunk);
     chunks.set(chunkKey(cx, cz), chunk);
+  }
+
+  // Off the paths and outside every landmark's clearing.
+  function scatterOpen(x, z) {
+    if (trailWeightAt(x, z) > 0.28) return false;
+    for (let i = 0; i < _clearings.length; i += 3) {
+      const dx = x - _clearings[i], dz = z - _clearings[i + 1];
+      if (dx * dx + dz * dz < _clearings[i + 2]) return false;
+    }
+    return true;
+  }
+
+  // The fern beside a tree stands up to 1.2 from it, so it is tested at its own spot.
+  function pushFern(ferns, x, y, z, s) {
+    if (scatterOpen(x, z) && terrainNormalAt(x, z, _tmpNorm).y >= 0.70) ferns.push({ x, y, z, s });
   }
 
   function newPropsByType() {

@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 
 const WORLD_URL = new URL('../world.js', import.meta.url);
 const REGIONS_URL = new URL('../regions.js', import.meta.url);
-const NEW_API = 'activatePlace, deactivatePlace, registerGenerator, chunks, chunkKey';
+const NEW_API = 'activatePlace, deactivatePlace, registerGenerator, chunks, chunkKey, trailWeightAt';
 
 function loadMath(withRegions) {
   let code = fs.readFileSync(WORLD_URL, 'utf8');
@@ -35,7 +35,7 @@ function loadFull() {
     return s.replace(a, b);
   };
   let body = rewire(src.slice(from, to), "new URL('../world.js', import.meta.url)", 'new URL(' + JSON.stringify(WORLD_URL.href) + ')');
-  body = rewire(body, 'waterSpot, chunks };', 'waterSpot, chunks, ' + NEW_API + ' };');
+  body = rewire(body, 'waterSpot, chunks };', 'waterSpot, chunks, buildWarmProps, groundIn, validatePlaceTerrain, ' + NEW_API + ' };');
   return new Function('fs', 'vm', 'URL', body + '\nreturn loadFullWorldWithMocks();')(fs, vm, URL).W;
 }
 
@@ -1144,4 +1144,405 @@ test('Story 133: a deep-frozen place with groups activates, switches and is left
   W.setColliderGroup('a', false);
   assert.deepEqual(xs(W), [1, 3, 5]);
   assert.equal(JSON.stringify(place), copy);
+});
+
+// ---------- Story 125: plants and rocks keep off paths and clearings (GDD Rule 7, Trail weight, Scatter pick) ----------
+
+const PATH_EDGE = 2.98; // the path weight is 0.28 at 2.9805
+
+// Flat or sloped test land with one climate everywhere.
+const kindLand = (heightAt, weights) => ({
+  params: {},
+  heightAt,
+  climateAt: (x, z, out) => Object.assign(out || {}, { desert: 0, snow: 0, forest: 0, meadow: 0 }, weights),
+});
+
+// buildWarmProps makes one of every prop in this order; a pair is a trunk (no name, several kinds share it)
+// and a canopy, so the canopy (or the lone mesh) names the kind.
+const WARM_ORDER = [null, 'tree', null, 'birch', null, 'pine', null, 'pineSnow', null, 'willow', null, 'palm',
+  'cactus', 'bush', 'rock', 'boulderRock', 'fallenLog', 'stump', 'lilypad', 'runeStone', 'kelp', 'fern', 'reed'];
+const KINDS = WARM_ORDER.filter(Boolean);
+
+// The full game world on 'fast' quality, and a way to build one chunk and read what stands on it.
+function scatterLab() {
+  const W = loadFull();
+  W.setQuality('fast');
+  const added = [];
+  const add = W.scene.add.bind(W.scene);
+  W.scene.add = (...o) => { added.push(...o); return add(...o); };
+  const remove = W.buildWarmProps(0, 0, 0);
+  W.scene.add = add;
+  const warm = added.filter((m) => m.isInstancedMesh);
+  assert.equal(warm.length, WARM_ORDER.length, 'the warm props are still one of each, in the known order');
+  const kindOf = new Map(warm.map((m, i) => [m.geometry, WARM_ORDER[i]]).filter(([, kind]) => kind));
+  remove();
+  const positions = (mesh) => {
+    const a = mesh.instanceMatrix.array;
+    return Array.from({ length: mesh.count }, (_, i) => ({ x: a[i * 16 + 12], z: a[i * 16 + 14] }));
+  };
+  const build = (cx, cz) => {
+    W.chunks.clear();
+    W.updateChunks(cx * 32, cz * 32);
+    const chunk = W.chunks.get(W.chunkKey(cx, cz));
+    assert.ok(chunk, 'chunk ' + cx + ',' + cz + ' was built');
+    const things = [];
+    for (const m of chunk.meshes) {
+      if (!m.isInstancedMesh || chunk.grassMeshes.includes(m) || !kindOf.has(m.geometry)) continue;
+      for (const p of positions(m)) things.push({ kind: kindOf.get(m.geometry), ...p });
+    }
+    return {
+      things,
+      trees: chunk.colliders.filter((c) => !c.standable),
+      colliders: chunk.colliders,
+      grass: chunk.grassMeshes.flatMap(positions),
+      ground: chunk.meshes.find((m) => !m.isInstancedMesh && m.geometry.attributes.color),
+    };
+  };
+  return { W, build };
+}
+
+const CHUNKS = [];
+for (let cx = 2; cx < 17; cx++) for (let cz = 2; cz < 7; cz++) CHUNKS.push([cx, cz]);
+
+// Paths 5 apart over the whole of chunk (cx, cz): every point of it is within 2.5 of one.
+const pathsOver = (cx, cz) => Array.from({ length: 9 }, (_, i) =>
+  [[cx * 32 - 22, cz * 32 - 20 + i * 5], [cx * 32 + 22, cz * 32 - 20 + i * 5]]);
+const clearingOver = (cx, cz) => [{ id: 'all', x: cx * 32, z: cz * 32, clear: 40 }];
+
+// Lands that between them grow all 17 kinds.
+const LANDS = [
+  ['dry forest', () => 5, { forest: 1 }, ['pine', 'fern', 'bush', 'rock', 'stump', 'fallenLog', 'runeStone']],
+  ['meadow', () => 5, { meadow: 1 }, ['tree', 'birch', 'bush', 'fern']],
+  ['desert', () => 5, { desert: 1 }, ['cactus', 'boulderRock']],
+  ['snow', () => 5, { snow: 1 }, ['pineSnow']],
+  ['warm shore', () => 2, { desert: 1 }, ['palm']],
+  ['lush shore', () => 2, { meadow: 1 }, ['willow']],
+  ['reed shore', () => 0.3, { meadow: 1 }, ['reed']],
+  ['lilypad water', () => -1, { meadow: 1 }, ['lilypad']],
+  ['kelp water', () => -5, { meadow: 1 }, ['kelp']],
+];
+
+test('Story 125: all 17 kinds stand on bare land, and none where a path or a clearing covers the chunk', () => {
+  const { W, build } = scatterLab();
+  const seen = new Set();
+  for (const [name, height, weights, kinds] of LANDS) {
+    W.registerGenerator(name, kindLand(height, weights));
+    const found = new Set();
+    for (const [cx, cz] of CHUNKS.slice(0, 12)) {
+      const at = name + ' ' + cx + ',' + cz;
+      W.activatePlace({ generator: name });
+      for (const t of build(cx, cz).things) found.add(t.kind);
+      W.activatePlace({ generator: name, trails: pathsOver(cx, cz) });
+      assert.deepEqual(build(cx, cz).things, [], at + ' under paths');
+      W.activatePlace({ generator: name, landmarks: clearingOver(cx, cz) });
+      assert.deepEqual(build(cx, cz).things, [], at + ' in a clearing');
+    }
+    for (const kind of kinds) assert.ok(found.has(kind), name + ' grows ' + kind + ' on bare land');
+    for (const kind of kinds) seen.add(kind);
+  }
+  assert.deepEqual([...seen].sort(), [...KINDS].sort());
+});
+
+test('Story 125 AC7: nothing stands within 2.98 of a path or inside a clearing of 8, no tree under n.y 0.78, nothing under 0.70', () => {
+  const { W, build } = scatterLab();
+  W.registerGenerator('hills', kindLand((x) => 9 + 3 * Math.sin(0.4 * x), { forest: 0.7, meadow: 0.3 }));
+  const paths = (cx, cz) => [-12, -4, 4, 12].map((dz) => [[cx * 32 - 22, cz * 32 + dz], [cx * 32 + 22, cz * 32 + dz]]);
+  const posts = (cx, cz) => [-16, 16].map((dx) => ({ id: 'post' + dx, x: cx * 32 + dx, z: cz * 32, clear: 8 }));
+  const toPath = (t, cz) => Math.min(...[-12, -4, 4, 12].map((dz) => Math.abs(t.z - cz * 32 - dz)));
+  const toPost = (t, cx, cz) => Math.min(...posts(cx, cz).map((p) => Math.hypot(t.x - p.x, t.z - p.z)));
+  const ny = (t) => W.terrainNormalAt(t.x, t.z).y;
+  const tally = { bareOnPath: 0, bareInClearing: 0, besidePath: 0, besideClearing: 0, steepRock: 0, gentleTree: 0 };
+  const beside = new Set();
+
+  for (const [cx, cz] of CHUNKS) {
+    W.activatePlace({ generator: 'hills' });
+    for (const t of build(cx, cz).things) {
+      if (toPath(t, cz) < PATH_EDGE) tally.bareOnPath++;
+      if (toPost(t, cx, cz) < 8) tally.bareInClearing++;
+      if ((t.kind === 'rock' || t.kind === 'boulderRock') && ny(t) < 0.78) tally.steepRock++;
+    }
+    W.activatePlace({ generator: 'hills', trails: paths(cx, cz), landmarks: posts(cx, cz) });
+    const { things, trees } = build(cx, cz);
+    for (const t of things) {
+      const at = t.kind + ' at ' + t.x + ', ' + t.z;
+      assert.ok(toPath(t, cz) > PATH_EDGE, at + ' is ' + toPath(t, cz) + ' from a path');
+      assert.ok(toPost(t, cx, cz) >= 8 - 1e-4, at + ' is inside the clearing');
+      assert.ok(ny(t) >= 0.70 - 1e-4, at + ' stands on n.y ' + ny(t));
+      if (toPath(t, cz) < 3.1) { tally.besidePath++; beside.add(t.kind); }
+      if (toPost(t, cx, cz) < 9) tally.besideClearing++;
+    }
+    for (const t of trees) {
+      assert.ok(ny(t) >= 0.78, 'tree at ' + t.x + ', ' + t.z + ' stands on n.y ' + ny(t));
+      if (ny(t) < 0.82) tally.gentleTree++;
+    }
+  }
+  for (const [what, n] of Object.entries(tally)) assert.ok(n > 0, 'the test reaches ' + what);
+  assert.ok(beside.has('fern') && beside.has('pine'), 'ferns and pines stand right up to the path edge');
+});
+
+test('Story 125 AC7: the fern beside a tree is tested at its own spot, and only the fern is left out', () => {
+  const { W, build } = scatterLab();
+  W.registerGenerator('flat', kindLand(() => 5, { forest: 1 }));
+  W.registerGenerator('ridges', kindLand((x) => 9 + 1.5 * Math.sin(0.8 * x), { forest: 1 }));
+  // 16 small clearings per chunk, so many trees stand at the edge of one.
+  const clearings = (cx, cz) => Array.from({ length: 16 }, (_, i) =>
+    ({ id: 'c' + i, x: cx * 32 - 12 + 8 * (i % 4), z: cz * 32 - 12 + 8 * Math.floor(i / 4), clear: 3 }));
+  let alone = 0;
+
+  for (const [cx, cz] of CHUNKS) {
+    W.activatePlace({ generator: 'flat', landmarks: clearings(cx, cz) });
+    const { things } = build(cx, cz);
+    for (const t of things) {
+      for (const c of clearings(cx, cz)) assert.ok(Math.hypot(t.x - c.x, t.z - c.z) >= 3 - 1e-4, t.kind + ' at ' + t.x + ', ' + t.z + ' is inside a clearing');
+    }
+    // Full forest plants a fern within 1.2 of every pine, so a pine with none nearby kept its place without it.
+    const ferns = things.filter((t) => t.kind === 'fern');
+    alone += things.filter((t) => t.kind === 'pine' && !ferns.some((f) => Math.hypot(f.x - t.x, f.z - t.z) < 1.2)).length;
+    W.activatePlace({ generator: 'ridges' });
+    for (const t of build(cx, cz).things) {
+      const y = W.terrainNormalAt(t.x, t.z).y;
+      assert.ok(y >= 0.70 - 1e-4, t.kind + ' at ' + t.x + ', ' + t.z + ' stands on n.y ' + y);
+    }
+  }
+  assert.ok(alone > 0, 'some pines stand without their fern');
+});
+
+test('Story 125 AC7: reeds, lilypads and kelp stand in sloped water, never under n.y 0.70', () => {
+  const { W, build } = scatterLab();
+  const rows = [
+    ['reed', (x) => 0.1 + 0.45 * Math.sin(2.67 * x)],
+    ['lilypad', (x) => -1 + 0.6 * Math.sin(2 * x)],
+    ['kelp', (x) => -8 + 3 * Math.sin(0.4 * x)],
+  ];
+  for (const [kind, height] of rows) {
+    W.registerGenerator(kind, kindLand(height, { meadow: 1 }));
+    W.activatePlace({ generator: kind });
+    let count = 0;
+    for (const [cx, cz] of CHUNKS.slice(0, 12)) {
+      for (const t of build(cx, cz).things) {
+        if (t.kind !== kind) continue;
+        count++;
+        const y = W.terrainNormalAt(t.x, t.z).y;
+        assert.ok(y >= 0.70 - 1e-4, kind + ' at ' + t.x + ', ' + t.z + ' stands on n.y ' + y);
+      }
+    }
+    assert.ok(count > 0, kind + ' stands somewhere on its sloped water');
+  }
+});
+
+test('Story 125 AC17: path weight is 1 at 1.45, 0.5 at 2.625, 0 at 3.8 and 4, and 0.28 at 2.98', () => {
+  const W = loadMath(false);
+  W.activatePlace({ generator: 'archipelago-v1', trails: [[[0, 0], [100, 0]]] });
+
+  for (const [d, w, within] of [[0, 1, 0], [1.45, 1, 1e-12], [2.625, 0.5, 1e-12], [2.98, 0.28, 0.01], [3.8, 0, 1e-12], [4, 0, 0], [4.001, 0, 0]]) {
+    for (const side of [d, -d]) {
+      const got = W.trailWeightAt(50, side);
+      assert.ok(Math.abs(got - w) <= within, 'd = ' + side + ' gives ' + got);
+    }
+  }
+});
+
+test('Story 125 AC18: a full forest over 400 chunks of dry flat land averages 8.96 pines a chunk within 15%', () => {
+  const { W, build } = scatterLab();
+  W.registerGenerator('full-forest', kindLand(() => 5, { forest: 1 }));
+  W.activatePlace({ generator: 'full-forest' });
+  let pines = 0;
+
+  for (let cx = 0; cx < 20; cx++) {
+    for (let cz = 0; cz < 20; cz++) pines += build(cx, cz).things.filter((t) => t.kind === 'pine').length;
+  }
+
+  const mean = pines / 400;
+  assert.ok(Math.abs(mean - 8.96) <= 8.96 * 0.15, 'mean pines per chunk is ' + mean);
+});
+
+// The real hub record on the real land.
+function loadHub() {
+  const code = ['regions.js', 'world.js', 'places.js'].map((f) => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8')).join('\n');
+  const sandbox = { Math, Map, Set, Array, Float32Array, Uint16Array, console, __WORLD_MATH_ONLY__: true };
+  vm.runInNewContext(code + '\nthis.__W = { activatePlace, trailWeightAt, validatePlaceTerrain, hub: PLACES.find((r) => r.id === "hub") };', sandbox);
+  return sandbox.__W;
+}
+
+test("Story 125: the hub's eight paths weigh the same as before the story and pass the 64-segment check", () => {
+  const W = loadHub();
+  const trails = W.hub.terrain.trails;
+  W.activatePlace(W.hub.terrain);
+
+  for (const [x, z, w] of [[64, -12, 0.3715], [55, -72, 0.5819], [61.5, 65, 0.6768], [41.5, 61, 0.5953], [-8.5, 38.5, 0.4233],
+    [-78, -11.5, 0.5795], [-65.5, -78.5, 0.4243], [24, 3.5, 0.6497], [-30, 20, 0]]) {
+    assert.ok(Math.abs(W.trailWeightAt(x, z) - w) <= 0.001, x + ', ' + z + ' weighs ' + W.trailWeightAt(x, z));
+  }
+  assert.ok(W.trailWeightAt(26, -3) > 0.85, 'the Sunlit Ruins footpath');
+  assert.equal(W.trailWeightAt(130, 130), 0, 'far from every path');
+  assert.equal(trails.length, 8);
+  assert.equal(trails.reduce((n, t) => n + t.length - 1, 0), 27);
+  const length = trails.reduce((sum, t) => sum + t.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - t[i][0], p[1] - t[i][1]), 0), 0);
+  assert.ok(Math.abs(length - 523.944) < 0.001, 'length ' + length);
+  assert.deepEqual([...W.validatePlaceTerrain(W.hub)], []);
+});
+
+test('Story 125: a place with no paths weighs 0 everywhere, and a path far past 135 m still counts', () => {
+  const W = loadMath(false);
+  W.activatePlace({ generator: 'archipelago-v1' });
+  for (const [x, z] of [[0, 0], ...points(200, 500, 7)]) assert.equal(W.trailWeightAt(x, z), 0);
+
+  W.activatePlace({ generator: 'archipelago-v1', trails: [[[400, 300], [420, 300]]] });
+
+  assert.equal(W.trailWeightAt(410, 300), 1);
+});
+
+test('Story 125: the box around the paths changes no weight, out to 4 past every end and side', () => {
+  const W = loadMath(false);
+  W.activatePlace({ generator: 'archipelago-v1', trails: [[[-10, -5], [10, 5]], [[20, 8], [20, 8]]] });
+  const toSegment = (x, z, ax, az, bx, bz) => {
+    const len = (bx - ax) ** 2 + (bz - az) ** 2;
+    const k = len ? Math.min(1, Math.max(0, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / len)) : 0;
+    return Math.hypot(x - ax - (bx - ax) * k, z - az - (bz - az) * k);
+  };
+  let painted = 0;
+
+  for (let x = -16; x <= 26; x += 0.5) {
+    for (let z = -11; z <= 14; z += 0.5) {
+      const d = Math.min(toSegment(x, z, -10, -5, 10, 5), toSegment(x, z, 20, 8, 20, 8));
+      const k = Math.min(1, Math.max(0, (3.8 - d) / 2.35));
+      assert.ok(Math.abs(W.trailWeightAt(x, z) - k * k * (3 - 2 * k)) < 1e-9, x + ', ' + z);
+      if (k > 0) painted++;
+    }
+  }
+  assert.ok(painted > 0);
+  for (const [x, z] of [[-13.7, -5], [23.7, 8], [-10, -8.7], [20, 11.7]]) assert.ok(W.trailWeightAt(x, z) > 0, x + ', ' + z);
+});
+
+const PATH_PLACE = { generator: 'archipelago-v1', trails: [[[0, 0], [20, 0]]] };
+
+test('Story 125: paths go with their place, to a place without any and on deactivatePlace', () => {
+  const W = loadMath(false);
+  for (const leave of [() => W.activatePlace({ generator: 'archipelago-v1' }), () => W.deactivatePlace()]) {
+    W.activatePlace(PATH_PLACE);
+    assert.equal(W.trailWeightAt(10, 0), 1);
+
+    leave();
+
+    assert.equal(W.trailWeightAt(10, 0), 0);
+  }
+});
+
+test('Story 125: an anchor does not move the paths', () => {
+  const W = loadMath(false);
+
+  W.activatePlace({ ...PATH_PLACE, anchor: { x: 100, z: 50 } });
+
+  assert.equal(W.trailWeightAt(10, 0), 1);
+  assert.equal(W.trailWeightAt(-90, -50), 0);
+});
+
+test('Story 125: clearings go with their place, and an anchor does not move them', () => {
+  const { W, build } = scatterLab();
+  W.registerGenerator('flat', kindLand(() => 5, { forest: 1 }));
+
+  W.activatePlace({ generator: 'flat', anchor: { x: 100, z: 50 }, landmarks: clearingOver(2, 2) });
+  assert.deepEqual(build(2, 2).things, [], 'the clearing covers the chunk, anchor or not');
+
+  W.activatePlace({ generator: 'flat', anchor: { x: 100, z: 50 } });
+  assert.ok(build(2, 2).things.length > 0, 'the next place has no clearing there');
+});
+
+test('Story 125: groundIn and the start check leave the active paths and clearings as they were', () => {
+  const { W, build } = scatterLab();
+  W.registerGenerator('flat', kindLand(() => 5, { forest: 1 }));
+  W.registerGenerator('boom', { params: {}, heightAt: () => { throw new Error('boom'); }, climateAt: GEN_A.climateAt });
+  W.activatePlace({ generator: 'flat', trails: [[[0, 0], [20, 0]]], landmarks: clearingOver(2, 2) });
+  const other = { generator: 'flat', spawn: { x: 0, z: 0 }, trails: [[[500, 500], [520, 500]]], landmarks: clearingOver(3, 3) };
+  const same = (label) => {
+    assert.equal(W.trailWeightAt(10, 0), 1, label);
+    assert.equal(W.trailWeightAt(510, 500), 0, label);
+    assert.deepEqual(build(2, 2).things, [], label);
+    assert.ok(build(3, 3).things.length > 0, label);
+  };
+
+  W.groundIn(other, 0, 0);
+  same('after groundIn');
+  assert.deepEqual([...W.validatePlaceTerrain({ id: 'w', built: true, terrain: other })], []);
+  same('after the start check');
+  assert.throws(() => W.groundIn({ ...other, generator: 'boom' }, 0, 0), /boom/);
+  same('after groundIn on a generator that throws');
+});
+
+test('Story 125: the start check reports a broken trails value by field, throws nothing and keeps the active paths', () => {
+  const W = loadV();
+  W.activatePlace(PATH_PLACE);
+
+  expectOne(W, rec({ trails: 5 }), 'terrain.trails', 'list', 'trails is 5');
+  expectOne(W, rec({ trails: [null] }), 'terrain.trails[0]', '2 points', 'trails is [null]');
+  W.validatePlaceTerrain(rec({ trails: [[[500, 500], [520, 500]]] }));
+
+  assert.equal(W.trailWeightAt(10, 0), 1);
+  assert.equal(W.trailWeightAt(510, 500), 0);
+});
+
+test('Story 125: after deactivatePlace a chunk is built as if no clearing had ever been active', () => {
+  const fresh = scatterLab();
+  const used = scatterLab();
+  used.W.activatePlace({ generator: 'archipelago-v1', landmarks: clearingOver(1, 1) });
+  assert.deepEqual(used.build(1, 1).things, [], 'the clearing covers the chunk');
+
+  used.W.deactivatePlace();
+
+  const want = fresh.build(1, 1).things;
+  assert.ok(want.length > 0, 'the default land has things on this chunk');
+  assert.deepEqual(used.build(1, 1).things, want);
+});
+
+test('Story 125: the ground on a path is coloured, and no grass grows on it', () => {
+  const { W, build } = scatterLab();
+  W.registerGenerator('lawn', kindLand(() => 5, { meadow: 1 }));
+  const z = 4 * 32;
+  W.activatePlace({ generator: 'lawn' });
+  const bare = build(4, 4);
+  const before = bare.ground.geometry.attributes.color.array.slice();
+  W.activatePlace({ generator: 'lawn', trails: [[[4 * 32 - 22, z], [4 * 32 + 22, z]]] });
+  const path = build(4, 4);
+  const pos = path.ground.geometry.attributes.position;
+  const after = path.ground.geometry.attributes.color.array;
+
+  let on = 0;
+  for (let i = 0; i < pos.count; i++) {
+    const d = Math.abs(pos.getZ(i) + path.ground.position.z - z);
+    const changed = [0, 1, 2].some((k) => after[i * 3 + k] !== before[i * 3 + k]);
+    if (d < 2) { on++; assert.ok(changed, 'vertex ' + i + ' on the path is coloured'); }
+    if (d > 4) assert.ok(!changed, 'vertex ' + i + ' off the path is as before');
+  }
+  assert.ok(on > 0, 'the ground has vertices on the path');
+  assert.ok(bare.grass.some((g) => Math.abs(g.z - z) < 2.5), 'grass grows there without the path');
+  assert.ok(path.grass.length > 0, 'grass grows beside the path');
+  for (const g of path.grass) assert.ok(Math.abs(g.z - z) > 2.5, 'grass at ' + g.x + ', ' + g.z);
+});
+
+test('Story 125: the same chunk with paths and clearings built twice gives identical prop lists', () => {
+  const { W, build } = scatterLab();
+  W.registerGenerator('flat', kindLand(() => 5, { forest: 0.6, meadow: 0.4 }));
+  W.activatePlace({ generator: 'flat', trails: [[[64, 90], [110, 100]]], landmarks: [{ id: 'post', x: 96, z: 96, clear: 8 }] });
+  const read = () => {
+    const { things, colliders } = build(3, 3);
+    return JSON.parse(JSON.stringify({ things, colliders }));
+  };
+
+  const first = read();
+
+  assert.ok(first.things.length > 0);
+  assert.deepEqual(read(), first);
+});
+
+test('Story 125: the deep-frozen hub activates and is left unchanged', () => {
+  const W = loadHub();
+  const deepFreeze = (o) => {
+    if (o && typeof o === 'object') Object.values(o).forEach(deepFreeze);
+    return Object.freeze(o);
+  };
+  const copy = JSON.stringify(W.hub);
+
+  W.activatePlace(deepFreeze(W.hub).terrain);
+
+  assert.equal(JSON.stringify(W.hub), copy);
 });

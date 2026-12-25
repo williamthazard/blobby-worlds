@@ -168,6 +168,25 @@ const PLACES = [
           { dx: 1.02, dz: -1.66, r: 0.55, top: 4.2, standable: true },
         ] },
       ],
+      // Scenic winding dirt footpaths radiating from Star Sanctuary (0, 0)
+      trails: [
+        // East -> Sunlit Ruins
+        [[0, 0], [18, -2], [38, -5], [56, -8], [70, -10]],
+        // North-East -> Whispering Deep Forest
+        [[0, 0], [18, -18], [36, -40], [50, -60], [62, -78]],
+        // South-East -> Twilight Basalt Coast Cove, Pier & Tidecaller's Headland
+        [[0, 0], [18, 16], [34, 38], [43, 56], [54, 62], [64, 70]],
+        // Short spur to the weathered Lake Hylia wooden pier
+        [[43, 56], [39, 60]],
+        // South -> Sunken Bay sandy beach entry
+        [[0, 0], [-4, 16], [-10, 32], [-12, 42]],
+        // West -> Canyon Oasis arch & spring
+        [[0, 0], [-22, -4], [-46, -9], [-66, -14], [-86, -14]],
+        // North-West -> Frostpeak walkable alpine ascent
+        [[0, 0], [-18, -22], [-38, -46], [-56, -68], [-68, -88]],
+        // Short side path from the east path to the Sunlit Ruins gate
+        [[19.5, -1.8], [23.2, 0.2], [26.6, 2.3]],
+      ],
     },
     gates: [
       { world: 'sunlit-ruins', landmark: 'sunlit-gate', x: 26.6, z: 2.3, spoke: [[7.6, 0.8], [13.5, -0.5], [19.5, -1.8], [23.2, 0.2], [26.6, 2.3]] },

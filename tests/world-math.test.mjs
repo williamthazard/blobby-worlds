@@ -1254,7 +1254,6 @@ function loadFullWorldWithEnvMocks() {
   const Regions = {
     getElevationMod: regSandbox.__Regions.getElevationMod,
     getClimateMod: regSandbox.__Regions.getClimateMod,
-    getTrailWeight: regSandbox.__Regions.getTrailWeight,
     regionAt: regSandbox.__Regions.regionAt,
   };
 

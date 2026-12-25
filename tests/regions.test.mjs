@@ -217,7 +217,7 @@ test('Regions defines 7 named anchored regions, 8 guided totems, Tidecaller Pear
   assert.equal(R.regionAt(400, 400).id, 'wilds', 'Far offshore coordinates should return outer wilds');
 });
 
-test('Regions elevation, climate, and dirt-trail math shape dramatic landmarks with walkable paths', () => {
+test('Regions elevation and climate math shape dramatic landmarks with walkable paths', () => {
   const { Regions: R } = loadRegions(false);
   const h = (x, z) => R.getElevationMod(x, z, 2.0);
 
@@ -268,10 +268,6 @@ test('Regions elevation, climate, and dirt-trail math shape dramatic landmarks w
   assert.ok(cl.desert > 0.7, `Canyon Oasis must have desert climate, got ${cl.desert}`);
   R.getClimateMod(-68, -88, cl);
   assert.ok(cl.snow > 0.7, `Frostpeak must have snow climate, got ${cl.snow}`);
-
-  // 8. Dirt trails peak along Sanctuary -> Sunlit Ruins path and vanish far off-trail
-  assert.ok(R.getTrailWeight(26, -3) > 0.85, 'Sunlit Ruins footpath must have high trailWeight');
-  assert.equal(R.getTrailWeight(130, 130), 0, 'Off-trail coordinates should have zero trailWeight');
 });
 
 test('Regions.buildWorldLandmarks builds skyline landmarks, Sunken City, relic, secrets, and standable colliders', () => {
