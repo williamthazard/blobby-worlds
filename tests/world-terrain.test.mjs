@@ -25,7 +25,7 @@ function loadMath(withRegions) {
 // FULL: reuse the mock-THREE loader from world-math.test.mjs by slicing its source (that file runs its
 // tests on import and exports nothing), and widen its export line with the new API. Every text it relies
 // on is asserted, so a reorganised world-math.test.mjs fails here by name instead of loading garbage.
-function loadFull() {
+function loadFull(files = fs) {
   const src = fs.readFileSync(new URL('./world-math.test.mjs', import.meta.url), 'utf8');
   const from = src.indexOf('function makeMockThree');
   const to = src.indexOf("test('heightAt is deterministic");
@@ -36,7 +36,7 @@ function loadFull() {
   };
   let body = rewire(src.slice(from, to), "new URL('../world.js', import.meta.url)", 'new URL(' + JSON.stringify(WORLD_URL.href) + ')');
   body = rewire(body, 'waterSpot, chunks };', 'waterSpot, chunks, buildWarmProps, groundIn, validatePlaceTerrain, ' + NEW_API + ' };');
-  return new Function('fs', 'vm', 'URL', body + '\nreturn loadFullWorldWithMocks();')(fs, vm, URL).W;
+  return new Function('fs', 'vm', 'URL', body + '\nreturn loadFullWorldWithMocks();')(files, vm, URL).W;
 }
 
 // Fixed pseudo-random points from an integer hash (no Math.random). Spread is +-span.
@@ -433,6 +433,7 @@ test('AC10 (place level): each broken place is turned away once, naming its fiel
     ['duplicate landmark id', rec({ landmarks: [{ id: 'a', x: 0, z: 0, clear: 1 }, { id: 'a', x: 1, z: 1, clear: 1 }] }), 'a id', 'a'],
     ['landmark clear 0', rec({ landmarks: [{ id: 'a', x: 0, z: 0, clear: 0 }] }), 'a clear', '0'],
     ['introAt not a landmark', rec({ landmarks: [{ id: 'a', x: 0, z: 0, clear: 1 }] }, { mechanic: { introAt: 'zzz' } }), 'mechanic.introAt', 'zzz'],
+    ...[0, -1, NaN, Infinity].map((v) => ['landmark grassClear ' + v, rec({ landmarks: [{ id: 'a', x: 0, z: 0, clear: 1, grassClear: v }] }), 'a grassClear', String(v)]),
     ['1-point trail', rec({ trails: [[[0, 0]]] }), 'terrain.trails[0]', '2 points'],
     ['65 trail segments', rec({ trails: [trailOf(66)] }), 'terrain.trails', '65'],
     ['terrain not an object', rec({}, { terrain: 5 }), 'terrain', '5'],
@@ -481,6 +482,7 @@ test('AC10 (both levels): text, null or true is never taken for a number, in any
     'ridge x': (v) => rec({ landmarks: [landmark([], { x: v })] }),
     'ridge z': (v) => rec({ landmarks: [landmark([], { z: v })] }),
     'ridge clear': (v) => rec({ landmarks: [landmark([], { clear: v })] }),
+    'ridge grassClear': (v) => rec({ landmarks: [landmark([], { grassClear: v })] }),
     'ridge colliders[0].r': (v) => withCollider({ r: v }),
     'ridge colliders[0].dx': (v) => withCollider({ dx: v }),
     'ridge colliders[0].dz': (v) => withCollider({ dz: v }),
@@ -533,6 +535,7 @@ test('AC10 (passes): valid places and boundary values return []', () => {
     ['exactly 64 segments', rec({ trails: [trailOf(33), trailOf(33)] })],
     ['r just above 0', withCollider({ r: aboveZero })],
     ['clear just above 0', rec({ landmarks: [{ id: 'a', x: 0, z: 0, clear: aboveZero }] })],
+    ['grassClear just above 0', rec({ landmarks: [{ id: 'a', x: 0, z: 0, clear: 1, grassClear: aboveZero }] })],
     ['height just above 0.9', rec({ params: { base: 0.9 + aboveZero, slope: 0 } })],
     ['dry sand', rec({ params: { base: 1, slope: 0 } })],
     ['base own', withCollider({ base: 'own' })],
@@ -1545,4 +1548,219 @@ test('Story 125: the deep-frozen hub activates and is left unchanged', () => {
   W.activatePlace(deepFreeze(W.hub).terrain);
 
   assert.equal(JSON.stringify(W.hub), copy);
+});
+
+// ---------- Story 127: grass and flowers respect clearings (GDD Rule 7, Grass and flowers) ----------
+
+// Loads the real regions.js too, as the page does, without the landmark meshes the mock THREE cannot build.
+const withRegions = {
+  readFileSync: (url, enc) => (String(url).endsWith('/world.js')
+    ? fs.readFileSync(REGIONS_URL, 'utf8') + '\nRegions.buildWorldLandmarks = undefined;\n' : '') + fs.readFileSync(url, enc),
+};
+
+// The full game world, and a way to build one chunk and read its grass, flowers and props.
+function grassLab(quality = 'high', files) {
+  const W = loadFull(files);
+  W.setQuality(quality);
+  // The mock matrix drops the turn, so keep it in an unused element to compare it too.
+  const object3d = Object.getPrototypeOf(Object.getPrototypeOf(W.scene));
+  const update = object3d.updateMatrix;
+  object3d.updateMatrix = function () {
+    update.call(this);
+    this.matrix.elements[1] = this.rotation.y || 0;
+  };
+  const read = (mesh) => Array.from({ length: mesh.count }, (_, i) => {
+    const m = mesh.instanceMatrix.array, c = mesh.instanceColor ? mesh.instanceColor.array : [];
+    return { x: m[i * 16 + 12], y: m[i * 16 + 13], z: m[i * 16 + 14], turn: m[i * 16 + 1], sx: m[i * 16], sy: m[i * 16 + 5], colour: [...c.slice(i * 3, i * 3 + 3)] };
+  });
+  const build = (cx, cz) => {
+    W.chunks.clear();
+    W.updateChunks(cx * 32, cz * 32);
+    const chunk = W.chunks.get(W.chunkKey(cx, cz));
+    assert.ok(chunk, 'chunk ' + cx + ',' + cz + ' was built');
+    const isGrass = (m) => m.material.name === 'grassShaderMat';
+    // Grass and flowers share a material; the grass mesh is added first and has its own geometry.
+    const [first, second] = chunk.grassMeshes;
+    assert.ok(chunk.grassMeshes.every(isGrass));
+    return {
+      meshes: chunk.grassMeshes.length,
+      grass: first ? read(first) : [],
+      flowers: second ? read(second) : [],
+      props: chunk.meshes.filter((m) => m.isInstancedMesh && !chunk.grassMeshes.includes(m)).flatMap(read),
+    };
+  };
+  return { W, build };
+}
+
+const LAWN = kindLand(() => 5, { meadow: 1 });
+const here = (list, p) => list.some((q) => q.x === p.x && q.z === p.z);
+
+test('Story 127 AC31 limits: height, desert, snow and slope limits hold on both sides for grass and flowers', () => {
+  const { W, build } = grassLab();
+  // The high strip past the chunk's east edge makes it count as dry land without reaching any plant.
+  const flat = (h, climate = {}) => kindLand((x) => (x >= 80 ? 5 : h), { meadow: 1, ...climate });
+  const plane = (ny) => kindLand((x) => 6 + Math.sqrt(1 / (ny * ny) - 1) * (x - 64), { meadow: 1 });
+  const rows = [
+    // label, land, grass grows, flowers grow
+    ['height 0.95', flat(0.95), false, false], ['height 0.96', flat(0.96), true, false],
+    ['height 1.2', flat(1.2), true, false], ['height 1.21', flat(1.21), true, true],
+    ['height 12.5', flat(12.5), true, true], ['height 12.51', flat(12.51), true, false],
+    ['height 13.5', flat(13.5), true, false], ['height 13.51', flat(13.51), false, false],
+    ['desert 0.45', flat(5, { desert: 0.45 }), true, true], ['desert 0.46', flat(5, { desert: 0.46 }), true, false],
+    ['desert 0.55', flat(5, { desert: 0.55 }), true, false], ['desert 0.56', flat(5, { desert: 0.56 }), false, false],
+    ['snow 0.55', flat(5, { snow: 0.55 }), true, true], ['snow 0.56', flat(5, { snow: 0.56 }), true, false],
+    ['snow 0.68', flat(5, { snow: 0.68 }), true, false], ['snow 0.69', flat(5, { snow: 0.69 }), false, false],
+    ['n.y 0.719', plane(0.719), false, false], ['n.y 0.721', plane(0.721), true, false],
+    ['n.y 0.73', plane(0.73), true, false],
+    ['n.y 0.839', plane(0.839), true, false], ['n.y 0.841', plane(0.841), true, true],
+  ];
+  for (const [label, land, grass, flowers] of rows) {
+    W.registerGenerator(label, land);
+    W.activatePlace({ generator: label });
+    const got = build(2, 2);
+    assert.equal(got.grass.length > 0, grass, 'grass at ' + label);
+    assert.equal(got.flowers.length > 0, flowers, 'flowers at ' + label);
+  }
+});
+
+test('Story 127 AC31 limits: a blade stands at path weight 0.40 and not at 0.41, a flower at 0.35 and not above', () => {
+  const { W, build } = grassLab();
+  W.registerGenerator('lawn', LAWN);
+  W.activatePlace({ generator: 'lawn' });
+  const bare = build(2, 2);
+  for (const [kind, limit] of [['grass', 0.40], ['flowers', 0.35]]) {
+    const p = bare[kind][0];
+    for (const [w, stands] of [[limit - 0.0001, true], [limit + 0.0001, false], [limit + 0.01, false]]) {
+      // The weight is smoothstep(3.8, 1.45, d); bisect for its k, then lay a path that far from the plant.
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 50; i++) {
+        const k = (lo + hi) / 2;
+        if (k * k * (3 - 2 * k) < w) lo = k; else hi = k;
+      }
+      const z = p.z + 3.8 - 2.35 * lo;
+      W.activatePlace({ generator: 'lawn', trails: [[[p.x - 10, z], [p.x + 10, z]]] });
+      assert.ok(Math.abs(W.trailWeightAt(p.x, p.z) - w) < 0.00005, 'the path weighs ' + w);
+      assert.equal(here(build(2, 2)[kind], p), stands, kind + ' at path weight ' + w);
+    }
+  }
+});
+
+const AROUND = [[0, 0], [0, 1], [1, 0], [1, 1]]; // the chunks round (20, 20), the first one over the origin
+
+function aroundOf(build) {
+  const all = { grass: [], flowers: [], props: [] };
+  for (const [cx, cz] of AROUND) {
+    const got = build(cx, cz);
+    for (const k of Object.keys(all)) all[k].push(...got[k]);
+  }
+  return all;
+}
+
+const from = (x, z) => (p) => Math.hypot(p.x - x, p.z - z);
+
+test('Story 127 AC31 clearings: grass and flowers keep out of a landmark and may grow at the origin', () => {
+  const { W, build } = grassLab('high', withRegions);
+  W.registerGenerator('lawn', kindLand(() => 5, { forest: 0.5, meadow: 0.5 }));
+  W.activatePlace({ generator: 'lawn', landmarks: [{ id: 'a', x: 20, z: 20, clear: 6 }] });
+
+  const got = aroundOf(build);
+
+  for (const kind of ['grass', 'flowers']) {
+    const d = got[kind].map(from(20, 20));
+    assert.ok(d.every((v) => v >= 6 - 1e-4), 'no ' + kind + ' within 6');
+    assert.ok(d.some((v) => v < 7), kind + ' just outside');
+    assert.ok(got[kind].some((p) => from(0, 0)(p) < 7.8), kind + ' at the origin');
+  }
+});
+
+test('Story 127 AC31 clearings: grassClear lets grass up to it, props keep clear, and each landmark is obeyed', () => {
+  const { W, build } = grassLab();
+  // A forest weight of 7 puts a pine on nearly every candidate spot, so a clearing that leaked would show.
+  W.registerGenerator('lawn', kindLand(() => 5, { forest: 7 }));
+  W.activatePlace({ generator: 'lawn' });
+  const bare = aroundOf(build);
+  assert.ok(bare.props.some((p) => from(20, 20)(p) < 6), 'props stand by a when bare');
+  assert.ok(bare.props.some((p) => from(4, 4)(p) < 8), 'props stand by b when bare');
+  W.activatePlace({ generator: 'lawn', landmarks: [{ id: 'a', x: 20, z: 20, clear: 6, grassClear: 3 }, { id: 'b', x: 4, z: 4, clear: 8 }] });
+
+  const got = aroundOf(build);
+
+  for (const kind of ['grass', 'flowers']) {
+    const a = got[kind].map(from(20, 20));
+    assert.ok(a.every((v) => v >= 3 - 1e-4), 'no ' + kind + ' within 3');
+    assert.ok(a.some((v) => v < 4) && a.some((v) => v > 5 && v < 6), kind + ' grows from 3 to 6');
+    const b = got[kind].map(from(4, 4));
+    assert.ok(b.every((v) => v >= 8 - 1e-4) && b.some((v) => v < 9), kind + ' keeps the other clear');
+  }
+  assert.ok(got.props.every((p) => from(20, 20)(p) >= 6 - 1e-4 && from(4, 4)(p) >= 8 - 1e-4), 'props keep clear');
+});
+
+test('Story 127 AC31 clearings: the grass circles survive groundIn, the start check and an anchor, and go on deactivatePlace', () => {
+  const { W, build } = grassLab();
+  W.registerGenerator('lawn', LAWN);
+  const place = { generator: 'lawn', landmarks: [{ id: 'a', x: 64, z: 64, clear: 12, grassClear: 5 }] };
+  W.activatePlace(place);
+  const want = build(2, 2).grass;
+  assert.ok(want.every((p) => from(64, 64)(p) >= 5 - 1e-4) && want.some((p) => from(64, 64)(p) < 6));
+
+  const other = { generator: 'lawn', spawn: { x: 0, z: 0 }, landmarks: [{ id: 'b', x: 64, z: 64, clear: 40 }] };
+  W.groundIn(other, 0, 0);
+  assert.deepEqual(build(2, 2).grass, want, 'after groundIn');
+  assert.deepEqual([...W.validatePlaceTerrain({ id: 'w', built: true, terrain: other })], []);
+  assert.deepEqual(build(2, 2).grass, want, 'after the start check');
+  W.activatePlace({ ...place, anchor: { x: 100, z: 50 } });
+  assert.deepEqual(build(2, 2).grass.map((p) => [p.x, p.z]), want.map((p) => [p.x, p.z]), 'anchored');
+
+  const unused = grassLab();
+  const dry = CHUNKS.find(([cx, cz]) => unused.build(cx, cz).grass.length > 0);
+  assert.ok(dry, 'the default land has grass somewhere');
+  W.activatePlace({ generator: 'archipelago-v1', landmarks: clearingOver(...dry) });
+  assert.equal(build(...dry).grass.length, 0);
+  W.deactivatePlace();
+  assert.deepEqual(build(...dry).grass, unused.build(...dry).grass, 'after deactivatePlace');
+});
+
+test("Story 127 AC31 the hub: on High its four clearings hold 161, 234, 298 and 217 tufts, none inside a grassClear", () => {
+  const { W, build } = grassLab('high', withRegions);
+  const hub = loadHub().hub.terrain;
+  W.activatePlace(hub);
+  const rows = [['star-sanctuary', 7.8, 161], ['sun-dial-obelisk', 3.6, 234], ['great-tree', 3.4, 298], ['tidecallers-arch', 4.4, 217]];
+  const counts = [];
+
+  for (const [id, grassClear] of rows) {
+    const l = hub.landmarks.find((m) => m.id === id);
+    assert.equal(l.grassClear, grassClear, id);
+    const at = (v) => Math.floor((v + 16) / 32);
+    const grass = [], flowers = [];
+    for (let cx = at(l.x - l.clear); cx <= at(l.x + l.clear); cx++) {
+      for (let cz = at(l.z - l.clear); cz <= at(l.z + l.clear); cz++) {
+        const got = build(cx, cz);
+        grass.push(...got.grass);
+        flowers.push(...got.flowers);
+      }
+    }
+    assert.ok([...grass, ...flowers].every((p) => from(l.x, l.z)(p) >= grassClear - 1e-4), id + ' has a plant inside grassClear');
+    counts.push(grass.filter((p) => from(l.x, l.z)(p) < l.clear).length);
+  }
+
+  assert.deepEqual(counts, rows.map((r) => r[2]));
+});
+
+test('Story 127 AC31 counts: water has no grass mesh, a rebuild is identical, and the caps hold at each quality', () => {
+  for (const [quality, grid, cap] of [['high', 36, 72], ['balanced', 25, 36], ['fast', 14, 16]]) {
+    const { W, build } = grassLab(quality);
+    W.registerGenerator('sea', kindLand(() => -3, { meadow: 1 }));
+    W.registerGenerator('lawn', LAWN);
+    W.activatePlace({ generator: 'sea' });
+    assert.equal(build(2, 2).meshes, 0, quality);
+
+    W.activatePlace({ generator: 'lawn' });
+    const first = build(2, 2);
+
+    assert.equal(first.grass.length, grid * grid, quality + ' grass reaches its cap and no more');
+    assert.equal(first.flowers.length, cap, quality + ' flowers reach their cap and no more');
+    const again = build(2, 2);
+    assert.deepEqual(again.grass, first.grass, quality);
+    assert.deepEqual(again.flowers, first.flowers, quality);
+  }
 });

@@ -33,7 +33,7 @@ const PLACES = [
       spawn: { x: 0, z: 2.5 },
       // The solid shapes of the buildings regions.js draws: keep the positions in step with its meshes.
       landmarks: [
-        { id: 'star-sanctuary', x: 0, z: 0, clear: 12, colliders: [
+        { id: 'star-sanctuary', x: 0, z: 0, clear: 12, grassClear: 7.8, colliders: [
           // dais
           { dx: 0, dz: 0, r: 7.35, top: 0.07, standable: true, pad: true },
           { dx: 0, dz: 0, r: 4.65, top: 0.1, standable: true, pad: true },
@@ -48,7 +48,7 @@ const PLACES = [
           { dx: 0, dz: -3.1, r: 0.68, top: 4, standable: true },
           { dx: 0, dz: 3.1, r: 0.68, top: 4, standable: true },
         ] },
-        { id: 'sun-dial-obelisk', x: 70, z: -10, clear: 9, colliders: [
+        { id: 'sun-dial-obelisk', x: 70, z: -10, clear: 9, grassClear: 3.6, colliders: [
           // colonnade
           { dx: -16, dz: -4, r: 0.68, top: 5.27, base: 'own', standable: true },
           { dx: -16, dz: 8, r: 0.68, top: 3.87, base: 'own', standable: true },
@@ -62,7 +62,7 @@ const PLACES = [
           { dx: 0, dz: 0, r: 3.6, top: 0.85, standable: true },
           { dx: 0, dz: 0, r: 1.35, top: 14.2 },
         ] },
-        { id: 'great-tree', x: 62, z: -78, clear: 10, colliders: [
+        { id: 'great-tree', x: 62, z: -78, clear: 10, grassClear: 3.4, colliders: [
           // roots
           { dx: 2.030014, dz: 1.543225, r: 1.15, top: 8.6 },
           { dx: -1.96409, dz: 1.6263, r: 1.15, top: 8.6 },
@@ -81,7 +81,7 @@ const PLACES = [
           { dx: -8, dz: 12.8, r: 1.85, topY: 1.15, standable: true },
           { dx: -10, dz: 16, r: 1.85, topY: 1.15, standable: true },
         ] },
-        { id: 'tidecallers-arch', x: 64, z: 70, clear: 9, colliders: [
+        { id: 'tidecallers-arch', x: 64, z: 70, clear: 9, grassClear: 4.4, colliders: [
           // base, arch posts, pearl pedestal
           { dx: 0, dz: 0, r: 4.4, top: 0.7, standable: true },
           { dx: -3, dz: -1.2, r: 0.68, top: 6.07, standable: true },

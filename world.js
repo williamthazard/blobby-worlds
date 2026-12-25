@@ -98,7 +98,7 @@ let _params = ARCHIPELAGO_V1.params;
 // The active place's solid shapes, built at activation. Replaced, never emptied in place.
 let _landmarkShapes = [];
 // Its paths and clearings, built at activation and replaced like the shapes. `segs` holds ax, az, bx, bz
-// per segment; `clearings` holds x, z, radius squared per landmark.
+// per segment; `clearings` holds x, z, clear squared, grass clear squared per landmark.
 let _trails = buildTrails();
 let _clearings = [];
 
@@ -127,9 +127,10 @@ function heightAt(x, z) {
 
 /**
  * Makes `place` the active place. `place` is a terrain block: {generator: id, anchor?: {x, z}, params?: {},
- * landmarks?: [{x, z, clear?, colliders?}], trails?: [[[x, z], [x, z], ...]]}. A missing anchor is {0, 0};
+ * landmarks?: [{x, z, clear?, grassClear?, colliders?}], trails?: [[[x, z], [x, z], ...]]}. A missing anchor is {0, 0};
  * missing params are {}. Trails are paths and a landmark's `clear` is a radius kept free of scatter, both
- * place-local. The landmarks' solid shapes are evaluated now, on the new land; `place` is not written to.
+ * place-local; `grassClear` replaces it for grass and flowers only.
+ * The landmarks' solid shapes are evaluated now, on the new land; `place` is not written to.
  * Returns nothing.
  * A collider may name a `group` and say whether it starts `on` (default true); see setColliderGroup.
  * Throws if `generator` is not a registry id; the active place is left unchanged. Validation of the
@@ -151,7 +152,8 @@ function activatePlace(place) {
   const shapes = [];
   const clearings = [];
   for (const l of place.landmarks || []) {
-    clearings.push(l.x, l.z, l.clear * l.clear);
+    const grass = l.grassClear || l.clear;
+    clearings.push(l.x, l.z, l.clear * l.clear, grass * grass);
     for (const c of l.colliders || []) {
       const x = l.x + c.dx;
       const z = l.z + c.dz;
@@ -410,6 +412,7 @@ const validatePlaceTerrain = (() => {
       ids.add(id);
       for (const k of ['x', 'z']) if (!fin(l[k])) bad(id + ' ' + k, id + ' ' + k + ' must be finite, found ' + show(l[k]));
       if (!(fin(l.clear) && l.clear > 0)) bad(id + ' clear', id + ' clear must be a finite number above 0, found ' + show(l.clear));
+      if (l.grassClear !== undefined && !(fin(l.grassClear) && l.grassClear > 0)) bad(id + ' grassClear', id + ' grassClear must be a finite number above 0, found ' + show(l.grassClear));
       if (l.colliders === undefined) return;
       if (!Array.isArray(l.colliders)) return bad(id + ' colliders', id + ' colliders must be a list');
       l.colliders.forEach((c, j) => checkCollider(c, id + ' colliders[' + j + ']', starts, bad));
@@ -1978,9 +1981,9 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
         const h = heightAt(x, z);
         if (h <= WATER_Y + 0.95 || h > 13.5) continue;
 
-        // Keep worn dirt footpaths & Star Sanctuary stone compass plaza free of grass blades!
+        // Keep worn dirt footpaths and landmark clearings free of grass blades!
         if (trailWeightAt(x, z) > 0.40) continue;
-        if (typeof Regions !== 'undefined' && x * x + z * z < 7.8 * 7.8) continue;
+        if (inClearing(x, z, 3)) continue;
 
         climateAt(x, z, _tmpClimate);
         if (_tmpClimate.desert > 0.55 || _tmpClimate.snow > 0.68) continue;
@@ -2033,7 +2036,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
       const h = heightAt(x, z);
       if (h <= WATER_Y + 1.2 || h > 12.5) continue;
       if (trailWeightAt(x, z) > 0.35) continue;
-      if (typeof Regions !== 'undefined' && x * x + z * z < 8.5 * 8.5) continue;
+      if (inClearing(x, z, 3)) continue;
 
       climateAt(x, z, _tmpClimate);
       if (_tmpClimate.desert > 0.45 || _tmpClimate.snow > 0.55) continue;
@@ -2271,14 +2274,18 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     chunks.set(chunkKey(cx, cz), chunk);
   }
 
+  // `slot` picks the radius: 2 for `clear`, 3 for the grass and flower one.
+  function inClearing(x, z, slot) {
+    for (let i = 0; i < _clearings.length; i += 4) {
+      const dx = x - _clearings[i], dz = z - _clearings[i + 1];
+      if (dx * dx + dz * dz < _clearings[i + slot]) return true;
+    }
+    return false;
+  }
+
   // Off the paths and outside every landmark's clearing.
   function scatterOpen(x, z) {
-    if (trailWeightAt(x, z) > 0.28) return false;
-    for (let i = 0; i < _clearings.length; i += 3) {
-      const dx = x - _clearings[i], dz = z - _clearings[i + 1];
-      if (dx * dx + dz * dz < _clearings[i + 2]) return false;
-    }
-    return true;
+    return trailWeightAt(x, z) <= 0.28 && !inClearing(x, z, 2);
   }
 
   // The fern beside a tree stands up to 1.2 from it, so it is tested at its own spot.
