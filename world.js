@@ -6,7 +6,7 @@
 //   WATER_Y, CHUNK, VIEW_RADIUS, DAY_SKY_MAX_LIT,
 //   hash2, noise2, smoothstep, heightAt, terrainNormalAt,
 //   climateAt, surfaceAt, terrainColor, activatePlace, deactivatePlace,
-//   registerGenerator (test-only), validatePlaceTerrain,
+//   registerGenerator (test-only), groundIn, validatePlaceTerrain,
 //   MAX_CANOPY_R, getNearbyColliders, setTotemCollider, clearTotemCollider,
 //   scene, camera, renderer, sun, hemiLight,
 //   updateChunks, setQuality, getQuality,
@@ -226,6 +226,25 @@ function surfaceAt(x, z) {
 
 // ---------- place terrain validation (GDD world-terrain, Rule 10; Story 026) ----------
 
+const MIN_DRY_HEIGHT = 0.9; // dry ground is above this (Rule 10)
+
+/**
+ * The ground of a terrain block at place-local (x, z), land only (its landmarks are left out):
+ * { height, surface, dry }. Dry is height above 0.9 and grass or sand. Borrows the active place for a
+ * moment and puts it back even if the generator throws. Not for per-frame use.
+ */
+function groundIn(terrain, x, z) {
+  const saved = [_gen, _anchorX, _anchorZ, _params, _landmarkShapes];
+  try {
+    activatePlace({ ...terrain, landmarks: undefined }); // may be unchecked, and not needed for the land
+    const height = heightAt(x, z);
+    const surface = surfaceAt(x, z);
+    return { height, surface, dry: height > MIN_DRY_HEIGHT && (surface === 'grass' || surface === 'sand') };
+  } finally {
+    [_gen, _anchorX, _anchorZ, _params, _landmarkShapes] = saved;
+  }
+}
+
 /**
  * Checks a whole place record (id, kind, built, terrain, mechanic?) against Rule 10 and returns a new array
  * of {id, field, message}, the shape WorldDef.check() uses; [] means it passes. Reports every fault. Changes
@@ -236,7 +255,6 @@ function surfaceAt(x, z) {
  *   -> [{ id: 'a', field: 'terrain.generator', message: 'terrain.generator "nope" is not a registry id' }]
  */
 const validatePlaceTerrain = (() => {
-  const MIN_DRY_HEIGHT = 0.9; // spawn must be above this (Rule 10)
   const MAX_TRAIL_SEGMENTS = 64;
   const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -263,21 +281,12 @@ const validatePlaceTerrain = (() => {
     }
   }
 
-  // Judges dryness with the existing heightAt and surfaceAt by making the record's terrain active for a moment.
   function checkSpawn(t, judge, bad) {
     const s = t.spawn;
     if (!(isObj(s) && fin(s.x) && fin(s.z))) return bad('terrain.spawn', 'terrain.spawn needs finite x and z');
     if (!judge) return;
-    const saved = [_gen, _anchorX, _anchorZ, _params, _landmarkShapes];
-    let h, surface;
-    try {
-      activatePlace({ ...t, landmarks: undefined }); // not checked yet, and not needed for the land
-      h = heightAt(s.x, s.z);
-      surface = surfaceAt(s.x, s.z);
-    } finally {
-      [_gen, _anchorX, _anchorZ, _params, _landmarkShapes] = saved;
-    }
-    if (!(h > MIN_DRY_HEIGHT && (surface === 'grass' || surface === 'sand'))) {
+    const { height: h, surface, dry } = groundIn(t, s.x, s.z);
+    if (!dry) {
       bad('terrain.spawn', 'terrain.spawn is not dry: height ' + h + ' (must be above ' + MIN_DRY_HEIGHT + '), surface ' + surface);
     }
   }

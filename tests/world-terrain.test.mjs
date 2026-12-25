@@ -16,7 +16,7 @@ function loadMath(withRegions) {
   if (withRegions) code = fs.readFileSync(REGIONS_URL, 'utf8') + '\n' + code;
   const sandbox = { Math, Map, Set, Array, Float32Array, Uint16Array, console, __WORLD_MATH_ONLY__: true };
   vm.runInNewContext(
-    code + '\nthis.__W = { heightAt, climateAt, surfaceAt, terrainNormalAt, getNearbyColliders, setTotemCollider, validatePlaceTerrain, ' + NEW_API + ' };',
+    code + '\nthis.__W = { heightAt, climateAt, surfaceAt, terrainNormalAt, getNearbyColliders, setTotemCollider, validatePlaceTerrain, groundIn, ' + NEW_API + ' };',
     sandbox
   );
   return sandbox.__W;
@@ -940,4 +940,45 @@ test('Story 027 AC16: the slope is read from samples exactly 0.15 to each side',
   for (const [axis, want] of [['x', -1 / 3 / len], ['y', 1 / len], ['z', -1 / 3 / len]]) {
     assert.ok(Math.abs(n[axis] - want) < 1e-9, 'n.' + axis + ' is ' + n[axis] + ', wanted ' + want);
   }
+});
+
+// ---------- Story 034: groundIn, the shared dry-ground test ----------
+
+const flatLand = (height) => ({ params: {}, heightAt: () => height, climateAt: (x, z, out) => meadow(out) });
+
+test('Story 034: groundIn reads grass and sand above 0.9 as dry, and 0.9 exactly, sea and snow as not', () => {
+  const W = loadMath(false);
+  for (const [height, surface, dry] of [[5, 'grass', true], [-1, 'water', false], [0.9, 'sand', false], [0.901, 'sand', true], [14, 'snow', false]]) {
+    W.registerGenerator('flat', flatLand(height));
+
+    const g = W.groundIn({ generator: 'flat' }, 0, 0);
+
+    assert.deepEqual([g.height, g.surface, g.dry], [height, surface, dry]);
+  }
+});
+
+test("Story 034: groundIn reads the land at the block's anchor", () => {
+  const W = loadMath(false);
+  W.registerGenerator('test-a', GEN_A);
+
+  const g = W.groundIn({ generator: 'test-a', anchor: { x: 10, z: -4 } }, 1, 2);
+
+  assert.equal(g.height, GEN_A.heightAt(11, -2));
+});
+
+test('Story 034: groundIn puts the active place and its shapes back, also when the generator throws', () => {
+  const W = loadMath(false);
+  W.registerGenerator('home', flatLand(3));
+  W.registerGenerator('other', flatLand(7));
+  W.registerGenerator('broken', { params: {}, heightAt: () => { throw new Error('boom'); }, climateAt: GEN_A.climateAt });
+  W.activatePlace({ generator: 'home', landmarks: [{ x: 4, z: 0, colliders: [{ dx: 0, dz: 0, r: 1, top: 2 }] }] });
+  const check = () => {
+    assert.equal(W.heightAt(0, 0), 3);
+    assert.equal(W.getNearbyColliders(4, 0, 2, []).length, 1);
+  };
+
+  W.groundIn({ generator: 'other' }, 0, 0);
+  check();
+  assert.throws(() => W.groundIn({ generator: 'broken' }, 0, 0), /boom/);
+  check();
 });

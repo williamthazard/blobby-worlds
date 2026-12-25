@@ -636,17 +636,33 @@ const WorldDef = (() => {
     }
   }
 
+  // Story 034: the hub without its dropped entries, or their landmarks (one a kept gate names stays).
+  function withoutGates(hub, kept) {
+    const named = (list) => new Set(list.map((g) => g && g.landmark));
+    const stays = named(kept);
+    const gone = named(hub.gates.filter((g) => !kept.includes(g)));
+    const out = { ...hub, gates: kept };
+    if (Array.isArray(hub.terrain.landmarks)) {
+      out.terrain = { ...hub.terrain, landmarks: hub.terrain.landmarks.filter((l) => !gone.has(l.id) || stays.has(l.id)) };
+    }
+    return out;
+  }
+
   /**
-   * Boot step (Rule 11, AC 11, AC 25). `opts` is { dev, verbRegistry?, checkPlace? }; check()
-   * reads verbRegistry. checkPlace(record) returns a list of { id, field, message } (the land
-   * check, world.js validatePlaceTerrain) and is called once per object record. Its errors
+   * Boot step (Rule 11, AC 11, AC 25). `opts` is { dev, verbRegistry?, checkPlace?, checkGates? };
+   * check() reads verbRegistry. checkPlace(record) returns a list of { id, field, message } (the
+   * land check, world.js validatePlaceTerrain) and is called once per object record. Its errors
    * count like check()'s own, under that record's id.
+   * checkGates(hub, worlds) returns { kept, dropped, rejected } (hub.js validateGates) and is called
+   * once, when a built hub passes its own checks; `worlds` carry their effective `built`. A rejected
+   * entry fails the hub. A dropped one is logged under its world, which does not count as failing,
+   * and the returned hub is a new record without that entry and its landmark.
    * The hub fails when check() over the hub records alone is not ok, or when a built, passing
    * world has no gate entry in the hub's gates. dev: any error throws one Error naming every
    * record id, field and reason. Shipped, hub failing: one console.error and
    * { records: null, reload: <plain message> }. Shipped, hub fine: { records, reload: null };
    * a failing world (its id carries an error) is a frozen shallow copy with built false and
-   * keeps its gate; one console.error per failing world id, one for all other errors. Worlds
+   * keeps its gate; one console.error per world id with an error, one for all others. Worlds
    * that only clash with each other are not failing: they stay built.
    * Passing records are deep-frozen in place; the caller's failing records are unchanged.
    * Anything that is not a hub or a gateable world is left out of `records`.
@@ -672,7 +688,16 @@ const WorldDef = (() => {
     const failing = new Set(full.errors.map(culprit).filter((id) => id !== null));
     const worlds = list.filter(isGateable);
     const gateErrors = hubOk ? missingGates(hubs[0], worlds, failing) : [];
-    const all = [...full.errors, ...gateErrors];
+    const demoted = new Map(worlds.filter((w) => failing.has(w.id)).map((w) => [w, Object.freeze({ ...w, built: false })]));
+    let hub = hubs[0];
+    let dropped = [];
+    if (hubOk && opts && opts.checkGates && hub.built === true) {
+      const gates = opts.checkGates(hub, worlds.map((w) => demoted.get(w) || w));
+      gateErrors.push(...gates.rejected.map((g) => ({ id: hub.id, field: 'gates', message: g.message })));
+      dropped = gates.dropped.map((g) => ({ id: g.world, field: 'gates', message: g.message }));
+      if (dropped.length) hub = withoutGates(hub, gates.kept);
+    }
+    const all = [...full.errors, ...gateErrors, ...dropped];
     if (opts && opts.dev) {
       if (all.length) throw new Error(`World definition check failed: ${all.map(errorLine).join('; ')}`);
     } else if (!hubOk || gateErrors.length) {
@@ -683,7 +708,7 @@ const WorldDef = (() => {
     }
     const out = list
       .filter((r) => r === hubs[0] || isGateable(r))
-      .map((r) => (r.kind === 'world' && failing.has(r.id) ? Object.freeze({ ...r, built: false }) : freeze(r)));
+      .map((r) => demoted.get(r) || freeze(r === hubs[0] ? hub : r));
     return { records: Object.freeze(out), reload: null };
   }
 

@@ -13,7 +13,8 @@
 
 // Checked before the first land chunk or frame (world-definition rule 11): a broken hub stops the
 // script here. world.js has already made the canvas and landmarks by now; they are never drawn.
-const { records: PLACE_RECORDS, reload: placeReload } = WorldDef.boot(typeof PLACES === 'undefined' ? undefined : PLACES, { dev: location.hash === '#test', checkPlace: validatePlaceTerrain });
+const { records: PLACE_RECORDS, reload: placeReload } = WorldDef.boot(typeof PLACES === 'undefined' ? undefined : PLACES, { dev: location.hash === '#test', checkPlace: validatePlaceTerrain,
+  checkGates: (hub, worlds) => HubGates.validateGates(hub.gates, worlds, hub.terrain.spawn, (x, z) => groundIn(hub.terrain, x, z).dry) });
 if (placeReload) {
   document.getElementById('bootNote').remove(); // only a finished boot would hide it
   const note = document.createElement('div');

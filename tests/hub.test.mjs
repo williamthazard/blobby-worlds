@@ -668,3 +668,147 @@ test('a Coming soon gate is four visible meshes, placed on the land facing back 
   assert.deepEqual([gate.group.position.x, gate.group.position.y, gate.group.position.z], [5, 2, 0]);
   assert.equal(gate.group.rotation.y, -Math.PI / 2);
 });
+
+// ---------- Story 034: validateGates ----------
+
+const { validateGates } = load();
+const SPAWN = { x: 0, z: 0 };
+const world = (id, built = false) => ({ id, kind: 'world', built });
+const entry = (id, x, z = 0, extra = {}) => ({ world: id, x, z, spoke: [[0, 0], [1, 0]], ...extra });
+const worldsOf = (list) => [...list].map((e) => e.world).sort();
+// Judges `entries` with each id in `builtIds` built; results as sorted world ids.
+function judge(entries, builtIds = [], spawn = SPAWN, isDry = () => true) {
+  const records = ['a', 'b', 'c'].map((id) => world(id, builtIds.includes(id)));
+  const out = validateGates(entries, records, spawn, isDry);
+  return { kept: worldsOf(out.kept), dropped: worldsOf(out.dropped), rejected: worldsOf(out.rejected) };
+}
+const only = (kept = [], dropped = [], rejected = []) => ({ kept, dropped, rejected });
+
+test('Story 034 AC17: an unbuilt gate is valid from 9.6 to 40 m from spawn and dropped outside', () => {
+  for (const at of [(d) => entry('a', d), (d) => entry('a', 0, d)]) { // along x, then along z
+    for (const d of [9.6, 40]) assert.deepEqual(judge([at(d)]), only(['a']), String(d));
+    for (const d of [9.59, 40.01]) assert.deepEqual(judge([at(d)]), only([], ['a']), String(d));
+  }
+});
+
+test('Story 034 AC17: a gate with a ring of 3.0 is valid from 10.6 m from spawn', () => {
+  assert.deepEqual(judge([entry('a', 10.6, 0, { ring: 3 })]), only(['a']));
+  assert.deepEqual(judge([entry('a', 10.59, 0, { ring: 3 })]), only([], ['a']));
+});
+
+test('Story 034 AC17: the same entry for a built world is rejected, not dropped', () => {
+  for (const x of [9.59, 40.01]) assert.deepEqual(judge([entry('a', x)], ['a']), only([], [], ['a']), String(x));
+});
+
+test('Story 034 AC17: the distance is measured from spawn, not from the origin', () => {
+  assert.deepEqual(judge([entry('a', 110)], [], { x: 100, z: 0 }), only(['a']));
+  assert.deepEqual(judge([entry('a', 10)], [], { x: 100, z: 0 }), only([], ['a']));
+  assert.deepEqual(judge([entry('a', 0, 110)], [], { x: 0, z: 100 }), only(['a']));
+});
+
+test('Story 034 AC17: a wet ring centre is bad, judged at the gate\'s own x and z', () => {
+  const asked = [];
+  const wet = (x, z) => { asked.push([x, z]); return false; };
+  assert.deepEqual(judge([entry('a', 20, 3)], [], SPAWN, wet), only([], ['a']));
+  assert.deepEqual(judge([entry('a', 20, 3)], ['a'], SPAWN, wet), only([], [], ['a']));
+  assert.deepEqual(asked, [[20, 3], [20, 3]]);
+});
+
+test('Story 034 AC18: two gates 6.0 m apart stand, 5.9 m apart do not', () => {
+  assert.deepEqual(judge([entry('a', 20), entry('b', 26)]), only(['a', 'b']));
+  assert.deepEqual(judge([entry('a', 10.4), entry('b', 16.4)]), only(['a', 'b']), '16.4 - 10.4 is 5.999999999999998');
+  assert.deepEqual(judge([entry('a', 20), entry('b', 25.9)]), only([], ['a', 'b']));
+  assert.deepEqual(judge([entry('a', 20), entry('b', 20, 6)]), only(['a', 'b']), 'along z');
+  assert.deepEqual(judge([entry('a', 20), entry('b', 20, 5.9)]), only([], ['a', 'b']), 'along z');
+});
+
+test('Story 034 AC18: with a ring of 3.0, 6.9 m apart is too close and 7.0 m is not', () => {
+  const wide = entry('a', 20, 0, { ring: 3 });
+  assert.deepEqual(judge([wide, entry('b', 27)]), only(['a', 'b']));
+  assert.deepEqual(judge([wide, entry('b', 26.9)]), only([], ['a', 'b']));
+  assert.deepEqual(judge([entry('b', 26.9), wide]), only([], ['a', 'b']), 'the wide gate listed second');
+});
+
+test('Story 034 AC18: a close pair loses the unbuilt one, both unbuilt, or rejects both built', () => {
+  const pair = [entry('a', 20), entry('b', 25.9)];
+  assert.deepEqual(judge(pair, ['a']), only(['a'], ['b']));
+  assert.deepEqual(judge(pair, ['b']), only(['b'], ['a']));
+  assert.deepEqual(judge(pair), only([], ['a', 'b']));
+  assert.deepEqual(judge(pair, ['a', 'b']), only([], [], ['a', 'b']));
+});
+
+test('Story 034 AC18: a built A keeps its gate and B and C are dropped in every list order', () => {
+  const a = entry('a', 20);
+  const b = entry('b', 25.5, Math.sqrt(5.9 ** 2 - 5.5 ** 2));
+  const c = entry('c', 31);
+  for (const list of [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]) {
+    assert.deepEqual(judge(list, ['a']), only(['a'], ['b', 'c']), list.map((e) => e.world).join(''));
+  }
+});
+
+test('Story 034 AC18: a spoke needs 2 points, at most 8 m apart, all pairs of numbers', () => {
+  const spoke = (s) => judge([entry('a', 20, 0, { spoke: s })]);
+  assert.deepEqual(spoke([[0, 0], [8, 0]]), only(['a']));
+  for (const s of [[[0, 0]], undefined, 'x', [[0, 0], [8.01, 0]], [[0, 0], [0, 8.01]], [[0, 0], [1, 0], [10, 0]], [[0, 0], , [1, 0]],
+    [[0, 0], [NaN, 0]], [[0, 0], [1, null]], [[0, 0], ['1', 0]], [[0, 0], [1]]]) {
+    assert.deepEqual(spoke(s), only([], ['a']), JSON.stringify(s));
+  }
+});
+
+test('Story 034: a world listed twice has no valid entry, in either order', () => {
+  const good = entry('a', 20);
+  const bad = entry('a', 500);
+  for (const list of [[good, bad], [bad, good]]) {
+    assert.deepEqual(judge(list), only([], ['a', 'a']));
+    assert.deepEqual(judge(list, ['a']), only([], [], ['a', 'a']));
+  }
+});
+
+test('Story 034: an entry naming no world record is always dropped', () => {
+  const records = [world('a', true), { id: 'hub', kind: 'hub', built: true }];
+  const list = [entry('nowhere', 20), entry('hub', 30), null, 'a'];
+  const out = validateGates(list, records, SPAWN, () => true);
+  assert.deepEqual([...out.dropped].map((d) => d.world), ['nowhere', 'hub', null, null]);
+  assert.equal(out.kept.length + out.rejected.length, 0);
+});
+
+test('Story 034: a position or ring that is not a number never passes', () => {
+  for (const key of ['x', 'z', 'ring']) {
+    for (const v of [NaN, null, '20', '2', Infinity]) {
+      assert.deepEqual(judge([entry('a', 20, 0, { [key]: v })]), only([], ['a']), `${key} ${v}`);
+    }
+  }
+  for (const key of ['x', 'z']) {
+    const e = entry('a', 20);
+    delete e[key];
+    assert.deepEqual(judge([e]), only([], ['a']), `missing ${key}`);
+  }
+});
+
+test('Story 034: a ring from 1.5 to 4 m is valid', () => {
+  for (const ring of [1.5, 4]) assert.deepEqual(judge([entry('a', 20, 0, { ring })]), only(['a']), String(ring));
+  for (const ring of [1.49, 4.01]) assert.deepEqual(judge([entry('a', 20, 0, { ring })]), only([], ['a']), String(ring));
+});
+
+test('Story 034: a bad entry never drops a good neighbour', () => {
+  assert.deepEqual(judge([entry('a', 20), entry('b', 21, 0, { spoke: [] })]), only(['a'], ['b']));
+});
+
+test('Story 034: gates that are not a list are rejected', () => {
+  for (const gates of [undefined, 'x', {}]) {
+    const out = validateGates(gates, [], SPAWN, () => true);
+    assert.equal(JSON.stringify(out), '{"kept":[],"dropped":[],"rejected":[{"world":null,"message":"gates must be a list"}]}');
+  }
+});
+
+test('Story 034: the check changes nothing and keeps the same entry objects in order', () => {
+  const list = [entry('b', 30), entry('a', 20), entry('c', 500)];
+  const records = [world('a'), world('b'), world('c')];
+  const before = JSON.stringify([list, records]);
+  const out = validateGates(list, records, SPAWN, () => true);
+  assert.equal(out.kept.length, 2);
+  assert.equal(out.kept[0], list[0]);
+  assert.equal(out.kept[1], list[1]);
+  assert.match(out.dropped[0].message, /"c".*500/);
+  assert.equal(JSON.stringify([list, records]), before);
+});

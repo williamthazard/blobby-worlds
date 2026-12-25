@@ -1448,8 +1448,9 @@ function loadBoot() {
   const sandbox = { Math, Number, Array, Object, Set, console: { error: (...a) => logs.push(a.join(' ')) } };
   const src = ['../music-keys.js', '../worlddef.js', '../hub.js'].map((f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n');
   vm.runInNewContext(src + '\nthis.__W = WorldDef; this.__H = HubGates;', sandbox);
-  const boot = (records, dev = false, checkPlace = undefined) => sandbox.__W.boot(records, { dev, verbRegistry: TEST_VERBS, checkPlace });
-  return { logs, boot, gateView: sandbox.__W.gateView, gateState: sandbox.__H.gateState };
+  const boot = (records, dev = false, checkPlace = undefined, checkGates = undefined) =>
+    sandbox.__W.boot(records, { dev, verbRegistry: TEST_VERBS, checkPlace, checkGates });
+  return { logs, boot, gateView: sandbox.__W.gateView, gateState: sandbox.__H.gateState, validateGates: sandbox.__H.validateGates };
 }
 
 const wd = (id, opensAfter, key, extra = {}) => ({ ...clone(WORLD), id, opensAfter, key, ...extra });
@@ -1725,4 +1726,121 @@ test('AC 27: gateView holds exactly name, motif, total, built, opensAfter and ga
   [Infinity, '5', null].forEach((total) => assert.equal(t.gateView({ ...unbuilt, totems: { total } }, hub).total, 0, String(total)));
   assert.equal(t.gateView(A3(), { gates: [null, { world: 'a' }] }).gates.length, 1);
   assert.equal(t.gateView(A3(), {}).gates.length, 0);
+});
+
+// ---------- Story 034: boot with the real gate check ----------
+
+const GATE_SPAWN = { x: 0, z: 0 };
+const gateAt = (id, x, extra = {}) => ({ world: id, x, z: 0, spoke: [[0, 0], [1, 0]], ...extra });
+const hubWith = (gates, landmarks = []) => ({ ...clone(HUB), terrain: { spawn: GATE_SPAWN, landmarks }, gates });
+const unbuiltB = () => wd('b', 'a', '10B', { built: false });
+// loadBoot with the real HubGates.validateGates on flat dry land, as game.js wires it.
+function gateBoot() {
+  const t = loadBoot();
+  const calls = [];
+  const check = (hub, worlds) => {
+    calls.push(hub.id);
+    return t.validateGates(hub.gates, worlds, hub.terrain.spawn, () => true);
+  };
+  return { ...t, calls, run: (records, dev = false, checkPlace = undefined) => t.boot(records, dev, checkPlace, check) };
+}
+const hubGatesOf = (out) => plain(out.records[0].gates).map((g) => g.world);
+const landmarkIds = (hub) => hub.terrain.landmarks.map((l) => l.id);
+
+test('Story 034: a dropped gate and its landmark leave the returned hub, with one error naming the world', () => {
+  const t = gateBoot();
+  const hub = hubWith([gateAt('a', 20, { landmark: 'post-a' }), gateAt('b', 500, { landmark: 'post-b' })],
+    [{ id: 'post-a' }, { id: 'post-b' }, { id: 'arch' }]);
+  const before = plain(hub);
+
+  const out = t.run([hub, A3(), unbuiltB()]);
+
+  assert.equal(out.reload, null);
+  assert.deepEqual(hubGatesOf(out), ['a']);
+  assert.deepEqual(plain(landmarkIds(out.records[0])), ['post-a', 'arch']);
+  assert.equal(Object.isFrozen(out.records[0].terrain.landmarks), true);
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /"b".*gates: gate for "b"/);
+  assert.deepEqual(plain(hub), before);
+});
+
+test('Story 034: a hub with no landmark list still loses a bad gate', () => {
+  const t = gateBoot();
+  const hub = hubWith([gateAt('a', 20), gateAt('b', 500)]);
+  delete hub.terrain.landmarks;
+
+  const out = t.run([hub, A3(), unbuiltB()]);
+
+  assert.equal(out.reload, null);
+  assert.deepEqual(hubGatesOf(out), ['a']);
+});
+
+test('Story 034: a landmark that a kept gate also names stays', () => {
+  const t = gateBoot();
+  const hub = hubWith([gateAt('a', 20, { landmark: 'shared' }), gateAt('b', 500, { landmark: 'shared' })], [{ id: 'shared' }]);
+
+  const out = t.run([hub, A3(), unbuiltB()]);
+
+  assert.deepEqual(plain(landmarkIds(out.records[0])), ['shared']);
+});
+
+test('Story 034: a built world that fails its own check loses its bad gate, logs once and the hub loads', () => {
+  const t = gateBoot();
+
+  const out = t.run([hubWith([gateAt('a', 500)]), bad(A3())]);
+
+  assert.equal(out.reload, null);
+  assert.deepEqual(hubGatesOf(out), []);
+  assert.equal(out.records[1].built, false);
+  assert.equal(t.logs.length, 1);
+});
+
+test("Story 034: a built world's bad gate gives the reload result and one log naming it", () => {
+  const t = gateBoot();
+
+  const out = t.run([hubWith([gateAt('a', 500)]), A3()]);
+
+  assert.equal(out.records, null);
+  assert.equal(out.reload, 'Could not load the game. Please reload the page.');
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /hub gates: gate for "a"/);
+});
+
+test('Story 034: the development build throws for a bad gate, built or unbuilt', () => {
+  const t = gateBoot();
+
+  assert.match(thrownBy(() => t.run([hubWith([gateAt('a', 500)]), A3()], true)), /gate for "a"/);
+  assert.match(thrownBy(() => t.run([hubWith([gateAt('a', 20), gateAt('b', 500)]), A3(), unbuiltB()], true)), /gate for "b"/);
+});
+
+test('Story 034: an unbuilt world with no gate entry logs nothing, and the same hub object comes back', () => {
+  const t = gateBoot();
+  const hub = hubWith([gateAt('a', 20)]);
+
+  const out = t.run([hub, A3(), unbuiltB()]);
+
+  assert.equal(out.records[0], hub);
+  assert.equal(t.logs.length, 0);
+  assert.deepEqual(t.calls, ['hub']);
+});
+
+test('Story 034: the gates are not checked when the hub record fails or is unbuilt', () => {
+  const t = gateBoot();
+  const hub = hubWith([gateAt('a', 500)]);
+
+  t.run([hub, A3()], false, wetAt('hub'));
+  t.run([{ ...hub, built: false }, A3()]);
+
+  assert.deepEqual(t.calls, []);
+});
+
+test('Story 034 World definition AC26: the spacing rule holds through boot in both list orders', () => {
+  const t = gateBoot();
+  const pair = [gateAt('a', 20), gateAt('b', 25.9)];
+  const b = () => wd('b', 'a', '10B');
+  for (const gates of [pair, [...pair].reverse()]) {
+    assert.deepEqual(hubGatesOf(t.run([hubWith(gates), A3(), unbuiltB()])), ['a'], 'one unbuilt');
+    assert.deepEqual(hubGatesOf(t.run([hubWith(gates), wd('a', null, '9B', { built: false }), unbuiltB()])), [], 'both unbuilt');
+    assert.equal(t.run([hubWith(gates), A3(), b()]).records, null, 'both built');
+  }
 });

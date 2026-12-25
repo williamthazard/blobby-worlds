@@ -771,7 +771,7 @@ const PLACES_CODE = fs.readFileSync(new URL('../places.js', import.meta.url), 'u
 const LAND = { Math, Map, Set, Array, Float32Array, Uint16Array, console, __WORLD_MATH_ONLY__: true };
 vm.runInNewContext(
   ['../regions.js', '../world.js'].map((f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n') +
-  '\nthis.check = validatePlaceTerrain;', LAND);
+  '\nthis.check = validatePlaceTerrain; this.groundIn = groundIn;', LAND);
 
 // placesCode: the places.js source to run, or null for a page where it did not load.
 // errors: give an array to collect console.error lines instead of printing them.
@@ -922,6 +922,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
       DAY_SKY_MAX_LIT: 8,
       heightAt: () => 2.0,
       validatePlaceTerrain: LAND.check,
+      groundIn: LAND.groundIn,
       activatePlace: (terrain) => { activated = terrain; },
       terrainNormalAt: (_x, _z, out) => {
         const o = out || {};
@@ -1103,6 +1104,9 @@ test('shipped records: the page starts with no console error and no reload line'
   assert.equal(run.alerts.length, 0);
   assert.notEqual(run.doc.getElementById('bootNote').removed, true);
   assert.ok(run.rafQueue.length > 0, 'the frame loop started');
+  // Story 034: the start check drops nothing that ships.
+  assert.equal(vm.runInContext('hubGates.length', run.sandbox), 1);
+  assert.equal(run.dbg.getNearbyColliders(0, 0, 200, []).length, 90);
 });
 
 // Story 030, note "Switched on at start": the hub's terrain is active once game.js has started.
@@ -3132,4 +3136,108 @@ test('quality changes from the button and the step-down wait for a crossing to e
   assert.equal(btn.textContent, 'Quality: High');
   assert.equal(dbg.stepQualityDown(), 'balanced');
   assert.equal(btn.textContent, 'Quality: Balanced');
+});
+
+// ---------- Story 034: gates are only placed where a child can walk to them ----------
+
+const SHIPPED_HUB = vm.runInNewContext(PLACES_CODE + '\nPLACES[0]', {});
+const gateCount = (run) => vm.runInContext('hubGates.length', run.sandbox);
+const BAD_SPOKES = {
+  '1-point': 'PLACES[0].gates[0].spoke = [[26.6, 2.3]];',
+  missing: 'delete PLACES[0].gates[0].spoke;',
+};
+// No ground within 40 m of the shipped spawn is wet, so the hub is anchored where x = 36 is sea.
+const GATE_IN_THE_SEA = 'PLACES[0].terrain.anchor = { x: 105, z: 0 }; PLACES[0].gates[0].x = 36; PLACES[0].gates[0].z = 2.5;';
+// Sunlit Ruins given everything a built world needs, on dry land.
+const BUILT_RUINS = PLACES_CODE + `
+Object.assign(PLACES[1], {
+  built: true,
+  totems: { total: 8 },
+  ambience: {},
+  terrain: { generator: 'archipelago-v1', spawn: { x: 0, z: 2.5 }, landmarks: [{ id: 'first-stone', x: 39, z: -3.1, clear: 3 }] },
+});
+`;
+
+function assertGateDropped(run, reason) {
+  assert.equal(run.stop, undefined);
+  assert.equal(run.alerts.length, 0);
+  assert.equal(run.errors.length, 1, run.errors.join('\n'));
+  assert.match(run.errors[0], reason);
+  assert.equal(gateCount(run), 0);
+}
+
+test('Story 034 start: a 1-point spoke drops the gate and leaves none of its solid posts', () => {
+  const run = startPage(PLACES_CODE + '\n' + BAD_SPOKES['1-point'], { fullWorld: true });
+
+  assertGateDropped(run, /"sunlit-ruins".*spoke needs at least 2 points/);
+  assert.equal(run.dbg.getNearbyColliders(26.6, 2.3, 3, []).length, 0);
+});
+
+test('Story 034 start: a missing spoke no longer stops the game', () => {
+  const run = startPage(PLACES_CODE + '\n' + BAD_SPOKES.missing);
+
+  assertGateDropped(run, /"sunlit-ruins".*spoke needs at least 2 points/);
+});
+
+test('Story 034 start: a gate is measured from the spawn point, not the middle of the map', () => {
+  const run = startPage(PLACES_CODE + '\nPLACES[0].gates[0].x = 0; PLACES[0].gates[0].z = 12;');
+
+  assertGateDropped(run, /"sunlit-ruins".*9\.500 m from spawn/);
+});
+
+test('Story 034 start: a gate in the sea is dropped', () => {
+  const run = startPage(PLACES_CODE + '\n' + GATE_IN_THE_SEA);
+
+  assertGateDropped(run, /"sunlit-ruins".*is not dry ground/);
+});
+
+test('Story 034 start: a built world with a bad gate shows the reload line', () => {
+  for (const fault of Object.values(BAD_SPOKES)) {
+    assertStoppedWithReloadLine(startPage(BUILT_RUINS + fault));
+  }
+});
+
+test('Story 034 start: the development build throws naming the world with the bad gate', () => {
+  for (const places of [PLACES_CODE + '\n', BUILT_RUINS]) {
+    const run = startPage(places + BAD_SPOKES.missing, { hash: '#test' });
+
+    assert.match(run.stop.message, /gate for "sunlit-ruins"/);
+    assert.equal(run.rafQueue.length, 0);
+  }
+});
+
+test('Story 034 start: a built world that fails its own check loses its bad gate and the hub loads', () => {
+  const run = startPage(BUILT_WORLD_IN_THE_SEA + '\n' + BAD_SPOKES.missing);
+
+  assertGateDropped(run, /"sunlit-ruins".*not dry.*spoke needs/);
+});
+
+test('Story 034 AC19: every shipped gate is at most 5.8 s from spawn at 7 m/s in a straight line', () => {
+  const { spawn } = SHIPPED_HUB.terrain;
+  for (const g of SHIPPED_HUB.gates) {
+    assert.ok(Math.hypot(g.x - spawn.x, g.z - spawn.z) / 7.0 <= 5.8, g.world);
+  }
+});
+
+test('Story 034 AC19: the player holding W from spawn is inside every shipped ring within 5.8 s', () => {
+  const { spawn } = SHIPPED_HUB.terrain;
+  for (const gate of SHIPPED_HUB.gates) {
+    const run = loadGameHarness({ hash: '#test', fullWorld: true });
+    const { Ph, P } = vm.runInContext('({ Ph: Physics, P: Physics.P })', run.sandbox);
+    let t = 1000;
+    const frame = () => run.rafQueue[run.rafQueue.length - 1](t += 1000 / 60);
+    frame(); // the first frame sets the clock
+    P.x = spawn.x; P.z = spawn.z; P.vx = P.vz = 0;
+    Ph.firstPerson = true;
+    Ph.keys.KeyW = true;
+
+    let reached = false;
+    for (let i = 0; i < 5.8 * 60 && !reached; i++) {
+      P.facing = Math.atan2(gate.x - P.x, gate.z - P.z);
+      frame();
+      reached = Math.hypot(P.x - gate.x, P.z - gate.z) <= (gate.ring ?? 2);
+    }
+
+    assert.ok(reached, `${gate.world}: stopped at ${P.x.toFixed(2)}, ${P.z.toFixed(2)}`);
+  }
 });

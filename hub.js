@@ -1,7 +1,7 @@
 'use strict';
 // Sanctuary hub & gates, Rules 4, 5 and 9, F1, F2, F5, Visual requirements
-// (design/gdd/sanctuary-hub-gates.md). Stories 023, 024, 037 (state), 066 (gate meshes) and
-// 067 (gate labels).
+// (design/gdd/sanctuary-hub-gates.md). Stories 023, 024, 037 (state), 034 (gate data check),
+// 066 (gate meshes) and 067 (gate labels).
 // THREE is touched only inside functions, so the state functions load without it.
 const HubGates = (() => {
   const rest = {}; // { [worldId]: seconds of hub play time since it last failed }; session only, never saved
@@ -106,6 +106,97 @@ const HubGates = (() => {
     if (ctx.paused || ctx.loading || ctx.contextLost || ctx.dead || ctx.hidden || ctx.covered) return;
     step = dt;
     ctx.failedWorlds.forEach(advance);
+  }
+
+  // ---------- Story 034: which gate entries stand (Edge Cases: Gate data) ----------
+
+  /** Gate placement limits, in metres: the design's plaza_r, hub_gate_max_m, ring and gate_rearm_margin_m. */
+  const GATE_LIMITS = Object.freeze({
+    plazaR: 7.6, hubGateMaxM: 40, ring: 2, ringMin: 1.5, ringMax: 4, gateRearmMarginM: 1, spokeStepMaxM: 8,
+  });
+
+  const SLACK = 1e-9; // decimal metres do not subtract exactly; a distance on a limit is valid
+
+  /**
+   * Judges the hub's gate `entries`. `records` are the place records (only kind 'world' count; `built`
+   * is the effective flag), `spawn` is { x, z }, `isDry(x, z)` says if a ring centre is dry ground.
+   * Returns { kept, dropped, rejected }: `kept` holds the good entries in order; `dropped` and
+   * `rejected` hold { world, message } per bad one, `rejected` when its world is built (the hub
+   * cannot load). Changes nothing.
+   */
+  function validateGates(entries, records, spawn, isDry) {
+    if (!Array.isArray(entries)) return { kept: [], dropped: [], rejected: [{ world: null, message: 'gates must be a list' }] };
+    const worldOf = (g) => (g && typeof g.world === 'string' ? g.world : null);
+    const recordOf = (g) => records.find((r) => r.kind === 'world' && worldOf(g) !== null && r.id === worldOf(g));
+    const ringOf = (g) => (g.ring === undefined ? GATE_LIMITS.ring : g.ring);
+    const show = (v) => (typeof v === 'string' ? JSON.stringify(v) : v !== null && typeof v === 'object' ? 'an object' : String(v));
+    const isPoint = (p) => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+
+    function spokeFault(spoke) {
+      if (!Array.isArray(spoke) || spoke.length < 2) return 'spoke needs at least 2 points';
+      for (let i = 0; i < spoke.length; i++) { // not every(): it skips holes
+        if (!isPoint(spoke[i])) return `spoke point ${i} must be a pair of finite numbers`;
+        if (i === 0) continue;
+        const step = Math.hypot(spoke[i][0] - spoke[i - 1][0], spoke[i][1] - spoke[i - 1][1]);
+        if (!(step <= GATE_LIMITS.spokeStepMaxM + SLACK)) {
+          return `spoke points ${i - 1} and ${i} are ${step.toFixed(3)} m apart, at most ${GATE_LIMITS.spokeStepMaxM}`;
+        }
+      }
+      return null;
+    }
+
+    // The first fault of one entry on its own, or null.
+    function fault(g) {
+      if (!recordOf(g)) return 'names no world record';
+      if (entries.filter((e) => worldOf(e) === g.world).length > 1) return 'the world is listed more than once';
+      for (const k of ['x', 'z']) if (!Number.isFinite(g[k])) return `${k} must be a finite number, found ${show(g[k])}`;
+      const ring = ringOf(g);
+      if (!(Number.isFinite(ring) && ring >= GATE_LIMITS.ringMin && ring <= GATE_LIMITS.ringMax)) {
+        return `ring must be a number from ${GATE_LIMITS.ringMin} to ${GATE_LIMITS.ringMax}, found ${show(ring)}`;
+      }
+      const d = Math.hypot(g.x - spawn.x, g.z - spawn.z);
+      const min = GATE_LIMITS.plazaR + ring;
+      if (!(d >= min - SLACK && d <= GATE_LIMITS.hubGateMaxM + SLACK)) {
+        return `${d.toFixed(3)} m from spawn, must be from ${min} to ${GATE_LIMITS.hubGateMaxM}`;
+      }
+      return spokeFault(g.spoke) || (isDry(g.x, g.z) ? null : `ring centre ${g.x}, ${g.z} is not dry ground`);
+    }
+
+    const bad = new Map(); // entry index -> reason
+    const good = [];
+    entries.forEach((g, i) => {
+      const why = fault(g);
+      if (why) bad.set(i, why);
+      else good.push(i);
+    });
+    // Every pair of good entries is judged before anything is dropped, so list order never matters.
+    for (let a = 0; a < good.length; a++) {
+      for (let b = a + 1; b < good.length; b++) {
+        const g = entries[good[a]];
+        const h = entries[good[b]];
+        const d = Math.hypot(g.x - h.x, g.z - h.z);
+        const need = ringOf(g) + ringOf(h) + 2 * GATE_LIMITS.gateRearmMarginM;
+        if (d >= need - SLACK) continue;
+        const gBuilt = recordOf(g).built === true;
+        const hBuilt = recordOf(h).built === true;
+        const near = (other) => `${d.toFixed(3)} m from the gate for "${other.world}", needs at least ${need}`;
+        // One built, one not: only the unbuilt one goes.
+        if (!gBuilt || hBuilt) bad.set(good[a], near(h));
+        if (!hBuilt || gBuilt) bad.set(good[b], near(g));
+      }
+    }
+
+    const kept = [];
+    const dropped = [];
+    const rejected = [];
+    entries.forEach((g, i) => {
+      if (!bad.has(i)) return kept.push(g);
+      const world = worldOf(g);
+      const record = recordOf(g);
+      const name = world === null ? `entry ${i}` : `for "${world}"`;
+      (record && record.built === true ? rejected : dropped).push({ world, message: `gate ${name}: ${bad.get(i)}` });
+    });
+    return { kept, dropped, rejected };
   }
 
   // ---------- Story 066: how the gates look ----------
@@ -433,7 +524,7 @@ const HubGates = (() => {
   }
 
   return Object.freeze({
-    gateState, pipsFor, gateLabel, nextGate, rests, join, hubTick,
+    gateState, pipsFor, gateLabel, nextGate, rests, join, hubTick, GATE_LIMITS, validateGates,
     LOOK_BRIGHTNESS, GATE_SHAPE, emblemBrightness, gateYaw, buildGates, showGates, clearView, announceGates,
   });
 })();
