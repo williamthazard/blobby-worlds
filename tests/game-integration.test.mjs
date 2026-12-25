@@ -1259,6 +1259,11 @@ test('ending card stays hidden until 8/8, then shows once with stats and dismiss
   assert.equal(overlay.inert, false, 'shown card is interactive');
   assert.match(stats.textContent, /^Friends \d+ · Secrets 0\/6 · Time \d+:\d{2}$/, 'stats line format');
 
+  dbg.setPaused(true);
+  assert.equal(overlay.inert, true, 'the card cannot be closed from under the Paused screen');
+  dbg.setPaused(false);
+  assert.equal(overlay.inert, false);
+
   dbg.hideEnding();
   assert.equal(overlay.classList.contains('show'), false, 'dismiss hides the card');
   assert.equal(overlay.inert, true, 'hidden card is inert');

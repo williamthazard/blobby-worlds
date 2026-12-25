@@ -1897,9 +1897,9 @@ test('Space is kept from the browser in play, but left to it elsewhere so it can
   const Ph = loadPhysics({ addEventListener(type, fn) { win.set(type, fn); } });
   let started = false;
   Ph.init({ addEventListener() {} }, { isStarted: () => started });
-  const prevented = (type) => {
+  const prevented = (type, repeat = false) => {
     let hit = false;
-    win.get(type)({ code: 'Space', preventDefault() { hit = true; } });
+    win.get(type)({ code: 'Space', repeat, preventDefault() { hit = true; } });
     return hit;
   };
   assert.deepEqual([prevented('keydown'), prevented('keyup')], [false, false], 'title screen or paused');
@@ -1907,6 +1907,7 @@ test('Space is kept from the browser in play, but left to it elsewhere so it can
   assert.deepEqual([prevented('keydown'), prevented('keyup')], [true, true], 'in play');
   prevented('keydown');
   started = false;
+  assert.equal(prevented('keydown', true), true, 'a Space still held as the game pauses presses nothing');
   prevented('keyup');
   assert.equal(Ph.keys.Space, false, 'a key let go while paused is not left held');
 });

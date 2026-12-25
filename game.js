@@ -4050,6 +4050,7 @@ function setPaused(next) {
     pauseOverlayEl.inert = !Flow.status.paused; // hidden overlay is neither clickable nor focusable
     if (pauseOverlayEl.setAttribute) pauseOverlayEl.setAttribute('aria-hidden', Flow.status.paused ? 'false' : 'true');
   }
+  if (endOverlayEl) endOverlayEl.inert = Flow.status.paused || !Flow.status.endingCard; // not closed from under this screen
   if (pauseBtnEl) pauseBtnEl.textContent = Flow.status.paused ? 'Resume (P)' : 'Pause (P)';
   if (typeof Sound !== 'undefined') {
     if (Flow.status.paused) Sound.pause(); else Sound.resume();

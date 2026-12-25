@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BACKUP, COPY_0, COPY_1, copyText, makeStore, visit } from './helpers/saving-harness.mjs';
+import { BACKUP, COPY_0, COPY_1, copyText, makeStore, storeError, visit } from './helpers/saving-harness.mjs';
 
 // saving.js runs in its own vm realm: copy to plain data before deepEqual.
 const plain = (v) => JSON.parse(JSON.stringify(v));
@@ -119,6 +119,8 @@ test('AC 43: hiding then closing the tab writes once, and twice when something h
   h.play(0.05);
   h.Saving.closing();
   assert.equal(store.sets.length, 4, 'a browser that skips the hidden event still saves');
+  h.Saving.hidden();
+  assert.equal(store.sets.length, 4, 'a browser that sends it last saves once');
 });
 
 test('AC 22: the last tab to play wins, but a paused tab that was only looked at writes nothing', () => {
@@ -129,8 +131,11 @@ test('AC 22: the last tab to play wins, but a paused tab that was only looked at
   newer.Saving.hidden();
   const after = store.all();
   old.Saving.hidden();
+  const { getItem } = store;
+  store.getItem = (key) => { store.getItem = getItem; throw storeError('other'); };
+  old.Saving.hidden();
   old.Saving.closing();
-  assert.deepEqual(store.all(), after);
+  assert.deepEqual(store.all(), after, 'nor when one look at the store fails');
   old.play(0.05);
   old.Saving.hidden();
   assert.equal(store.read(COPY_1).seq, 10);
@@ -180,6 +185,9 @@ test('AC 15, 39: a save from a newer game is never written over, at boot or in p
   h.Saving.hidden();
   assert.equal(h.status.state, 'Locked');
   assert.equal(store.data.get(COPY_1), newer);
+  assert.deepEqual(h.notes, [], 'not to a hidden tab');
+  h.play(0.05);
+  assert.deepEqual(h.notes, ['newer']);
 });
 
 test('AC 11, 48: a store that fails is named, told once in play, and tried again at the next trigger', () => {
@@ -267,6 +275,11 @@ test('AC 21: progress goes on when the store is wiped during play', () => {
   h.Saving.hidden();
   assert.equal(h.status.state, 'Ready');
   assert.equal(store.read(COPY_0).seq, 1);
+  for (const leave of ['hidden', 'closing']) {
+    store.data.clear();
+    h.Saving[leave]();
+    assert.equal(store.read(COPY_0).seq, 1, `${leave}: written again though nothing was played`);
+  }
 });
 
 test('AC 59, 31: a new sky keeps the old one, which can be put back', () => {
@@ -314,6 +327,31 @@ test('Rules 5, 11: a title left open while another tab played changes nothing, a
     assert.deepEqual([stale.status.state, stale.status.currentLit, stale.status.backupLit], ['Title', lit, backupLit], name);
     if (stale.status.canRestore) assert.equal(stale.Saving.restoreOld(), true, `${name}: the second question is right`);
   }
+});
+
+test('Rule 11, AC 42: one store call that goes wrong never costs the old sky', () => {
+  const start = () => {
+    const store = makeStore({ [COPY_0]: copyText(7, 6) });
+    return { store, h: visit(store, { begin: false }) };
+  };
+  const dropped = start();
+  const { setItem } = dropped.store;
+  dropped.store.setItem = (key, text) => { if (key !== BACKUP) setItem(key, text); };
+  assert.equal(dropped.h.Saving.startNew({}), false, 'no new sky while the old one is not safe');
+  assert.deepEqual(dropped.store.all(), { [COPY_0]: copyText(7, 6) });
+
+  const late = start();
+  let failed = false;
+  late.store.getItem = (key) => {
+    if (!failed && key === COPY_1 && late.store.data.has(COPY_1)) { failed = true; throw storeError('other'); }
+    return late.store.data.has(key) ? late.store.data.get(key) : null;
+  };
+  assert.equal(late.h.Saving.startNew({}), false);
+  assert.equal(failed, true);
+  const next = visit(late.store, { begin: false });
+  assert.deepEqual([next.status.canRestore, next.status.backupLit], [true, 6], 'the new sky was stored after all');
+  assert.equal(next.Saving.restoreOld(), true);
+  assert.equal(next.Saving.loadedState().totems.hub.lit, 6);
 });
 
 test('AC 42, 59: a new sky or an old one that cannot be written changes nothing', () => {

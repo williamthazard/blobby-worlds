@@ -985,7 +985,11 @@ const Physics = (() => {
 
   function onKeyDown(e) {
     // Gate before preventDefault so a paused game leaves Tab/Space free (Tab to Resume, Space on a focused button).
-    if (!isStarted()) return;
+    if (!isStarted()) {
+      // Space still held from play must not press the button that pausing has just focused.
+      if (e.repeat && e.code === 'Space' && typeof e.preventDefault === 'function') e.preventDefault();
+      return;
+    }
     if (PREVENT_KEYS[e.code] && typeof e.preventDefault === 'function') {
       e.preventDefault();
     }

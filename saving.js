@@ -31,7 +31,7 @@ const Saving = (() => {
   let clock = 0; // seconds of unpaused play
   let sinceWrite = 0;
   let tickUntil = 0;
-  let hiddenSaved = false; // the tab-hidden write already holds everything there is
+  let hiddenSaved = false; // the write as the tab was hidden or closed already holds everything there is
   const noted = [];
 
   const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -47,7 +47,7 @@ const Saving = (() => {
   function lock() {
     state = 'Locked';
     reason = 'locked';
-    note('newer');
+    if (!inSession) note('newer');
   }
 
   function notSaving(why, err) {
@@ -153,14 +153,17 @@ const Saving = (() => {
     } catch (err) { /* the child's progress comes first */ }
   }
 
+  function put(store, key, text) {
+    store.setItem(key, text);
+    if (store.getItem(key) !== text) throw new Error('the store dropped a write');
+  }
+
   // Puts a new record in the copy that is not the newest good one, so a write that goes wrong never costs that one.
   function putCopy(store, copies, resume, stateObj) {
     const seq = copies.record ? copies.record.seq + 1 : 1;
     if (seq > MAX_SEQ) throw new Error('no save number left');
     const key = COPY_KEYS[copies.record ? 1 - copies.newest : 0];
-    const text = JSON.stringify({ v: VERSION, seq, resume, state: stateObj });
-    store.setItem(key, text);
-    if (store.getItem(key) !== text) throw new Error('the store dropped a write');
+    put(store, key, JSON.stringify({ v: VERSION, seq, resume, state: stateObj }));
   }
 
   // One write covers every waiting trigger. Returns whether the live state is now stored.
@@ -202,20 +205,30 @@ const Saving = (() => {
     if (sinceWrite >= AUTOSAVE_S) pending.push('timer');
     // Rule 13: the saved tick is for a lit totem, but not on the frame a friend was lost.
     if (pending.length) write(pending.indexOf('totem') >= 0 && pending.indexOf('friend') < 0);
-    if (state === 'Not saving') note('notSaving'); // here, so it is never told to a hidden tab
+    // Told here, so never to a hidden tab.
+    if (state === 'Locked') note('newer');
+    if (state === 'Not saving') note('notSaving');
   }
 
-  /**
-   * The tab was hidden: write now, because a hidden tab may never run again. A paused tab that was only
-   * looked at has nothing new, and must not cover what another tab saved since.
-   */
+  // Nothing was played since the tab-hidden write, and a good save still stands. A paused tab that was only
+  // looked at must not cover what another tab saved since.
+  function nothingNew() {
+    if (!hiddenSaved) return false;
+    try {
+      return !!readCopies(window.localStorage).record;
+    } catch (err) {
+      return true; // no telling what is there, so leave it
+    }
+  }
+
+  /** The tab was hidden: write now, because a hidden tab may never run again. */
   function hidden() {
-    if (!hiddenSaved) hiddenSaved = write(false);
+    if (!nothingNew()) hiddenSaved = write(false);
   }
 
-  /** The page is closing: write, unless the tab-hidden write a moment ago already did. */
+  /** The page is closing. Browsers send this before or after the hidden event, or alone: one write covers both. */
   function closing() {
-    if (!hiddenSaved) write(false);
+    hidden();
   }
 
   // ---------- Starting ----------
@@ -276,11 +289,14 @@ const Saving = (() => {
     if (!canStartNew()) return false;
     return replace((store, copies) => {
       const before = store.getItem(BACKUP_KEY);
-      store.setItem(BACKUP_KEY, JSON.stringify({ kind: 'import', record: copies.record || loaded }));
+      put(store, BACKUP_KEY, JSON.stringify({ kind: 'import', record: copies.record || loaded }));
       try {
         putCopy(store, copies, 'hub', defaults);
       } catch (err) {
-        if (before === null) store.removeItem(BACKUP_KEY); else store.setItem(BACKUP_KEY, before);
+        // The write may have landed before it failed: then the slot holds the only way back, and stays.
+        if (same(readCopies(store).record, copies.record)) {
+          if (before === null) store.removeItem(BACKUP_KEY); else store.setItem(BACKUP_KEY, before);
+        }
         throw err;
       }
       return { resume: 'hub', state: defaults };

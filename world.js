@@ -2578,9 +2578,10 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
 
   addConstellation = function addConstellationImpl(name) {
     const shape = CONSTELLATIONS.find(s => s.name === name) || CONSTELLATIONS[0];
-    // Placed by order, the first being The Lantern, so a saved sky looks the same at every visit.
+    // Placed by order, the first being The Lantern, so a saved sky looks the same at every visit. The step and
+    // the turn keep each clear of the others and of the sun and moon, and the two Great Bears far apart.
     const place = litShapes.length;
-    const az = place * 4 / (DAY_SKY_MAX_LIT + 1) * Math.PI * 2;
+    const az = place * 7 / (DAY_SKY_MAX_LIT + 1) * Math.PI * 2 + 0.96;
     const elev = 0.5 + (place % 3) * 0.3;
     const R = 420, S = 60;
     const cosE = Math.cos(elev), sinE = Math.sin(elev);

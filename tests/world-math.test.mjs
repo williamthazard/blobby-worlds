@@ -1655,7 +1655,7 @@ test('Low-end detection helpers: camera without matrices is a safe no-op', () =>
   assert.equal(W.isChunkCulled(0, 0), false, 'no culling state must be written without a valid camera');
 });
 
-test('Constellations stand in the same places at every visit, clear of each other', () => {
+test('Constellations stand in the same places at every visit, clear of each other, the sun and the moon', () => {
   const centres = () => {
     const { W } = loadFullWorldWithMocks();
     const before = new Set(W.scene.children.flatMap((c) => c.children));
@@ -1675,4 +1675,18 @@ test('Constellations stand in the same places at every visit, clear of each othe
     const apart = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
     assert.ok(apart > 120, `${j} and ${i} are ${apart.toFixed(0)} apart; each is up to 120 across`);
   }));
+
+  const env = { THREE: makeMockThree(), Math, console, location: { protocol: 'https:' } };
+  env.window = env;
+  vm.runInNewContext(fs.readFileSync(new URL('../env.js', import.meta.url), 'utf8') + '\nthis.__Env = Env;', env);
+  for (let lit = 0; lit <= 8; lit++) { // at 8 the day starts at noon
+    const { sunDir, moonDir } = env.__Env.computeCelestialState(lit, 0);
+    for (const [name, d] of [['sun', sunDir], ['moon', moonDir]]) {
+      if (d.y < 0) continue;
+      first.slice(0, lit + 1).forEach((c, i) => {
+        const cos = (c[0] * d.x + c[1] * d.y + c[2] * d.z) / Math.hypot(...c);
+        assert.ok(cos < Math.cos(0.26), `${lit} lit: the ${name} stands on constellation ${i}`);
+      });
+    }
+  }
 });
