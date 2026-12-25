@@ -6,7 +6,7 @@
 //   WATER_Y, CHUNK, VIEW_RADIUS, DAY_SKY_MAX_LIT,
 //   hash2, noise2, smoothstep, heightAt, terrainNormalAt,
 //   climateAt, surfaceAt, terrainColor, activatePlace, deactivatePlace,
-//   registerGenerator (test-only), groundIn, validatePlaceTerrain,
+//   registerGenerator, groundIn, validatePlaceTerrain,
 //   MAX_CANOPY_R, getNearbyColliders, setTotemCollider, clearTotemCollider,
 //   setColliderGroup,
 //   scene, camera, renderer, sun, hemiLight,
@@ -170,7 +170,8 @@ function deactivatePlace() {
 }
 
 /**
- * Test-only: adds or replaces registry entry `id`, {params, heightAt(x, z, params), climateAt(x, z, out, params)}.
+ * Adds or replaces registry entry `id`, {params, heightAt(x, z, params), climateAt(x, z, out, params)}.
+ * For a world's own file (sunlit-ruins.js) and for tests.
  * A place that is already active keeps the entry it was activated with. Returns nothing.
  */
 function registerGenerator(id, entry) {

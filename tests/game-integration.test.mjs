@@ -793,6 +793,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const hubCode = fs.readFileSync(new URL('../hub.js', import.meta.url), 'utf8');
   const placeCodes = [musicKeysCode, worldDefCode, placesCode ?? '', hubCode];
   const worldCode = fullWorld ? fs.readFileSync(new URL('../world.js', import.meta.url), 'utf8') : null;
+  const sunlitCode = fullWorld ? fs.readFileSync(new URL('../sunlit-ruins.js', import.meta.url), 'utf8') : null;
   const modelsCode = fs.readFileSync(new URL('../models.js', import.meta.url), 'utf8');
   const rigCode = fs.readFileSync(new URL('../rig.js', import.meta.url), 'utf8');
   const physicsCode = fs.readFileSync(new URL('../physics.js', import.meta.url), 'utf8');
@@ -968,7 +969,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
 
   const chunksToRun = fullWorld
     ? [
-      audioCode, texturesCode, shadersCode, envCode, regionsCode, ...placeCodes, worldCode,
+      audioCode, texturesCode, shadersCode, envCode, regionsCode, ...placeCodes, worldCode, sunlitCode,
       modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
     ]
     : [
@@ -1042,6 +1043,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'places.js',
     'hub.js',
     'world.js',
+    'sunlit-ruins.js',
     'models.js',
     'rig.js',
     'physics.js',

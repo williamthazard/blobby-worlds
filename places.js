@@ -196,6 +196,15 @@ const PLACES = [
       fast: { nearBase: 26, nearOpen: 6, farBase: 78, farOpen: 20 },
     },
     motif: ['colonnade', 'obelisk'],
+    terrain: {
+      generator: 'meadow-isle-v1', // sunlit-ruins.js
+      params: { radius: 200, avenue: 180, land: 4.5, hills: 2.5, wobble: 8, sea: 9, flat: 14 },
+      spawn: { x: 0, z: 166 },
+      landmarks: [
+        { id: 'first-stone', x: -4, z: 150, clear: 3.5 },
+      ],
+    },
+    totems: { total: 16 },
     mechanic: { verb: 'wake-stone', params: { wake_rise_s: 1.0, beam_slide_s: 0.6 }, introAt: 'first-stone' },
   },
 ];
