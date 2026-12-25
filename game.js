@@ -4876,7 +4876,10 @@ skyBtn.addEventListener('click', e => {
 skyNoBtn.addEventListener('click', () => askAboutSky(false));
 document.getElementById('skyAsk').addEventListener('keydown', e => { if (e.key === 'Escape') askAboutSky(false); });
 skyYesBtn.addEventListener('click', e => {
-  if (e.timeStamp - askedAt < 500) return; // the second half of a double-click on the button before
+  if (e.timeStamp - askedAt < 500) { // still tapping where the button before was: wait until the taps stop
+    askedAt = e.timeStamp;
+    return;
+  }
   const restoring = Saving.status.canRestore;
   if (restoring ? Saving.restoreOld() : Saving.startNew(Transitions.defaults())) {
     beginGame();

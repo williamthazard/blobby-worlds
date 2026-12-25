@@ -1014,7 +1014,8 @@ const Physics = (() => {
   }
 
   function onKeyUp(e) {
-    if (PREVENT_KEYS[e.code] && typeof e.preventDefault === 'function') {
+    // Outside play the browser needs this event: it is what makes Space press a focused button.
+    if (isStarted() && PREVENT_KEYS[e.code] && typeof e.preventDefault === 'function') {
       e.preventDefault();
     }
     keys[e.code] = false;

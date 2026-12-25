@@ -2578,8 +2578,10 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
 
   addConstellation = function addConstellationImpl(name) {
     const shape = CONSTELLATIONS.find(s => s.name === name) || CONSTELLATIONS[0];
-    const az = Math.random() * Math.PI * 2;
-    const elev = 0.5 + Math.random() * 0.6;
+    // Placed by order, the first being The Lantern, so a saved sky looks the same at every visit.
+    const place = litShapes.length;
+    const az = place * 4 / (DAY_SKY_MAX_LIT + 1) * Math.PI * 2;
+    const elev = 0.5 + (place % 3) * 0.3;
     const R = 420, S = 60;
     const cosE = Math.cos(elev), sinE = Math.sin(elev);
     const centre = new THREE.Vector3(Math.cos(az) * cosE * R, sinE * R, Math.sin(az) * cosE * R);

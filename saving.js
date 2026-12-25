@@ -35,6 +35,7 @@ const Saving = (() => {
   const noted = [];
 
   const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const isWhole = (v) => typeof v === 'number' && Number.isInteger(v);
 
   function note(id) {
@@ -53,7 +54,6 @@ const Saving = (() => {
     state = 'Not saving';
     reason = why;
     console.warn(`Saving: not saving (${why})`, err);
-    if (inSession) note('notSaving');
   }
 
   // Rule 9: a blocked store throws SecurityError, a full one QuotaExceededError (code 22 in old browsers).
@@ -92,9 +92,10 @@ const Saving = (() => {
     return { texts, newer: read.some((c) => c.newer), newest, record: newest < 0 ? null : read[newest].record };
   }
 
+  /** The old sky in the backup slot, or null. Throws if the store does, so a failed read never counts as empty. */
   function readBackup(store) {
+    const text = store.getItem(BACKUP_KEY);
     try {
-      const text = store.getItem(BACKUP_KEY);
       const entry = text === null ? null : JSON.parse(text);
       return isObj(entry) && entry.kind === 'import' ? decode(JSON.stringify(entry.record)).record || null : null;
     } catch (err) {
@@ -129,9 +130,9 @@ const Saving = (() => {
     }
     if (copies.newer) { lock(); return; }
     loaded = copies.record;
-    backup = readBackup(store);
     if (!loaded && copies.texts.some((text) => text !== null)) note('damaged');
     try {
+      backup = readBackup(store);
       store.setItem(PROBE_KEY, 'ok');
       if (store.getItem(PROBE_KEY) !== 'ok') throw new Error('the store dropped a write');
       store.removeItem(PROBE_KEY);
@@ -201,11 +202,15 @@ const Saving = (() => {
     if (sinceWrite >= AUTOSAVE_S) pending.push('timer');
     // Rule 13: the saved tick is for a lit totem, but not on the frame a friend was lost.
     if (pending.length) write(pending.indexOf('totem') >= 0 && pending.indexOf('friend') < 0);
+    if (state === 'Not saving') note('notSaving'); // here, so it is never told to a hidden tab
   }
 
-  /** The tab was hidden: write now, because a hidden tab may never run again. */
+  /**
+   * The tab was hidden: write now, because a hidden tab may never run again. A paused tab that was only
+   * looked at has nothing new, and must not cover what another tab saved since.
+   */
   function hidden() {
-    hiddenSaved = write(false);
+    if (!hiddenSaved) hiddenSaved = write(false);
   }
 
   /** The page is closing: write, unless the tab-hidden write a moment ago already did. */
@@ -246,6 +251,13 @@ const Saving = (() => {
       const store = window.localStorage;
       const copies = readCopies(store);
       if (copies.newer) { lock(); return false; }
+      const slot = readBackup(store);
+      if ((copies.record && !same(copies.record, loaded)) || !same(slot, backup)) {
+        // Another tab saved since this title was drawn, so the question named the wrong sky: ask again.
+        loaded = copies.record || loaded;
+        backup = slot;
+        return false;
+      }
       const next = change(store, copies);
       loaded = { v: VERSION, seq: 0, resume: next.resume, state: next.state };
     } catch (err) {

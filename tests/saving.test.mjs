@@ -111,6 +111,7 @@ test('AC 43: hiding then closing the tab writes once, and twice when something h
   h.Saving.hidden();
   h.Saving.closing();
   assert.equal(store.sets.length, 1);
+  h.play(0.05);
   h.Saving.hidden();
   h.Saving.signal('totem');
   h.Saving.closing();
@@ -118,6 +119,22 @@ test('AC 43: hiding then closing the tab writes once, and twice when something h
   h.play(0.05);
   h.Saving.closing();
   assert.equal(store.sets.length, 4, 'a browser that skips the hidden event still saves');
+});
+
+test('AC 22: the last tab to play wins, but a paused tab that was only looked at writes nothing', () => {
+  const store = makeStore({ [COPY_0]: copyText(7, 3) });
+  const old = visit(store, { live: { totems: { hub: { lit: 3 } } } });
+  old.Saving.hidden();
+  const newer = visit(store, { live: { totems: { hub: { lit: 6 } } } });
+  newer.Saving.hidden();
+  const after = store.all();
+  old.Saving.hidden();
+  old.Saving.closing();
+  assert.deepEqual(store.all(), after);
+  old.play(0.05);
+  old.Saving.hidden();
+  assert.equal(store.read(COPY_1).seq, 10);
+  assert.equal(store.read(COPY_1).state.totems.hub.lit, 3);
 });
 
 test('AC 9, 49, 56: texts that cannot be read are kept aside, but never in place of the old sky', () => {
@@ -190,6 +207,16 @@ test('AC 11, 48: a store that fails is named, told once in play, and tried again
   assert.equal(visit(null, { blocked: true }).status.notSavingReason, 'blocked');
 });
 
+test('Rule 9: a save that first fails as the tab is hidden is told when play goes on', () => {
+  const store = makeStore();
+  const h = visit(store);
+  store.throwOnWrite = 'full';
+  h.Saving.hidden();
+  assert.deepEqual(h.notes, []);
+  h.play(0.1);
+  assert.deepEqual(h.notes, ['notSaving']);
+});
+
 test('AC 54: a store that drops writes is noticed, and stays Not saving until it keeps one', () => {
   const store = makeStore();
   const h = visit(store);
@@ -259,6 +286,34 @@ test('AC 59, 31: a new sky keeps the old one, which can be put back', () => {
   assert.equal(store.data.has(BACKUP), false);
   const back = visit(store, { begin: false });
   assert.deepEqual([back.status.currentLit, back.status.canStartNew], [3, true]);
+});
+
+test('Rules 5, 11: a title left open while another tab played changes nothing, and asks again', () => {
+  const sky = (lit) => ({ totems: { hub: { lit } } });
+  const old = (lit) => JSON.stringify({ kind: 'import', record: JSON.parse(copyText(2, lit)) });
+  const choose = (store, action, lit) => assert.equal(visit(store, { begin: false }).Saving[action](sky(lit)), true);
+  const play = (store, lit) => visit(store, { live: sky(lit) }).Saving.hidden();
+  const cases = [
+    // stored before, the stale title's choice, what the other tab did, then lit now and lit in the backup slot
+    ['the other tab started a new sky', { [COPY_0]: copyText(7, 6) }, 'startNew',
+      (s) => { choose(s, 'startNew', 0); play(s, 1); }, 1, 6],
+    ['the other tab put the old sky back', { [COPY_0]: copyText(7, 0), [BACKUP]: old(6) }, 'restoreOld',
+      (s) => { choose(s, 'restoreOld'); play(s, 7); }, 7, null],
+    ['the slot holds another sky by now', { [COPY_0]: copyText(7, 0), [BACKUP]: old(6) }, 'restoreOld',
+      (s) => { choose(s, 'restoreOld'); play(s, 8); choose(s, 'startNew', 0); }, 0, 8],
+    ['the other tab played on', { [COPY_0]: copyText(7, 0), [BACKUP]: old(1) }, 'restoreOld',
+      (s) => play(s, 5), 5, 1],
+  ];
+  for (const [name, before, action, other, lit, backupLit] of cases) {
+    const store = makeStore(before);
+    const stale = visit(store, { begin: false });
+    other(store);
+    const after = store.all();
+    assert.equal(stale.Saving[action](sky(0)), false, name);
+    assert.deepEqual(store.all(), after, name);
+    assert.deepEqual([stale.status.state, stale.status.currentLit, stale.status.backupLit], ['Title', lit, backupLit], name);
+    if (stale.status.canRestore) assert.equal(stale.Saving.restoreOld(), true, `${name}: the second question is right`);
+  }
 });
 
 test('AC 42, 59: a new sky or an old one that cannot be written changes nothing', () => {

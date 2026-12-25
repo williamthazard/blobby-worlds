@@ -3075,8 +3075,9 @@ test('Saving: the title screen offers Continue, a new sky after a question, and 
   assert.deepEqual(store.sets, []);
   h.doc.getElementById('skyBtn').click({ timeStamp: 9000 });
   h.doc.getElementById('skyYesBtn').click({ timeStamp: 9200 });
-  assert.deepEqual(store.sets, [], 'a double-click does not answer the question');
-  h.doc.getElementById('skyYesBtn').click({ timeStamp: 9900 });
+  for (const timeStamp of [9450, 9700, 9950]) h.doc.getElementById('skyYesBtn').click({ timeStamp });
+  assert.deepEqual(store.sets, [], 'quick repeated taps do not answer the question');
+  h.doc.getElementById('skyYesBtn').click({ timeStamp: 10500 });
   assert.equal(h.dbg.flow.phase, 'Playing');
   assert.deepEqual(h.hud(), [0, 0, 0, 0]);
   assert.equal(store.read(BACKUP).record.state.totems.hub.lit, 3);

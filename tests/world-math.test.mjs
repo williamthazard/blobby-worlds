@@ -1654,3 +1654,25 @@ test('Low-end detection helpers: camera without matrices is a safe no-op', () =>
   W.updateChunkCulling({ projectionMatrix: { elements: new Float32Array(16) } });
   assert.equal(W.isChunkCulled(0, 0), false, 'no culling state must be written without a valid camera');
 });
+
+test('Constellations stand in the same places at every visit, clear of each other', () => {
+  const centres = () => {
+    const { W } = loadFullWorldWithMocks();
+    const before = new Set(W.scene.children.flatMap((c) => c.children));
+    W.addConstellation('The Lantern');
+    for (let i = 1; i <= W.DAY_SKY_MAX_LIT; i++) W.addConstellation(W.constellationNameFor(i));
+    const groups = W.scene.children.flatMap((c) => c.children).filter((c) => !before.has(c));
+    return groups.map((g) => {
+      const { array } = g.children[0].geometry.attributes.position;
+      const mean = (k) => array.filter((_, i) => i % 3 === k).reduce((a, b) => a + b, 0) / (array.length / 3);
+      return [mean(0), mean(1), mean(2)];
+    });
+  };
+  const first = centres();
+  assert.equal(first.length, 9);
+  assert.deepEqual(centres(), first);
+  first.forEach((a, i) => first.slice(0, i).forEach((b, j) => {
+    const apart = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    assert.ok(apart > 120, `${j} and ${i} are ${apart.toFixed(0)} apart; each is up to 120 across`);
+  }));
+});

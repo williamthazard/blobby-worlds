@@ -1891,3 +1891,22 @@ test('mouse look: a locked left-click (no clientX) strikes; a free mouse still n
   free.win.get('mousemove')({ clientX: 50, clientY: 0 });
   assert.ok(free.Ph.camYaw < yaw0 - 0.25, 'drag still orbits without the lock');
 });
+
+test('Space is kept from the browser in play, but left to it elsewhere so it can press a focused button', () => {
+  const win = new Map();
+  const Ph = loadPhysics({ addEventListener(type, fn) { win.set(type, fn); } });
+  let started = false;
+  Ph.init({ addEventListener() {} }, { isStarted: () => started });
+  const prevented = (type) => {
+    let hit = false;
+    win.get(type)({ code: 'Space', preventDefault() { hit = true; } });
+    return hit;
+  };
+  assert.deepEqual([prevented('keydown'), prevented('keyup')], [false, false], 'title screen or paused');
+  started = true;
+  assert.deepEqual([prevented('keydown'), prevented('keyup')], [true, true], 'in play');
+  prevented('keydown');
+  started = false;
+  prevented('keyup');
+  assert.equal(Ph.keys.Space, false, 'a key let go while paused is not left held');
+});
