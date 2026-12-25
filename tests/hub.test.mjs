@@ -465,6 +465,24 @@ test('the closed door is two halves with a seam, and nothing shows through it', 
   assert.ok(left.all[1] >= right.all[0] - 1e-6, 'the lip closes the seam');
 });
 
+test("the gate's posts and beam show no slice of the circles in the stone picture", () => {
+  const { gate } = gateScene();
+  const frame = gate.group.children.find((o) => o.castShadow && !gate.leaves.includes(o));
+  const { normal, uv } = frame.geometry.attributes;
+  const CIRCLE = 0.354; // genStone in textures.js: the outer circle, as a share of the picture, round its middle
+  // How far the span from lo to hi is from the middle of the nearest picture (0.5, 1.5, ...).
+  const miss = (lo, hi) => (Math.floor(hi - 0.5) >= lo - 0.5 ? 0 : Math.min(lo - 0.5 - Math.floor(lo - 0.5), Math.ceil(hi - 0.5) - (hi - 0.5)));
+  let upright = 0;
+  for (let face = 0; face < uv.count; face += 6) { // a box face is two triangles
+    if (Math.abs(normal.getY(face)) > 0.5) continue;
+    upright++;
+    const at = [0, 1, 2, 3, 4, 5].map((i) => [uv.getX(face + i), uv.getY(face + i)]);
+    const [u, v] = [0, 1].map((k) => miss(Math.min(...at.map((p) => p[k])), Math.max(...at.map((p) => p[k]))));
+    assert.ok(Math.hypot(u, v) > CIRCLE, `face ${face / 6}: ${Math.hypot(u, v).toFixed(3)} from the middle of the picture`);
+  }
+  assert.equal(upright, 28, 'four sides of the beam, and of the post, foot and cap on each side');
+});
+
 test('a closed door hides itself only while it stands between the camera and the player', () => {
   // The gate stands at (5, 0) and faces -x, so its doorway runs along z.
   const { H, gate, show } = gateScene({ built: false, opensAfter: null });

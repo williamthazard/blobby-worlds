@@ -255,18 +255,21 @@ const HubGates = (() => {
     return out;
   }
 
-  // A stone block centred at (x, y, z). UVs in metres, one texture repeat per 2 m, so every
-  // face shows courses at one scale instead of one stretched picture.
+  // Metres per repeat of the stone picture. Circles are carved into it: from a block's middle, 2.7 m
+  // leaves 0.39 m clear each way, just enough for a post.
+  const STONE_M = 2.7;
+
+  // A stone block centred at (x, y, z). UVs in metres from its middle, so every face shows
+  // courses at one scale instead of one stretched picture.
   function block(w, h, d, x, y, z) {
     const g = new THREE.BoxGeometry(w, h, d);
-    g.translate(x, y, z);
     const { position: p, normal: n, uv } = g.attributes;
     for (let i = 0; i < p.count; i++) {
       const side = Math.abs(n.getX(i)) > 0.5;
       const flatTop = Math.abs(n.getY(i)) > 0.5;
-      uv.setXY(i, (side ? p.getZ(i) : p.getX(i)) / 2, (flatTop ? p.getZ(i) : p.getY(i)) / 2);
+      uv.setXY(i, (side ? p.getZ(i) : p.getX(i)) / STONE_M, (flatTop ? p.getZ(i) : p.getY(i)) / STONE_M);
     }
-    return g;
+    return g.translate(x, y, z);
   }
 
   // Standard material, colours converted as regions.js makeMat does.
