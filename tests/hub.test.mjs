@@ -411,6 +411,17 @@ test('AC 27: a resting gate warms as hub time passes, holds when it does not, an
   assert.equal(doorOpen(gate), true);
 });
 
+test('AC 27: a resting gate whose stars are all found warms towards the Lit brightness', () => {
+  const { H, gate, failed, show, tick } = gateScene({ opensAfter: null });
+  const { comingSoon, lit } = H.LOOK_BRIGHTNESS;
+  failed.add('G');
+  H.join('G');
+  tick(30);
+  show({ G: 8 });
+  assert.equal(gate.state, 'resting');
+  assert.ok(Math.abs(gate.own.material.emissiveIntensity - (comingSoon + lit) / 2) < 1e-12);
+});
+
 test("Sealed shows the required world's emblem, 3 of 8 pips lit, and a closed door", () => {
   const { H, gate, linear, show } = gateScene();
   show({ P: 3 });
@@ -569,6 +580,11 @@ test('AC 12a: each of the five states has its Rule 5 string', () => {
   assert.equal(label('W1', {}, { failed: ['W1'] }), 'Sunlit Ruins. Not ready yet.');
 });
 
+test("AC 12a: Sealed says the required world's own total", () => {
+  const records = [named('Sunlit Ruins', 'W1', null, true, 12), ...NAMED.slice(1)];
+  assert.equal(label('W2', { W1: { total: 12, lit: 5 } }, { records }), 'Sealed. Light Sunlit Ruins first, 5 of 12.');
+});
+
 test('AC 12a: an unbuilt or missing required world gives "Sealed. Not ready yet."', () => {
   const after = (pre) => [...NAMED, named('Far Shore', 'W4', pre, true, 8)];
   for (const pre of ['W3', 'gone']) {
@@ -613,6 +629,14 @@ test('AC 12: said once while the player stays, emptied once on leaving, said onc
   assert.deepEqual(said, ['A', '']);
   at(5);
   at(5);
+  assert.deepEqual(said, ['A', '', 'A']);
+});
+
+test('AC 12: the player has left as soon as they are past 6.0 m', () => {
+  const { said, at } = listener([spot('A')]);
+  at(6);
+  at(6.001);
+  at(6);
   assert.deepEqual(said, ['A', '', 'A']);
 });
 

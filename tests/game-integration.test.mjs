@@ -1132,6 +1132,12 @@ WorldDef.boot = (records, opts) => {
   assert.equal(getActivated()?.fromBoot, true);
 });
 
+test('index.html hides Begin until the game is ready', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<div id="overlay" class="booting">/);
+  assert.match(html, /#overlay\.booting #playBtn,[^{}]*\{\s*display: none;/);
+});
+
 test('hub spawn in the sea, shipped: one reload line, one log line naming terrain.spawn, nothing else starts', () => {
   const run = startPage(HUB_IN_THE_SEA);
 
@@ -1154,6 +1160,7 @@ test('built world spawn in the sea, shipped: one log line naming terrain.spawn a
   assert.equal(run.alerts.length, 0);
   assert.equal(run.errors.length, 1, run.errors.join('\n'));
   assert.match(run.errors[0], /"sunlit-ruins": sunlit-ruins terrain\.spawn: .*not dry/);
+  assert.equal(vm.runInContext('hubGates[0].state', run.sandbox), 'comingSoon', 'it counts as not built');
 });
 
 test('built world spawn in the sea, development build: the start throws naming terrain.spawn', () => {
@@ -2780,8 +2787,8 @@ test('a paused frame does not move the player; the first frame after resume does
 });
 
 // Story 066: the hub's gates in the real loop. Top-level consts of game.js are read inside its own context.
-function gateHarness() {
-  const h = loadGameHarness({ hash: '#test' });
+function gateHarness(opts = {}) {
+  const h = loadGameHarness({ hash: '#test', ...opts });
   const { failedWorlds, hubGates, HubGates, camera } = vm.runInContext('({ failedWorlds, hubGates, HubGates, camera })', h.sandbox);
   let t = 1000;
   const frame = (sec = 1 / 60) => h.rafQueue[h.rafQueue.length - 1](t += sec * 1000);
@@ -2805,6 +2812,17 @@ test('Story 066: the game loop runs the rest clock and shows the gate, and holds
   assert.ok(Math.abs(rest() - 30) < 1e-6, `held at ${rest()}`);
   for (let i = 0; i < 31; i++) frame(1);
   assert.equal(gate.state, 'comingSoon', 'the rest ends by itself');
+});
+
+test('Story 066: the gate shows the records the start check returned, not the PLACES global', () => {
+  // A world that fails the check is marked not built only in the returned records.
+  const { gate } = gateHarness({ placesCode: PLACES_CODE + `
+const realBoot = WorldDef.boot;
+WorldDef.boot = (records, opts) => {
+  const r = realBoot(records, opts);
+  return { ...r, records: r.records.map((x) => (x.id === 'sunlit-ruins' ? { ...x, built: true, totems: { total: 8 } } : x)) };
+};` });
+  assert.equal(gate.state, 'open');
 });
 
 test('Story 066: the game loop hides the closed door while it stands between the camera and the player', () => {
@@ -3187,6 +3205,13 @@ test('Story 034 start: a gate is measured from the spawn point, not the middle o
 
 test('Story 034 start: a gate in the sea is dropped', () => {
   const run = startPage(PLACES_CODE + '\n' + GATE_IN_THE_SEA);
+
+  assertGateDropped(run, /"sunlit-ruins".*is not dry ground/);
+});
+
+test('Story 034 start: a gate on snow is dropped, however high it stands', () => {
+  // With the hub anchored here the spawn is on grass and the gate on snow, 12.8 m up.
+  const run = startPage(PLACES_CODE + '\nPLACES[0].terrain.anchor = { x: -100, z: -70 };');
 
   assertGateDropped(run, /"sunlit-ruins".*is not dry ground/);
 });
