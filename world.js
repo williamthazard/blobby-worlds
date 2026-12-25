@@ -24,6 +24,8 @@ const WATER_Y = 0;
 const CHUNK = 32;
 let VIEW_RADIUS = 3; // streamed chunk radius: 3 (7x7) on High/Balanced, 1 (3x3) on Fast
 const DAY_SKY_MAX_LIT = 8;
+// The address ends in #island: the whole game starts on the island (story 132).
+const ON_ISLAND = typeof location !== 'undefined' && location.hash === '#island';
 
 const HALF_CHUNK = CHUNK * 0.5;
 const CHUNK_STRIDE = 65536;
@@ -2942,7 +2944,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     }
   };
 
-  if (typeof Regions !== 'undefined' && typeof Regions.buildWorldLandmarks === 'function') {
+  if (!ON_ISLAND && typeof Regions !== 'undefined' && typeof Regions.buildWorldLandmarks === 'function') {
     worldLandmarks = Regions.buildWorldLandmarks(
       scene,
       heightAt,

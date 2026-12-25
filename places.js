@@ -222,6 +222,8 @@ const PLACES = [
       landmarks: [
         { id: 'first-stone', x: -4, z: 150, clear: 3.5 },
       ],
+      // the dirt path along the avenue, from behind arrival to the middle
+      trails: [[[0, 174], [0, 0]]],
     },
     totems: { total: 16 },
     mechanic: { verb: 'wake-stone', params: { wake_rise_s: 1.0, beam_slide_s: 0.6 }, introAt: 'first-stone' },

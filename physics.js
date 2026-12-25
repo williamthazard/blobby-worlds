@@ -2065,6 +2065,7 @@ const Physics = (() => {
     );
   }
 
+  /** Eases the camera toward its place behind the player; dt of 1 s puts it there at once. hFn(x, z) is the ground height. */
   function updateCamera(dt, hFn) {
     if (typeof camera === 'undefined' || !camera) return;
 
@@ -2794,6 +2795,8 @@ const Physics = (() => {
     get firstPerson() { return firstPerson; },
     set firstPerson(v) { firstPerson = !!v; },
     get camYaw() { return camYaw; },
+    set camYaw(v) { camYaw = v; },
+    updateCamera,
     get camPitch() { return camPitch; },
     get camDist() { return camDist; },
     init,

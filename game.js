@@ -13,7 +13,10 @@
 
 // Checked before the first land chunk or frame (world-definition rule 11): a broken hub stops the
 // script here. world.js has already made the canvas and landmarks by now; they are never drawn.
-const { records: PLACE_RECORDS, reload: placeReload } = WorldDef.boot(typeof PLACES === 'undefined' ? undefined : PLACES, { dev: location.hash === '#test', checkPlace: validatePlaceTerrain,
+let bootPlaces = typeof PLACES === 'undefined' ? undefined : PLACES;
+// #island gets a copy with the island built, and `dev`, so a fault in its record throws and names the field.
+if (ON_ISLAND && bootPlaces) bootPlaces = bootPlaces.map((r) => (r.id === 'sunlit-ruins' ? { ...r, built: true } : r));
+const { records: PLACE_RECORDS, reload: placeReload } = WorldDef.boot(bootPlaces, { dev: ON_ISLAND || location.hash === '#test', checkPlace: validatePlaceTerrain,
   checkGates: (hub, worlds) => HubGates.validateGates(hub.gates, worlds, hub.terrain.spawn, (x, z) => groundIn(hub.terrain, x, z).dry) });
 if (placeReload) {
   document.getElementById('bootNote').remove(); // only a finished boot would hide it
@@ -25,13 +28,16 @@ if (placeReload) {
   throw new Error('game.js stopped: the game could not load.');
 }
 // The hub's buildings are solid only while it is the active place.
-activatePlace(PLACE_RECORDS.find((r) => r.kind === 'hub').terrain);
+const startPlace = PLACE_RECORDS.find((r) => (ON_ISLAND ? r.id === 'sunlit-ruins' : r.kind === 'hub'));
+activatePlace(startPlace.terrain);
+// The whole island is one region. Its id is the one the music and the Gloom kinds already use.
+const islandRegion = ON_ISLAND ? Object.freeze({ id: 'sunlitRuins', name: startPlace.name, subtitle: startPlace.subtitle }) : null;
 
 // The hub's gates, built before the boot warm so every look is compiled before play.
 const failedWorlds = new Set(); // story 051 replaces it
 const carriedTotems = {}; // no live totems yet
-const hubCtx = { place: 'hub', phase: '', paused: false, loading: false, contextLost: false, dead: false, hidden: false, covered: false, failedWorlds };
-const hubGates = HubGates.buildGates(scene, PLACE_RECORDS, heightAt, Textures.sets, Shaders.createGlowSprite);
+const hubCtx = { place: ON_ISLAND ? startPlace.id : 'hub', phase: '', paused: false, loading: false, contextLost: false, dead: false, hidden: false, covered: false, failedWorlds };
+const hubGates = ON_ISLAND ? [] : HubGates.buildGates(scene, PLACE_RECORDS, heightAt, Textures.sets, Shaders.createGlowSprite);
 HubGates.showGates(hubGates, PLACE_RECORDS, carriedTotems, failedWorlds);
 const gateInfo = document.getElementById('gateInfo');
 const sayGate = (words) => { gateInfo.textContent = words; };
@@ -765,7 +771,10 @@ if (typeof CharacterRig !== 'undefined' && CharacterRig && typeof CharacterRig.a
 scene.add(player);
 
 let home = null;
-if (typeof Regions !== 'undefined' && Regions && typeof Regions.getElevationMod === 'function') {
+if (ON_ISLAND) {
+  const { x, z } = startPlace.terrain.spawn;
+  home = { x, z, h: heightAt(x, z) };
+} else if (typeof Regions !== 'undefined' && Regions && typeof Regions.getElevationMod === 'function') {
   // Seat spawn & respawn cleanly ON TOP OF the Star Sanctuary stone compass dais (topY = heightAt(0,0) + 0.10)!
   home = { x: 0, z: 2.5, h: Math.max(heightAt(0, 2.5), heightAt(0, 0) + 0.10) };
 } else {
@@ -783,6 +792,11 @@ P.x = home.x;
 P.y = home.h;
 P.z = home.z;
 player.position.set(P.x, P.y, P.z);
+if (ON_ISLAND) {
+  // Face the middle, with the camera already in place: from the origin it would swoop 166 m, starting underground.
+  P.facing = player.rotation.y = Physics.camYaw = Math.atan2(0 - P.x, 0 - P.z);
+  Physics.updateCamera(1, heightAt); // one second in one step: every easing lands on its target
+}
 
 const wish = { mesh: Models.makeWish(), t: 0, species: WISH_SPECIES, phys: null };
 wish.mesh.position.set(P.x - 1.2, P.y + 1.5, P.z - 1.2);
@@ -1693,6 +1707,7 @@ function updateCombatVfx(dt) {
 
 const heartsHudEl = document.getElementById('heartsHud');
 const deathOverlayEl = document.getElementById('deathOverlay');
+if (ON_ISLAND) document.getElementById('deathLine').textContent = 'Wish guides you back to safety…';
 const aimReticleEl = document.getElementById('aimReticle');
 let aimPulseTimer = null;
 
@@ -1827,7 +1842,7 @@ function respawnPlayer() {
   toast(
     followers.length > 0
       ? 'Wish guided you back to safety — your friends rallied to your side!'
-      : 'Wish guided you back to the Star Sanctuary.',
+      : ON_ISLAND ? 'Wish guided you back to safety.' : 'Wish guided you back to the Star Sanctuary.',
     3000
   );
 }
@@ -2068,9 +2083,10 @@ function spawnGloom(tierOverride) {
       const threat = typeof Enemies.computeThreatLevel === 'function'
         ? Enemies.computeThreatLevel(followers.length, lit, dist)
         : 0;
-      const regionId = (typeof Regions !== 'undefined' && Regions && typeof Regions.regionAt === 'function')
-        ? Regions.regionAt(spot.x, spot.z).id
-        : null;
+      const regionId = islandRegion ? islandRegion.id
+        : (typeof Regions !== 'undefined' && Regions && typeof Regions.regionAt === 'function')
+          ? Regions.regionAt(spot.x, spot.z).id
+          : null;
       tierDef = typeof Enemies.pickEnemyTier === 'function'
         ? Enemies.pickEnemyTier(threat, Math.random, { regionId, existingGlooms: glooms })
         : Enemies.TIERS.classic;
@@ -2813,7 +2829,7 @@ const _animalCtx = {
   WATER_Y,
 };
 
-let underwaterEnemiesInit = false;
+let underwaterEnemiesInit = ON_ISLAND; // the underwater Gloom belong to today's map: none on the island
 
 const _enemyCtx = {
   scene,
@@ -3440,7 +3456,7 @@ let totemCooldownT = 0;
 let parkedTotemLight = null;
 
 function spawnTotem() {
-  if (totem || lit >= DAY_SKY_MAX_LIT) return;
+  if (ON_ISLAND || totem || lit >= DAY_SKY_MAX_LIT) return; // the island has no totems yet
   let spot = null;
   let routeStep = null;
   if (typeof Regions !== 'undefined' && Regions && Array.isArray(Regions.TOTEM_ROUTE) && Regions.TOTEM_ROUTE[lit]) {
@@ -3662,9 +3678,9 @@ function lightTotem() {
 
 // ---------- 7b. Regions, Tidecaller's Pearl Relic, Secret Shrines, Sea Wildlife & Ambient Motes ----------
 
-let currentRegion = (typeof Regions !== 'undefined' && Regions && Regions.regionAt)
+let currentRegion = islandRegion || ((typeof Regions !== 'undefined' && Regions && Regions.regionAt)
   ? Regions.regionAt(P.x, P.z)
-  : { id: 'sanctuary', name: 'Star Sanctuary', subtitle: '' };
+  : { id: 'sanctuary', name: 'Star Sanctuary', subtitle: '' });
 let regionBannerTimer = null;
 // Story 009: the music follows the player's region only after they have stayed in it this long,
 // so walking a border or cutting a corner does not flip it; the wilds keep the current theme.
@@ -3682,6 +3698,10 @@ const regionBannerTitleEl = document.getElementById('regionBannerTitle');
 const regionBannerSubEl = document.getElementById('regionBannerSub');
 const secretCountEl = document.getElementById('secretCount');
 const relicBadgeEl = document.getElementById('relicBadge');
+if (islandRegion) { // index.html starts with the hub's words
+  regionPillEl.textContent = regionBannerTitleEl.textContent = islandRegion.name;
+  regionBannerSubEl.textContent = islandRegion.subtitle;
+}
 
 function showRegionBanner(reg) {
   if (!reg) return;
@@ -3725,6 +3745,7 @@ function claimBreathRelic() {
 // Graceful aquatic wildlife patrolling the Sunken Underwater City arches & bay
 const aquaticCritters = [];
 function initAquaticCritters() {
+  if (ON_ISLAND) return; // their spots are in today's sunken city
   if (typeof Animals !== 'undefined' && Animals && typeof Animals.initAquatic === 'function') {
     Animals.initAquatic(aquaticCritters, _animalCtx);
     return;
@@ -3768,7 +3789,7 @@ function updateRegionsAndDiscovery(dt, nowTime) {
 
     // 1. Region transition detection, atmospheric title banner & seamless on-key regional soundtrack!
     if (typeof Regions.regionAt === 'function') {
-      const reg = Regions.regionAt(P.x, P.z);
+      const reg = islandRegion || Regions.regionAt(P.x, P.z);
       if (reg && (!currentRegion || reg.id !== currentRegion.id)) {
         currentRegion = reg;
         showRegionBanner(reg);
@@ -3882,7 +3903,7 @@ let questStage = 0;
 let quest = null;
 
 function makeQuest() {
-  const pattern = lit >= DAY_SKY_MAX_LIT
+  const pattern = ON_ISLAND || lit >= DAY_SKY_MAX_LIT // no totem to carry stars to on the island
     ? ['stars', 'rescue', 'befriend', 'bop']
     : ['stars', 'rescue', 'befriend', 'bop', 'totem'];
   const kind = pattern[questStage % pattern.length];

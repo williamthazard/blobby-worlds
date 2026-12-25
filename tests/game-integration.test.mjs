@@ -920,6 +920,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
         createCloudMaterial: () => new THREE.ShaderMaterial({ uniforms: {} }),
       },
       WATER_Y: 0,
+      ON_ISLAND: false,
       DAY_SKY_MAX_LIT: 8,
       heightAt: () => 2.0,
       validatePlaceTerrain: LAND.check,
@@ -979,7 +980,8 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
     ];
 
   try {
-    vm.runInNewContext(chunksToRun.join('\n'), sandbox);
+    // A vm global is looked up through the sandbox object each time; a const is not, and the texture noise uses Math millions of times.
+    vm.runInNewContext('const Math = globalThis.Math;\n' + chunksToRun.join('\n'), sandbox);
   } catch (stop) {
     if (!expectStop) throw stop;
     return { doc, rafQueue, stop };
@@ -2691,7 +2693,7 @@ test('lighting a totem keeps the point-light count constant, so no shader recomp
   assert.ok(before > 0, 'the totem carries a point light');
 
   dbg.lightTotem();
-  assert.equal(dbg.getTotem(), null);
+  assert.ok(dbg.getTotem() === null, 'the lit totem is gone'); // assert.equal would print the whole scene on a failure
   assert.equal(pointLights(), before, 'removing the lit totem must not change the light count');
 
   for (let i = 1; i <= 30; i++) rafQueue[rafQueue.length - 1](1000 + i * 16);
@@ -3010,7 +3012,7 @@ test('booting compiles every distinct object behind the title, one new shader pe
   // Act 1: the first title frame makes the warm creatures; their models settle
   frame();
   assert.ok(rigs().length > 0, 'one hidden creature of every kind is built while booting');
-  assert.equal(dbg.getTotem(), null, 'nothing is compiled before the models settle');
+  assert.ok(dbg.getTotem() === null, 'nothing is compiled before the models settle');
   for (const r of rigs()) r.ready = true;
   frame();
 
@@ -3039,7 +3041,7 @@ test('booting compiles every distinct object behind the title, one new shader pe
   // Act 3: Begin keeps the totem and does not add a second first constellation
   const totem = dbg.getTotem();
   doc.getElementById('playBtn').click();
-  assert.equal(dbg.getTotem(), totem);
+  assert.ok(dbg.getTotem() === totem, 'the same totem');
   assert.equal(constellations, 1);
 });
 
@@ -3105,7 +3107,7 @@ test('booting ends when a model never loads: after the load limit the warm runs 
 
   // Assert: still waiting for the models
   assert.ok(overlay.classList.contains('booting'), 'Booting waits for models inside the load limit');
-  assert.equal(dbg.getTotem(), null);
+  assert.ok(dbg.getTotem() === null, 'no totem yet');
 
   // Act 2: past the limit
   for (let i = 0; i < 600 && overlay.classList.contains('booting'); i++) frame();
@@ -3267,4 +3269,265 @@ test('Story 034 AC19: the player holding W from spawn is inside every shipped ri
 
     assert.ok(reached, `${gate.world}: stopped at ${P.x.toFixed(2)}, ${P.z.toFixed(2)}`);
   }
+});
+
+// ---- Story 132: the address ending in #island starts the game on the island ----
+
+// The whole game at `hash`. play() clicks Begin; frame(n) runs n frames at 60 a second; `get` reads a game global;
+// `errors` collects what the game prints with console.error.
+function boot132(hash = '#island') {
+  const errors = [];
+  const run = loadGameHarness({ fullWorld: true, hash, errors });
+  const get = (code) => vm.runInContext(code, run.sandbox);
+  let t = 1000;
+  const frame = (n = 1) => {
+    for (let i = 0; i < n; i++) {
+      run.dbg.P.hurtInvulnT = 9; // no Gloom may interrupt a test
+      run.rafQueue[run.rafQueue.length - 1](t += 1000 / 60);
+    }
+  };
+  const play = () => run.doc.getElementById('playBtn').click();
+  const text = (id) => run.doc.getElementById(id).textContent;
+  return { ...run, get, frame, play, text, errors };
+}
+
+const shapeKey132 = (c) => `${c.x},${c.z},${c.r}`;
+const near132 = (run, x, z, radius) => [...run.dbg.getNearbyColliders(x, z, radius, [])].map(shapeKey132);
+
+// Every collider of chunk (cx, cz), built afresh.
+function chunk132(run, cx, cz) {
+  const { chunks, chunkKey, updateChunks } = run.get('({ chunks, chunkKey, updateChunks })');
+  chunks.clear();
+  updateChunks(cx * 32, cz * 32);
+  return chunks.get(chunkKey(cx, cz)).colliders;
+}
+
+// A palm trunk is the one scatter shape 8.4 m tall for every 0.4 m of radius.
+const isPalm132 = (run, c) => !c.standable && Math.abs((c.topY - run.dbg.heightAt(c.x, c.z)) / c.r - 21) < 1e-6;
+
+test('Story 132 AC1: #island starts the player at (0, 166) on the ground, player and camera facing the middle', () => {
+  const run = boot132();
+  const { P, Physics, camera, player } = run.dbg;
+
+  assert.deepEqual([P.x, P.z], [0, 166]);
+  assert.equal(run.dbg.heightAt(0, 166), 4.5, 'the island is the active land');
+  assert.equal(P.y, 4.5);
+  const toMiddle = Math.atan2(0 - P.x, 0 - P.z);
+  assert.equal(P.facing, toMiddle);
+  assert.equal(Physics.camYaw, toMiddle);
+  assert.equal(player.rotation.y, toMiddle);
+
+  // already in place before the first frame: behind the player on the sea side, above the ground
+  const eye = { x: camera.position.x, y: camera.position.y, z: camera.position.z };
+  assert.ok(eye.z > P.z + 9 && eye.z < P.z + 12 && Math.abs(eye.x) < 0.01, `camera at ${eye.x}, ${eye.z}`);
+  assert.ok(eye.y > run.dbg.heightAt(eye.x, eye.z) + 0.5, `camera height ${eye.y}`);
+
+  run.play();
+  run.frame(30);
+  const c = camera.position;
+  assert.ok(Math.hypot(c.x - eye.x, c.y - eye.y, c.z - eye.z) < 1, 'no swoop');
+});
+
+test('Story 132 AC1: the player walks from arrival and swims off the south shore', () => {
+  const run = boot132();
+  const { P, Physics } = run.dbg;
+  run.play();
+  run.frame();
+  Physics.firstPerson = true;
+  P.facing = 0; // out to sea
+  Physics.keys.KeyW = true;
+
+  run.frame(120);
+  assert.ok(P.z > 172 && !P.swimming, `walking: z ${P.z}`);
+  run.frame(600);
+  assert.ok(P.swimming && P.z > 200, `swimming: z ${P.z}, ${P.swimming}`);
+  assert.deepEqual(run.errors, []);
+});
+
+test('Story 132 AC2: no hub meshes, hub shapes, gates or gate words on the island', () => {
+  const hubShapes = new Set(near132(boot132(''), 0, 0, 200));
+  assert.equal(hubShapes.size, 90);
+
+  const run = boot132();
+  // not assert.equal: a failure would print the whole scene and fill the memory
+  assert.ok(run.dbg.worldLandmarks === null, "today's landmarks were built");
+  assert.equal(run.get('hubGates.length'), 0);
+  assert.equal(run.get('hubCtx.place'), 'sunlit-ruins', 'the gates\' clock stands still away from the hub');
+  run.play();
+  for (const [x, z] of [[0, 0], [50, -6], [-14, 94], [26.6, 2.3]]) {
+    assert.deepEqual(near132(run, x, z, 40).filter((k) => hubShapes.has(k)), [], `hub shapes near ${x}, ${z}`);
+    run.dbg.P.x = x;
+    run.dbg.P.z = z;
+    run.frame(3);
+    assert.equal(run.text('gateInfo'), '');
+  }
+});
+
+test('Story 132 AC2: no totem, secrets, sea creatures or underwater Gloom on the island', () => {
+  const run = boot132();
+  run.get('globalThis.sea = 0; Enemies.initUnderwaterEnemies = () => { sea++; };');
+  run.play();
+  run.frame(120); // past arrival, where z > 40 starts the underwater Gloom in the hub
+  run.dbg.initUnderwaterEnemies();
+
+  assert.equal(run.get('sea'), 0);
+  assert.ok(run.dbg.getTotem() === null, 'a totem stands on the island');
+  assert.equal(near132(run, 0, 0, 400).filter((k) => k.endsWith(',1.15')).length, 0, 'no totem collider');
+  assert.equal(run.dbg.aquaticCritters.length, 0);
+  for (const { x, z } of run.get('Regions.SECRETS')) { // stand where each of today's secrets is
+    Object.assign(run.dbg.P, { x, z, y: run.dbg.heightAt(x, z) });
+    run.frame();
+  }
+  assert.equal(run.dbg.getSecretsFound(), 0);
+});
+
+test('Story 132 AC2: the island is one region, "Sunlit Ruins", from the first frame to far out at sea', () => {
+  const run = boot132();
+  run.get('globalThis.asked = 0; globalThis.songs = []; Regions.regionAt = () => { asked++; return { id: "wilds", name: "Wilds" }; };'
+    + ' const set = Sound.setRegion; Sound.setRegion = (id) => { songs.push(id); return set.call(Sound, id); };');
+  const island = run.dbg.getCurrentRegion();
+  assert.deepEqual({ ...island }, { id: 'sunlitRuins', name: 'Sunlit Ruins', subtitle: 'Meadow Colonnades & Sun-Dial Obelisk' });
+  assert.equal(run.text('regionPill'), 'Sunlit Ruins');
+  assert.equal(run.text('regionBannerTitle'), 'Sunlit Ruins');
+  assert.equal(run.text('regionBannerSub'), 'Meadow Colonnades & Sun-Dial Obelisk');
+
+  run.play();
+  assert.equal(run.get('songs[0]'), 'sunlitRuins');
+  // arrival, the middle, four shores, out at sea
+  for (const [x, z] of [[0, 166], [0, 0], [0, 200], [0, -200], [200, 0], [-200, 0], [260, 260]]) {
+    run.dbg.P.x = x;
+    run.dbg.P.z = z;
+    run.frame(2);
+    assert.equal(run.dbg.getCurrentRegion(), island, `${x}, ${z}`);
+  }
+  assert.equal(run.text('regionPill'), 'Sunlit Ruins');
+  assert.equal(run.get('asked'), 0, "today's map is never asked");
+});
+
+test('Story 132 AC2: Gloom kinds on the island are picked for sunlitRuins, without asking today\'s map', () => {
+  const run = boot132();
+  run.get('globalThis.ids = []; globalThis.asked = 0; Regions.regionAt = () => { asked++; return { id: "wilds" }; };'
+    + ' const pick = Enemies.pickEnemyTier; Enemies.pickEnemyTier = (t, r, o) => { ids.push(o.regionId); return pick(t, r, o); };');
+  run.play();
+  run.dbg.spawnGloom();
+
+  const ids = [...run.get('ids')];
+  assert.ok(ids.length > 0);
+  assert.deepEqual([...new Set(ids)], ['sunlitRuins']);
+  assert.equal(run.get('asked'), 0);
+});
+
+test('Story 132 AC2: Wish never asks for a totem on the island and keeps giving tasks', () => {
+  const tasks = (hash) => {
+    const run = boot132(hash);
+    run.play();
+    const seen = [];
+    for (let i = 0; i < 12; i++) {
+      seen.push(run.get('quest.type'));
+      run.get('for (let q = quest; quest === q;) questEvent(q.type);');
+    }
+    return seen;
+  };
+
+  const island = tasks('#island');
+  assert.ok(!island.includes('totem'), island.join());
+  assert.equal(island[4], 'stars', 'the fifth task starts the round again');
+  assert.equal(tasks('')[4], 'totem', 'the hub still asks');
+});
+
+test('Story 132 AC2: losing all hearts names no other place and returns the player to (0, 166)', () => {
+  const run = boot132();
+  const { P } = run.dbg;
+  run.play();
+  P.x = 30;
+  P.z = 40;
+  run.dbg.respawnPlayer();
+
+  assert.equal(run.text('deathLine'), 'Wish guides you back to safety…');
+  assert.equal(run.text('toast'), 'Wish guided you back to safety.');
+  assert.deepEqual([P.x, P.z], [0, 166]);
+  run.dbg.addFollower(P.x + 1, P.y, P.z, null, run.dbg.LAND[0]);
+  run.dbg.respawnPlayer();
+  assert.equal(run.text('toast'), 'Wish guided you back to safety — your friends rallied to your side!');
+
+  const hub = boot132('');
+  hub.play();
+  hub.dbg.respawnPlayer();
+  assert.equal(hub.text('toast'), 'Wish guided you back to the Star Sanctuary.');
+  assert.equal(hub.text('deathLine'), '', 'the hub leaves index.html\'s line alone');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<p id="deathLine">Wish guides you back to the Star Sanctuary&hellip;<\/p>/);
+});
+
+test('Story 132 AC4: a dirt path runs along the avenue and no tree or rock stands on it', () => {
+  const run = boot132();
+  const trail = run.get('trailWeightAt');
+  for (const z of [166, 90, 10]) assert.equal(trail(0, z), 1, `z ${z}`);
+  assert.equal(trail(10, 90), 0);
+  for (let x = -200; x <= 200; x += 5) {
+    for (let z = -200; z <= 200; z += 5) {
+      if (Math.abs(x) > 5) assert.equal(trail(x, z), 0, `the avenue is the only path: ${x}, ${z}`);
+    }
+  }
+
+  let seen = 0;
+  for (let cz = 0; cz <= 5; cz++) {
+    for (const c of chunk132(run, 0, cz)) {
+      seen++;
+      if (c.z >= 10 && c.z <= 174) assert.ok(Math.abs(c.x) > 2.9, `on the path at ${c.x}, ${c.z}`);
+    }
+  }
+  assert.ok(seen > 0, 'trees and rocks do grow beside the avenue');
+});
+
+test('Story 132 AC2: no palm grows anywhere on the island', () => {
+  const hub = boot132('');
+  assert.ok(chunk132(hub, -2, 0).some((c) => isPalm132(hub, c)), 'the check finds the hub\'s oasis palms');
+
+  const run = boot132();
+  let shapes = 0;
+  for (let cx = -7; cx <= 7; cx++) {
+    for (let cz = -7; cz <= 7; cz++) {
+      for (const c of chunk132(run, cx, cz)) {
+        shapes++;
+        assert.ok(!isPalm132(run, c), `palm at ${c.x}, ${c.z}`);
+      }
+    }
+  }
+  assert.ok(shapes > 100);
+});
+
+test('Story 132 AC3: any other address starts the hub as before, with the shipped record unbuilt', () => {
+  for (const hash of ['', '#islands']) {
+    const run = boot132(hash);
+    assert.deepEqual([run.dbg.P.x, run.dbg.P.z], [0, 2.5], hash);
+    assert.deepEqual([run.dbg.P.facing, run.dbg.Physics.camYaw], [0, 0], 'player and camera as before');
+    assert.equal(run.dbg.aquaticCritters.length, 16);
+    run.get('globalThis.sea = 0; Enemies.initUnderwaterEnemies = () => { sea++; };');
+    run.dbg.initUnderwaterEnemies();
+    assert.equal(run.get('sea'), 1, 'the underwater Gloom still come');
+    assert.equal(near132(run, 0, 0, 200).length, 90);
+    assert.equal(run.get('hubGates.length'), 1);
+    assert.equal(run.get('hubCtx.place'), 'hub');
+    assert.equal(run.get('PLACES[1].built'), false);
+    run.play();
+    assert.ok(run.dbg.getTotem());
+    let lights = 0;
+    run.scene.traverse((o) => { if (o.isPointLight) lights++; });
+    assert.equal(lights, 3, 'point lights as before the story');
+  }
+  assert.equal(boot132().get('PLACES[1].built'), false, '#island builds a copy');
+  assert.doesNotMatch(fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8'), /#island/);
+});
+
+test('Story 132 AC3: a fault in the island\'s record stops #island naming the field, and not the normal game', () => {
+  const inTheSea = PLACES_CODE + '\nPLACES[1].terrain.spawn = { x: 0, z: 400 };';
+
+  const island = startPage(inTheSea, { hash: '#island', fullWorld: true });
+  assert.match(island.stop.message, /sunlit-ruins.*terrain\.spawn/);
+  assert.equal(island.rafQueue.length, 0);
+
+  const normal = startPage(inTheSea, { fullWorld: true });
+  assert.equal(normal.stop, undefined);
+  assert.ok(normal.rafQueue.length > 0);
 });
