@@ -8,6 +8,7 @@
 //   climateAt, surfaceAt, terrainColor, activatePlace, deactivatePlace,
 //   registerGenerator (test-only), groundIn, validatePlaceTerrain,
 //   MAX_CANOPY_R, getNearbyColliders, setTotemCollider, clearTotemCollider,
+//   setColliderGroup,
 //   scene, camera, renderer, sun, hemiLight,
 //   updateChunks, setQuality, getQuality,
 //   setSkyProgress, updateEnvironment,
@@ -109,6 +110,7 @@ function heightAt(x, z) {
  * Makes `place` the active place. `place` is a terrain block: {generator: id, anchor?: {x, z}, params?: {},
  * landmarks?: [{x, z, colliders?}]}. A missing anchor is {0, 0}; missing params are {}. The landmarks'
  * solid shapes are evaluated now, on the new land; `place` is not written to. Returns nothing.
+ * A collider may name a `group` and say whether it starts `on` (default true); see setColliderGroup.
  * Throws if `generator` is not a registry id; the active place is left unchanged. Validation of the
  * rest of the record is Stories 026 and 029, so a broken landmark must not reach this call.
  * Example: activatePlace({ generator: 'archipelago-v1',
@@ -130,10 +132,28 @@ function activatePlace(place) {
       const x = l.x + c.dx;
       const z = l.z + c.dz;
       const topY = c.topY !== undefined ? c.topY : c.top + (c.base === 'own' ? heightAt(x, z) : heightAt(l.x, l.z));
-      shapes.push({ x, z, r: c.r, topY, standable: !!c.standable, pad: !!c.pad });
+      const shape = { x, z, r: c.r, topY, standable: !!c.standable, pad: !!c.pad };
+      if (c.group !== undefined) { // an ungrouped shape gets no extra keys
+        shape.group = c.group;
+        shape.on = c.on !== false;
+      }
+      shapes.push(shape);
     }
   }
   _landmarkShapes = shapes;
+}
+
+/**
+ * Switches every solid shape of `group` in the active place on or off. A shape that is off is left out of
+ * getNearbyColliders until it is switched on or the place is activated again. A shape with no group is never
+ * switched, and a group the place does not have changes nothing. Allocates nothing. Returns nothing.
+ * Example: setColliderGroup('road-3', false)
+ */
+function setColliderGroup(group, on) {
+  for (let i = 0; i < _landmarkShapes.length; i++) {
+    const c = _landmarkShapes[i];
+    if (c.on !== undefined && c.group === group) c.on = !!on;
+  }
 }
 
 /**
@@ -291,7 +311,23 @@ const validatePlaceTerrain = (() => {
     }
   }
 
-  function checkCollider(c, at, bad) {
+  // `starts`: group name -> how its first shape starts (null once a difference was reported). A Map, so
+  // that a name such as "__proto__" is only a name.
+  function checkGroup(c, at, starts, bad) {
+    const { group, on } = c, named = typeof group === 'string' && group !== '';
+    if (group !== undefined && !named) bad(at + '.group', at + '.group must be a non-empty string, found ' + show(group));
+    if (on !== undefined && typeof on !== 'boolean') return bad(at + '.on', at + '.on must be true or false, found ' + show(on));
+    if (group === undefined && on !== undefined) bad(at + '.on', at + '.on needs a group');
+    if (!named) return;
+    const start = on !== false, first = starts.get(group);
+    if (first === undefined) starts.set(group, start);
+    else if (first !== null && first !== start) {
+      starts.set(group, null);
+      bad(at + '.on', at + '.on must be ' + first + ' like the first shape of group ' + show(group));
+    }
+  }
+
+  function checkCollider(c, at, starts, bad) {
     if (!isObj(c)) return bad(at, at + ' must be an object');
     if (!(fin(c.r) && c.r > 0)) bad(at + '.r', at + '.r must be a finite number above 0, found ' + show(c.r));
     for (const k of ['dx', 'dz']) if (!fin(c[k])) bad(at + '.' + k, at + '.' + k + ' must be finite, found ' + show(c[k]));
@@ -306,11 +342,12 @@ const validatePlaceTerrain = (() => {
       bad(at + '.base', at + '.base must be "landmark" or "own", found ' + show(c.base));
     }
     if (c.pad && c.standable !== true) bad(at + '.pad', at + '.pad needs standable to be true');
+    checkGroup(c, at, starts, bad);
   }
 
   // Returns the set of usable landmark ids (for introAt).
   function checkLandmarks(list, bad) {
-    const ids = new Set(), dup = new Set();
+    const ids = new Set(), dup = new Set(), starts = new Map();
     if (list === undefined) return ids;
     if (!Array.isArray(list)) { bad('terrain.landmarks', 'terrain.landmarks must be a list'); return ids; }
     list.forEach((l, i) => {
@@ -324,7 +361,7 @@ const validatePlaceTerrain = (() => {
       if (!(fin(l.clear) && l.clear > 0)) bad(id + ' clear', id + ' clear must be a finite number above 0, found ' + show(l.clear));
       if (l.colliders === undefined) return;
       if (!Array.isArray(l.colliders)) return bad(id + ' colliders', id + ' colliders must be a list');
-      l.colliders.forEach((c, j) => checkCollider(c, id + ' colliders[' + j + ']', bad));
+      l.colliders.forEach((c, j) => checkCollider(c, id + ' colliders[' + j + ']', starts, bad));
     });
     return ids;
   }
@@ -390,8 +427,8 @@ function clearTotemCollider() {
 
 /**
  * Every solid shape whose circle overlaps or touches the circle (x, z, radius): built chunks' scatter,
- * the totem, then the active place's landmark shapes, which do not depend on chunks. Empties, fills and
- * returns `out` (a new array if omitted). Records are shared: treat them as read-only.
+ * the totem, then the active place's landmark shapes, which do not depend on chunks. Skips a shape whose group
+ * is off. Empties, fills and returns `out` (a new array if omitted). Records are shared: treat them as read-only.
  * Example: getNearbyColliders(P.x, P.z, 1.2, buf)
  */
 function getNearbyColliders(x, z, radius, out) {
@@ -431,6 +468,7 @@ function getNearbyColliders(x, z, radius, out) {
 
   for (let i = 0; i < _landmarkShapes.length; i++) {
     const c = _landmarkShapes[i];
+    if (c.on === false) continue;
     const dx = c.x - x;
     const dz = c.z - z;
     const limit = radius + c.r;

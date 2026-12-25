@@ -16,7 +16,7 @@ function loadMath(withRegions) {
   if (withRegions) code = fs.readFileSync(REGIONS_URL, 'utf8') + '\n' + code;
   const sandbox = { Math, Map, Set, Array, Float32Array, Uint16Array, console, __WORLD_MATH_ONLY__: true };
   vm.runInNewContext(
-    code + '\nthis.__W = { heightAt, climateAt, surfaceAt, terrainNormalAt, getNearbyColliders, setTotemCollider, validatePlaceTerrain, groundIn, ' + NEW_API + ' };',
+    code + '\nthis.__W = { heightAt, climateAt, surfaceAt, terrainNormalAt, getNearbyColliders, setTotemCollider, validatePlaceTerrain, groundIn, setColliderGroup,' + NEW_API + ' };',
     sandbox
   );
   return sandbox.__W;
@@ -981,4 +981,167 @@ test('Story 034: groundIn puts the active place and its shapes back, also when t
   check();
   assert.throws(() => W.groundIn({ generator: 'broken' }, 0, 0), /boom/);
   check();
+});
+
+// ---------- Story 133: solid shapes switch on and off by group (GDD world-terrain, Core Rule 5) ----------
+
+// One shape per entry, told apart by its x: extra = {group, on}.
+const post = (x, extra = {}) => ({ dx: x, dz: 0, r: 1, topY: 5, ...extra });
+const groupPlace = (colliders) => ({ generator: 'archipelago-v1', landmarks: [{ id: 'a', x: 0, z: 0, clear: 1, colliders }] });
+const MIXED = () => groupPlace([post(1), post(2, { group: 'a' }), post(3, { group: 'b' }), post(4, { group: 'a', on: true }), post(5)]);
+const found = (W) => [...W.getNearbyColliders(0, 0, 1000, [])];
+const xs = (W) => found(W).map((c) => c.x);
+
+test('Story 133 Rule 5: switching group a off hides exactly its shapes, and on again brings back the same records in order', () => {
+  const W = loadMath(false);
+  W.activatePlace(MIXED());
+  const start = found(W);
+  const answers = JSON.stringify(start);
+
+  W.setColliderGroup('a', false);
+  assert.deepEqual(xs(W), [1, 3, 5]);
+
+  W.setColliderGroup('a', true);
+  const after = found(W);
+  assert.equal(after.length, start.length);
+  after.forEach((c, i) => assert.equal(c, start[i]));
+  assert.equal(JSON.stringify(after), answers);
+});
+
+test('Story 133 Rule 5: a group whose data starts it off is off as soon as the place is active', () => {
+  const W = loadMath(false);
+  W.activatePlace(groupPlace([post(1), post(2, { group: 'a', on: false }), post(3, { group: 'a', on: false })]));
+  assert.deepEqual(xs(W), [1]);
+  W.setColliderGroup('a', true);
+  assert.deepEqual(xs(W), [1, 2, 3]);
+});
+
+test('Story 133 Rule 5: leaving and entering again puts every group back to its starting state', () => {
+  const W = loadMath(false);
+  const place = groupPlace([post(1, { group: 'a' }), post(2, { group: 'b', on: false })]);
+  const leaves = [() => W.deactivatePlace(), () => W.activatePlace(MIXED()), () => {}]; // the last one starts the same place again in place
+  for (const leave of leaves) {
+    W.activatePlace(place);
+    W.setColliderGroup('a', false);
+    W.setColliderGroup('b', true);
+    leave();
+    W.activatePlace(place);
+    assert.deepEqual(xs(W), [1]);
+  }
+});
+
+test('Story 133 Rule 5: switching a group off twice, then two groups one after the other, hides just those', () => {
+  const W = loadMath(false);
+  W.activatePlace(MIXED());
+  W.setColliderGroup('a', false);
+  W.setColliderGroup('a', false);
+  assert.deepEqual(xs(W), [1, 3, 5]);
+  W.setColliderGroup('b', false);
+  assert.deepEqual(xs(W), [1, 5]);
+  W.setColliderGroup('a', true);
+  W.setColliderGroup('b', true);
+  assert.deepEqual(xs(W), [1, 2, 3, 4, 5]);
+  W.setColliderGroup('a', undefined); // counts as off, and the group can still be switched back on
+  assert.deepEqual(xs(W), [1, 3, 5]);
+  W.setColliderGroup('a', true);
+  assert.deepEqual(xs(W), [1, 2, 3, 4, 5]);
+});
+
+test('Story 133: switching a group the place does not have changes nothing and does not throw', () => {
+  const W = loadMath(false);
+  W.setColliderGroup('a', false); // no place
+  W.activatePlace(MIXED());
+  const before = JSON.stringify(found(W));
+  for (const name of ['nope', '__proto__', undefined]) W.setColliderGroup(name, false);
+  assert.equal(JSON.stringify(found(W)), before);
+});
+
+test('Story 133: a shape with no group has exactly the fields it has today', () => {
+  const W = loadMath(false);
+  W.activatePlace(MIXED());
+  W.setColliderGroup('a', false);
+  assert.deepEqual(Object.keys(found(W)[0]), ['x', 'z', 'r', 'topY', 'standable', 'pad']);
+});
+
+test('Story 133 totems: one on the grass and two on ledges each answer with their own topY, and all three in one query', () => {
+  const W = loadMath(false);
+  W.registerGenerator('flat', flatLand(3));
+  const totem = (dx, height) => ({ dx, dz: 0, r: 0.9, standable: true, ...height });
+  W.activatePlace({ generator: 'flat', landmarks: [{ id: 't', x: 0, z: 0, clear: 1, colliders: [totem(0, { top: 3.6 }), totem(10, { topY: 10.7 }), totem(20, { topY: 13.5 })] }] });
+  const tops = (x, radius) => [...W.getNearbyColliders(x, 0, radius, [])].map((c) => c.topY);
+  assert.deepEqual([tops(0, 1), tops(10, 1), tops(20, 1)], [[3 + 3.6], [10.7], [13.5]]);
+  assert.deepEqual(tops(10, 10), [3 + 3.6, 10.7, 13.5]);
+});
+
+test("Story 133 totems: the hub's single totem slot is unaffected by switching groups", () => {
+  const W = loadMath(false);
+  W.activatePlace(MIXED());
+  W.setTotemCollider(50, 0);
+  const slot = found(W).find((c) => c.x === 50);
+  W.setColliderGroup('a', false);
+  W.setColliderGroup('b', false);
+  assert.ok(found(W).includes(slot));
+  W.setTotemCollider(60, 0);
+  assert.deepEqual(xs(W), [60, 1, 5]);
+});
+
+test('Story 133 boot check: a bad group, a bad on or an on with no group is rejected once, naming the field', () => {
+  const W = loadV();
+  const rows = [
+    [{ group: '' }, 'group'], [{ group: 7 }, 'group'], [{ group: null }, 'group'], [{ group: 7, on: false }, 'group'],
+    [{ group: 'a', on: 'yes' }, 'on'], [{ group: 'a', on: 0 }, 'on'], [{ on: 1 }, 'on'],
+    [{ on: false }, 'on'], [{ on: true }, 'on'],
+  ];
+  for (const [fields, name] of rows) {
+    const field = 'ridge colliders[0].' + name;
+    expectOne(W, withCollider(fields), field, field, JSON.stringify(fields));
+  }
+  // Two shapes with the same bad group are two mistakes, not also a group that starts two ways.
+  const both = rec({ landmarks: [landmark([{ ...goodCollider, group: 7 }, { ...goodCollider, group: 7, on: false }])] });
+  assert.deepEqual([...W.validatePlaceTerrain(both)].map((e) => e.field), ['ridge colliders[0].group', 'ridge colliders[1].group']);
+});
+
+test('Story 133 boot check: shapes of one group that start differently are rejected once, on the first that differs', () => {
+  const W = loadV();
+  const a = (on) => ({ ...goodCollider, group: 'a', ...(on === undefined ? {} : { on }) });
+  const one = rec({ landmarks: [landmark([a(), a(false), a(false)])] });
+  expectOne(W, one, 'ridge colliders[1].on', '"a"', 'one landmark');
+  const two = rec({ landmarks: [landmark([a(false)]), landmark([goodCollider, a(true)], { id: 'spur' })] });
+  expectOne(W, two, 'spur colliders[1].on', '"a"', 'two landmarks');
+});
+
+test('Story 133 boot check: matching groups pass, and names such as __proto__ work like any other', () => {
+  const W = loadV();
+  for (const group of ['a', '__proto__', 'constructor']) {
+    const shape = (extra) => ({ ...goodCollider, group, ...extra });
+    assert.deepEqual([...W.validatePlaceTerrain(rec({ landmarks: [landmark([shape(), shape({ on: true })])] }))], [], group);
+    expectOne(W, rec({ landmarks: [landmark([shape({ on: false }), shape()])] }), 'ridge colliders[1].on', group, group);
+    W.activatePlace(groupPlace([post(1), post(2, { group })]));
+    W.setColliderGroup(group, false);
+    assert.deepEqual(xs(W), [1], group);
+  }
+});
+
+test('Story 133: a switched-off group stays off after groundIn and after the boot check', () => {
+  const W = loadV();
+  W.activatePlace(MIXED());
+  W.setColliderGroup('a', false);
+  W.groundIn(rec().terrain, 0, 0);
+  assert.deepEqual(xs(W), [1, 3, 5]);
+  assert.deepEqual([...W.validatePlaceTerrain(rec())], []);
+  assert.deepEqual(xs(W), [1, 3, 5]);
+});
+
+test('Story 133: a deep-frozen place with groups activates, switches and is left unchanged', () => {
+  const W = loadMath(false);
+  const deepFreeze = (o) => {
+    if (o && typeof o === 'object') Object.values(o).forEach(deepFreeze);
+    return Object.freeze(o);
+  };
+  const place = deepFreeze(MIXED());
+  const copy = JSON.stringify(place);
+  W.activatePlace(place);
+  W.setColliderGroup('a', false);
+  assert.deepEqual(xs(W), [1, 3, 5]);
+  assert.equal(JSON.stringify(place), copy);
 });
