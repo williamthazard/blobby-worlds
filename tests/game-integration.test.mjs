@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { BACKUP, COPY_0, COPY_1, copyText, makeStore } from './helpers/saving-harness.mjs';
 
 function makeMockThree() {
   class Vector2 {
@@ -763,7 +764,7 @@ function makeMockDocument({ withCanvas = false } = {}) {
   return doc;
 }
 
-function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRenderer = '' } = {}) {
+function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRenderer = '', store = makeStore() } = {}) {
   const THREE = makeMockThree();
   const doc = makeMockDocument({ withCanvas: fullWorld, gpuRenderer });
   doc._gpuRenderer = gpuRenderer;
@@ -782,6 +783,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const enemiesCode = fs.readFileSync(new URL('../enemies.js', import.meta.url), 'utf8');
   const flowCode = fs.readFileSync(new URL('../flow.js', import.meta.url), 'utf8');
   const transitionsCode = fs.readFileSync(new URL('../transitions.js', import.meta.url), 'utf8');
+  const savingCode = fs.readFileSync(new URL('../saving.js', import.meta.url), 'utf8');
   const gameCode = fs.readFileSync(new URL('../game.js', import.meta.url), 'utf8');
 
   const makeAudioParam = () => ({
@@ -793,6 +795,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   });
   const winListeners = {};
   const windowObj = {
+    localStorage: store,
     addEventListener: (ev, fn, opts) => {
       (winListeners[ev] ||= []).push({ fn, opts });
     },
@@ -947,12 +950,12 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const chunksToRun = fullWorld
     ? [
       audioCode, texturesCode, shadersCode, envCode, regionsCode, worldCode,
-      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
+      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, savingCode, gameCode,
     ]
     : [
       audioCode, envCode, regionsCode,
       'var worldLandmarks = Regions.buildWorldLandmarks(scene, heightAt, terrainNormalAt, Textures);',
-      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
+      modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, savingCode, gameCode,
     ];
 
   vm.runInNewContext(chunksToRun.join('\n'), sandbox);
@@ -1020,6 +1023,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'enemies.js',
     'flow.js',
     'transitions.js',
+    'saving.js',
     'game.js',
   ]);
   assert.ok(scripts.every(u => !/^https?:/.test(u)), 'no remote scripts');
@@ -2917,4 +2921,184 @@ test('quality changes from the button and the step-down wait for a crossing to e
   assert.equal(btn.textContent, 'Quality: High');
   assert.equal(dbg.stepQualityDown(), 'balanced');
   assert.equal(btn.textContent, 'Quality: Balanced');
+});
+
+// ---------- Saved progress (design/gdd/saving.md in the studio) ----------
+
+// One visit to the page with this store, up to the title screen or into play.
+function visitGame(store, { begin = true, ...opts } = {}) {
+  const h = loadGameHarness({ store, ...opts });
+  const text = (id) => h.doc.getElementById(id).textContent;
+  let t = 1000;
+  h.frame = (n = 1) => { for (let i = 0; i < n; i++) { t += 16; h.rafQueue[h.rafQueue.length - 1](t); } };
+  h.click = (id) => h.doc.getElementById(id).click();
+  h.text = text;
+  h.hud = () => ['starCount', 'friendCount', 'litCount', 'secretCount'].map((id) => Number(text(id)) || 0);
+  h.band = () => JSON.parse(JSON.stringify(h.dbg.followers.map((f) => [f.species.name, f.displayName, f.stats, f.hp])));
+  h.hideTab = () => { h.doc.hidden = true; h.doc.dispatchEvent({ type: 'visibilitychange' }); };
+  for (const id of ['skyBtn', 'skyNoBtn']) h.doc.getElementById(id).focus = () => { h.focused = id; };
+  if (begin) h.click('playBtn');
+  return h;
+}
+
+test('Saving: stars, friends, totems, the shrine and the pearl are all there after the page closes', () => {
+  const store = makeStore();
+  const first = visitGame(store);
+  const { dbg } = first;
+  first.frame();
+  dbg.addFollower(0, 2, 0);
+  dbg.addFollower(1, 2, 0, null, { ...dbg.Animals.RARE_SPECIES[1] });
+  dbg.lightTotem();
+  dbg.lightTotem(); // no totem stands yet: does nothing
+  for (let i = 0; i < 40; i++) first.frame();
+  dbg.lightTotem();
+  first.frame();
+  const shrine = dbg.worldLandmarks.secretObjs[2];
+  Object.assign(dbg.P, { x: shrine.x, y: shrine.y, z: shrine.z });
+  first.frame();
+  dbg.claimBreathRelic();
+  dbg.followers[0].hp = 1;
+  dbg.damagePlayer(2);
+  const [hud, band] = [first.hud(), first.band()];
+  assert.deepEqual(hud, [5, 2, 2, 1]);
+  first.hideTab();
+
+  const back = visitGame(store);
+  assert.deepEqual(back.hud(), hud);
+  band[0][3] = band[0][2].maxHp; // friends come back rested
+  assert.deepEqual(back.band(), band);
+  assert.equal(back.dbg.P.hp, back.dbg.P.maxHp);
+  assert.equal(back.getSkyProgress(), 2);
+  assert.equal(back.dbg.P.hasBreathRelic, true);
+  assert.equal(back.dbg.worldLandmarks.relicObj.pearlMesh.visible, false);
+  assert.deepEqual([...back.dbg.worldLandmarks.secretObjs].filter((s) => s.discovered).map((s) => s.def.id), [shrine.def.id]);
+  const third = back.dbg.Regions.TOTEM_ROUTE[2];
+  const totem = back.dbg.getTotem();
+  assert.deepEqual([totem.x, totem.z, totem.need], [third.x, third.z, 15]);
+  assert.match(back.text('toast'), /^Welcome back/);
+
+  back.dbg.respawnPlayer();
+  const second = back.dbg.Regions.TOTEM_ROUTE[1];
+  assert.deepEqual([back.dbg.P.x, back.dbg.P.z], [second.x, second.z], 'a fall still leads to the last totem lit');
+});
+
+test('Saving: a lit totem and a lost friend are saved in the same frame; closing the page saves the rest', () => {
+  const store = makeStore();
+  const h = visitGame(store);
+  const saved = () => store.read(store.sets.at(-1)).state;
+  h.frame(2);
+  assert.equal(store.sets.length, 0);
+  h.dbg.lightTotem();
+  h.frame();
+  assert.equal(store.sets.length, 1);
+  assert.equal(saved().totems.hub.lit, 1);
+  assert.match(h.text('savePill'), /Sky saved/);
+  h.dbg.addFollower(0, 2, 0);
+  h.dbg.damageCompanion(h.dbg.followers[0], 99);
+  h.frame();
+  assert.equal(store.sets.length, 2);
+  assert.deepEqual(saved().friends, []);
+  h.dbg.claimBreathRelic();
+  h.win.dispatchEvent({ type: 'pagehide' });
+  assert.equal(saved().breathRelic, true);
+});
+
+test('Saving: a finished sky comes back finished, and its card shows again only if it was never closed', () => {
+  for (const unseen of [true, false]) {
+    const store = makeStore({ [COPY_0]: copyText(4, 8, {
+      state: { stars: 40, totems: { hub: { lit: 8 } }, cards: { worlds: [], final: unseen }, playSec: 754 },
+    }) });
+    const h = visitGame(store);
+    h.frame(30);
+    assert.equal(h.dbg.getTotem(), null);
+    assert.equal(h.text('litCount'), 8);
+    h.dbg.showEnding();
+    assert.equal(h.dbg.isEndingShown(), unseen);
+    if (!unseen) continue;
+    assert.match(h.text('endStats'), /Time 12:3\d$/, 'the time counts every visit');
+    h.dbg.hideEnding();
+    h.hideTab();
+    assert.equal(store.read(COPY_1).state.cards.final, false);
+  }
+});
+
+test('Saving: the next totem costs what it cost before the page closed, never more', () => {
+  const priceWith = (need) => visitGame(makeStore({
+    [COPY_0]: copyText(4, 0, { state: { stars: 22, totems: { hub: { lit: 7, need } } } }),
+  })).dbg.getTotem().need;
+  assert.deepEqual([27, 60, undefined, 'lots'].map(priceWith), [27, 40, 40, 40]);
+  const store = makeStore();
+  const h = visitGame(store);
+  h.hideTab();
+  assert.equal(store.read(COPY_0).state.totems.hub.need, h.dbg.getTotem().need);
+});
+
+test('Saving: an odd save is repaired, and one that cannot be used is left as it is', () => {
+  const state = {
+    stars: -5, totems: { hub: { lit: 99 } }, secrets: { hub: { ids: 'all' } }, playSec: 'long',
+    friends: [null, 7, { species: 'Dodo', name: 'Dee' }, { species: 'Moss Lynx', stats: { maxHp: 'lots' } }],
+  };
+  const odd = visitGame(makeStore({ [COPY_0]: copyText(1, 0, { state }) }));
+  assert.deepEqual(odd.hud(), [0, 1, 8, 0]);
+  assert.match(odd.dbg.followers[0].displayName, / the Moss Lynx$/);
+  assert.ok(Number.isFinite(odd.dbg.followers[0].maxHp));
+
+  const copies = { [COPY_0]: copyText(1, 0, { state: { friends: [{ species: 'Moss Lynx' }] } }) };
+  const store = makeStore(copies);
+  const h = visitGame(store, { begin: false });
+  const { makeCritter } = h.dbg.Models;
+  h.dbg.Models.makeCritter = () => { throw new Error('no model'); };
+  h.sandbox.console = { ...console, error() {}, warn() {} };
+  h.click('playBtn');
+  h.dbg.Models.makeCritter = makeCritter;
+  h.frame(2);
+  h.hideTab();
+  assert.equal(h.dbg.flow.phase, 'Playing');
+  assert.equal(h.text('savePill'), 'Not saving');
+  assert.deepEqual(store.all(), copies);
+});
+
+test('Saving: the title screen offers Continue, a new sky after a question, and the old sky back', () => {
+  const store = makeStore({ [COPY_0]: copyText(7, 3) });
+  const h = visitGame(store, { begin: false });
+  const asking = () => h.doc.getElementById('overlay').classList.contains('asking');
+  assert.equal(h.text('playBtn'), 'Continue');
+  assert.match(h.text('skyNote'), /3 of 8/);
+  assert.equal(h.text('skyBtn'), 'Start a new sky');
+  h.click('skyBtn');
+  assert.equal(asking(), true);
+  assert.equal(h.text('skyAskText'), 'Replace your sky (3 lit) with a new sky (0 lit) and start?');
+  assert.equal(h.focused, 'skyNoBtn');
+  h.click('skyNoBtn');
+  assert.equal(asking(), false);
+  assert.notEqual(h.dbg.flow.phase, 'Playing');
+  assert.deepEqual(store.sets, []);
+  h.doc.getElementById('skyBtn').click({ timeStamp: 9000 });
+  h.doc.getElementById('skyYesBtn').click({ timeStamp: 9200 });
+  assert.deepEqual(store.sets, [], 'a double-click does not answer the question');
+  h.doc.getElementById('skyYesBtn').click({ timeStamp: 9900 });
+  assert.equal(h.dbg.flow.phase, 'Playing');
+  assert.deepEqual(h.hud(), [0, 0, 0, 0]);
+  assert.equal(store.read(BACKUP).record.state.totems.hub.lit, 3);
+
+  const next = visitGame(store, { begin: false });
+  assert.equal(next.text('skyBtn'), 'Put my old sky back');
+  next.click('skyBtn');
+  assert.equal(next.text('skyAskText'), 'Replace your sky (0 lit) with your old sky (3 lit) and start?');
+  next.click('skyYesBtn');
+  assert.equal(next.text('litCount'), 3);
+});
+
+test('Saving: a first visit shows a plain Begin, and #test never reads or writes a save', () => {
+  const first = visitGame(makeStore(), { begin: false });
+  assert.equal(first.doc.getElementById('skyBtn').hidden, true);
+  assert.equal(first.text('skyNote'), '');
+  assert.notEqual(first.text('playBtn'), 'Continue');
+  const store = makeStore({ [COPY_0]: copyText(7, 3) });
+  const h = visitGame(store, { hash: '#test', begin: false });
+  h.dbg.lightTotem();
+  h.frame(3);
+  h.hideTab();
+  assert.equal(h.text('litCount'), 1);
+  assert.deepEqual(store.sets, []);
 });

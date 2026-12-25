@@ -1738,6 +1738,23 @@ function triggerDeath() {
   if (deathOverlayEl && deathOverlayEl.classList) deathOverlayEl.classList.add('show');
 }
 
+// Where friend number i stands around the player: rings of 6, 10, 14 and so on.
+function friendRingSpot(i) {
+  let ring = 0;
+  let idxInRing = i;
+  let ringCap = 6;
+  while (idxInRing >= ringCap) {
+    idxInRing -= ringCap;
+    ring++;
+    ringCap = 6 + ring * 4;
+  }
+  const ang = (idxInRing / Math.max(1, ringCap)) * Math.PI * 2 + 0.5 + ring * 0.35;
+  const rad = 2.65 + ring * 1.95;
+  const x = P.x + Math.cos(ang) * rad;
+  const z = P.z + Math.sin(ang) * rad;
+  return { x, y: Math.max(heightAt(x, z), WATER_Y), z };
+}
+
 function respawnPlayer() {
   P.dead = false;
   respawnT = 0;
@@ -1765,19 +1782,7 @@ function respawnPlayer() {
   // Surviving rescued/befriended Starling companions immediately rally around you in concentric rings!
   for (let i = 0; i < followers.length; i++) {
     const f = followers[i];
-    let ring = 0;
-    let idxInRing = i;
-    let ringCap = 6;
-    while (idxInRing >= ringCap) {
-      idxInRing -= ringCap;
-      ring++;
-      ringCap = 6 + ring * 4;
-    }
-    const ang = (idxInRing / Math.max(1, ringCap)) * Math.PI * 2 + 0.5 + ring * 0.35;
-    const rad = 2.65 + ring * 1.95;
-    const fx = P.x + Math.cos(ang) * rad;
-    const fz = P.z + Math.sin(ang) * rad;
-    const fy = Math.max(heightAt(fx, fz), WATER_Y);
+    const { x: fx, y: fy, z: fz } = friendRingSpot(i);
     f.mesh.position.set(fx, fy, fz);
     if (f.phys) {
       f.phys.vx = 0;
@@ -2853,6 +2858,19 @@ function addFollower(x, y, z, message, sp, givenName, statsOverride) {
       ? Animals.rollIndividualStats(use)
       : null
   );
+  makeFollower(x, y, z, use, displayName, stats);
+  if ((followers.length > 1 || (message && message.includes('joined your band'))) &&
+      typeof Animals !== 'undefined' && Animals && typeof Animals.celebrate === 'function') {
+    Animals.celebrate(followers, _animalCtx);
+  }
+  if (player && player.userData && player.userData.glbRig && typeof player.userData.glbRig.triggerEmote === 'function') {
+    player.userData.glbRig.triggerEmote('smile', 2.5);
+  }
+  if (message) toast(message);
+  else toast(`${displayName} is free and joined your band!`, 2600);
+}
+
+function makeFollower(x, y, z, use, displayName, stats) {
   const scale = 0.8 * (stats && typeof stats.sizeVar === 'number' ? stats.sizeVar : 1);
   const mesh = Models.makeCritter(use, scale);
   const spawnY = Math.max(y, heightAt(x, z));
@@ -2891,17 +2909,8 @@ function addFollower(x, y, z, message, sp, givenName, statsOverride) {
     kz: 0,
     lookCand: { mesh, maxDist: 8, yOffset: 0.45 },
   });
-  if ((followers.length > 1 || (message && message.includes('joined your band'))) &&
-      typeof Animals !== 'undefined' && Animals && typeof Animals.celebrate === 'function') {
-    Animals.celebrate(followers, _animalCtx);
-  }
   const fEl = document.getElementById('friendCount');
   if (fEl) fEl.textContent = followers.length;
-  if (player && player.userData && player.userData.glbRig && typeof player.userData.glbRig.triggerEmote === 'function') {
-    player.userData.glbRig.triggerEmote('smile', 2.5);
-  }
-  if (message) toast(message);
-  else toast(`${displayName} is free and joined your band!`, 2600);
 }
 
 function damageCompanion(ally, amount = 1, kx = 0, kz = 0, attacker = null) {
@@ -2952,6 +2961,7 @@ function damageCompanion(ally, amount = 1, kx = 0, kz = 0, attacker = null) {
     followers.splice(idx, 1);
     const fEl = document.getElementById('friendCount');
     if (fEl) fEl.textContent = followers.length;
+    Saving.signal('friend');
     toast(`${ally.displayName || ally.species.name} fell defending you!`, 2600);
   }
   return true;
@@ -3621,6 +3631,12 @@ function lightTotem() {
   );
   if (done && !endingShown) { endingShown = true; setTimeout(showEnding, 2500); }
   questEvent('totem');
+  takeTotemDown();
+  totemCooldownT = done ? 0 : 0.25;
+  Saving.signal('totem');
+}
+
+function takeTotemDown() {
   clearTotemCollider();
   const totemLight = totem.mesh.children.find((c) => c.isPointLight);
   if (totemLight) {
@@ -3630,7 +3646,6 @@ function lightTotem() {
   }
   scene.remove(totem.mesh);
   totem = null;
-  totemCooldownT = done ? 0 : 0.25;
 }
 
 // ---------- 7b. Regions, Tidecaller's Pearl Relic, Secret Shrines, Sea Wildlife & Ambient Motes ----------
@@ -3656,6 +3671,14 @@ const regionBannerSubEl = document.getElementById('regionBannerSub');
 const secretCountEl = document.getElementById('secretCount');
 const relicBadgeEl = document.getElementById('relicBadge');
 
+function markSecretFound(sec) {
+  sec.discovered = true;
+  secretsFound++;
+  if (secretCountEl) secretCountEl.textContent = secretsFound;
+  if (sec.gemMat) sec.gemMat.emissiveIntensity = 1.65;
+  if (sec.halo && sec.halo.scale) sec.halo.scale.set(3.4, 3.4, 1);
+}
+
 function showRegionBanner(reg) {
   if (!reg) return;
   if (regionPillEl) regionPillEl.textContent = reg.name;
@@ -3671,20 +3694,27 @@ function showRegionBanner(reg) {
   }
 }
 
-function claimBreathRelic() {
-  if (P.hasBreathRelic) return false;
+// The pearl's powers, its badge, and the empty stand. Returns the stand if the pearl was still on it.
+function wearBreathRelic() {
   P.hasBreathRelic = true;
   P.air = AIR_MAX;
   if (relicBadgeEl && relicBadgeEl.style) relicBadgeEl.style.display = 'inline-block';
 
   const wl = typeof worldLandmarks !== 'undefined' ? worldLandmarks : null;
   const ro = wl && wl.relicObj;
-  if (ro && !ro.claimed) {
-    ro.claimed = true;
-    if (ro.pearlMesh) ro.pearlMesh.visible = false;
-    if (ro.pearlRing) ro.pearlRing.visible = false;
-    if (ro.pearlHalo) ro.pearlHalo.visible = false;
-    if (ro.pearlLight) ro.pearlLight.intensity = 0;
+  if (!ro || ro.claimed) return null;
+  ro.claimed = true;
+  if (ro.pearlMesh) ro.pearlMesh.visible = false;
+  if (ro.pearlRing) ro.pearlRing.visible = false;
+  if (ro.pearlHalo) ro.pearlHalo.visible = false;
+  if (ro.pearlLight) ro.pearlLight.intensity = 0;
+  return ro;
+}
+
+function claimBreathRelic() {
+  if (P.hasBreathRelic) return false;
+  const ro = wearBreathRelic();
+  if (ro) {
     burst(ro.x, ro.y + 0.6, ro.z, 0x64f6ee, 24, true);
     burst(ro.x, ro.y + 0.6, ro.z, 0xffe476, 16);
   } else {
@@ -3775,11 +3805,7 @@ function updateRegionsAndDiscovery(dt, nowTime) {
         const sec = wl.secretObjs[i];
         if (sec.discovered) continue;
         if (Math.hypot(P.x - sec.x, P.z - sec.z) < 3.2 && Math.abs(P.y - sec.y) < 3.5) {
-          sec.discovered = true;
-          secretsFound++;
-          if (secretCountEl) secretCountEl.textContent = secretsFound;
-          if (sec.gemMat) sec.gemMat.emissiveIntensity = 1.65;
-          if (sec.halo && sec.halo.scale) sec.halo.scale.set(3.4, 3.4, 1);
+          markSecretFound(sec);
           stars += 5;
           const starEl = document.getElementById('starCount');
           if (starEl) starEl.textContent = stars;
@@ -3891,7 +3917,7 @@ function updateQuestUI() {
 let toastTimer = null;
 let lastToastAt = 0;
 let lastToastText = '';
-function toast(text, minGap = 600) {
+function toast(text, minGap = 600, showMs = 2600) {
   const now = performance.now();
   if (text === lastToastText && now - lastToastAt < Math.max(4000, minGap)) return;
   lastToastAt = now;
@@ -3901,7 +3927,7 @@ function toast(text, minGap = 600) {
   el.textContent = text;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => el.classList.remove('show'), showMs);
 }
 
 const airWrapEl = document.getElementById('airWrap');
@@ -4046,9 +4072,12 @@ if (resumeBtnEl) resumeBtnEl.addEventListener('click', e => { setPaused(false); 
 if (typeof document !== 'undefined' && document.addEventListener) {
   // Hiding the tab pauses; returning does NOT resume (the Paused screen waits for the player).
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) setPaused(true);
+    if (!document.hidden) return;
+    setPaused(true);
+    Saving.hidden();
   });
 }
+if (typeof addEventListener === 'function') addEventListener('pagehide', () => Saving.closing());
 
 // ---------- Responsive Mobile Touch Controls ----------
 const touchToggleBtn = document.getElementById('touchToggleBtn');
@@ -4686,6 +4715,8 @@ function loop(now) {
       : (1 - (typeof getSkyProgress === 'function' ? getSkyProgress() : Math.min(1, lit / DAY_SKY_MAX_LIT)) * 0.85);
     player.userData.staffLight.intensity = Math.max(0.18, 1.55 * lanternScale + Math.sin(time * 3.4) * 0.08);
   }
+  Saving.frame(dt); // after every change of this frame
+  updateSavePill();
 
   renderer.render(scene, camera);
 }
@@ -4712,10 +4743,165 @@ function beginGame() {
   }
   Sound.start();
   renderHeartsUI();
-  makeQuest();
   setupFirstSky();
+  try {
+    adoptProgress(Saving.loadedState());
+  } catch (err) {
+    console.error('The saved sky could not be used; it stays stored as it is', err);
+    Saving.adoptFailed(err);
+  }
+  makeQuest();
   Flow.setPhase('Playing');
-  toast('The sky went dark. You are the Starkeeper.', 0);
+  toast(lit || stars || followers.length || secretsFound
+    ? 'Welcome back, Starkeeper. The sky remembers you.'
+    : 'The sky went dark. You are the Starkeeper.', 0);
+  Saving.start(carriedNow);
+}
+
+// ---------- Saved progress (saving.js; design/gdd/saving.md in the studio) ----------
+// The game keeps its progress in its own variables. These two functions copy it to and from the
+// carried state, which is what Saving stores.
+
+const CARRIED_CTX = { worldIds: ['hub'] }; // today's island is the hub; worlds add their ids when they open
+const FRIEND_STATS = ['maxHp', 'def', 'atk', 'atkCd', 'spd', 'knockResist', 'sizeVar', 'antiAirMult', 'aggroPull'];
+
+function carriedNow() {
+  const c = Transitions.carried();
+  const wl = typeof worldLandmarks !== 'undefined' ? worldLandmarks : null;
+  c.stars = stars;
+  c.friends = followers.map((f) => ({ species: f.species.name, name: f.displayName, stats: f.stats }));
+  c.totems.hub = { lit, need: totem ? totem.need : undefined }; // the price depends on the stars held when it rose
+  c.secrets.hub = { ids: ((wl && wl.secretObjs) || []).filter((sec) => sec.discovered).map((sec) => sec.def.id) };
+  c.breathRelic = !!P.hasBreathRelic;
+  c.health = P.hp;
+  c.air = P.air;
+  c.cards.final = endingShown && (!endingDone || Flow.status.endingCard); // still to be seen and closed
+  c.playSec = Math.round(playSec); // for the ending card's time
+  return c;
+}
+
+function adoptProgress(saved) {
+  const c = Transitions.startSession(saved || {}, CARRIED_CTX);
+  if (!saved) return;
+  stars = c.stars;
+  const starEl = document.getElementById('starCount');
+  if (starEl) starEl.textContent = stars;
+  if (saved.playSec > 0 && Number.isFinite(saved.playSec)) playSec = saved.playSec;
+
+  lit = Math.min(DAY_SKY_MAX_LIT, c.totems.hub ? c.totems.hub.lit : 0);
+  if (lit > 0) {
+    const litEl = document.getElementById('litCount');
+    if (litEl) litEl.textContent = lit;
+    unlockedLand = Math.min(LAND.length, 3 + lit);
+    setSkyProgress(lit);
+    for (let i = 1; i <= lit; i++) addConstellation(constellationNameFor(i));
+    // a fall brings the child back to the last totem they lit on land, as before the page closed
+    const last = Regions.TOTEM_ROUTE.slice(0, lit).filter((step) => !step.underwater).pop();
+    if (last) {
+      sanctuary.x = last.x;
+      sanctuary.y = heightAt(last.x, last.z);
+      sanctuary.z = last.z;
+    }
+    endingShown = lit >= DAY_SKY_MAX_LIT;
+    endingDone = endingShown && !c.cards.final;
+    if (endingShown && !endingDone) setTimeout(showEnding, 2500);
+  }
+  // the title screen's totem is the first of the route, at a new game's price
+  takeTotemDown();
+  spawnTotem();
+  if (totem && c.totems.hub && c.totems.hub.need > 0) totem.need = Math.min(totem.need, c.totems.hub.need);
+
+  if (c.breathRelic) wearBreathRelic();
+  const wl = typeof worldLandmarks !== 'undefined' ? worldLandmarks : null;
+  const found = c.secrets.hub && Array.isArray(c.secrets.hub.ids) ? c.secrets.hub.ids : [];
+  for (const sec of (wl && wl.secretObjs) || []) {
+    if (found.includes(sec.def.id)) markSecretFound(sec);
+  }
+
+  const species = LAND.concat(AQUA, Animals.RARE_SPECIES);
+  for (const f of c.friends) {
+    const sp = f && species.find((s) => s.name === f.species);
+    if (!sp) continue; // an animal this version of the game does not have
+    const name = typeof f.name === 'string' ? f.name : pickUniqueCritterName(sp);
+    usedCritterNames.add(name.replace(` the ${sp.name}`, '') + ':' + sp.name);
+    const stats = f.stats && FRIEND_STATS.every((k) => Number.isFinite(f.stats[k])) ? f.stats : Animals.rollIndividualStats(sp);
+    const spot = friendRingSpot(followers.length);
+    makeFollower(spot.x, spot.y, spot.z, sp, name, stats);
+  }
+}
+
+const SAVE_NOTES = {
+  damaged: 'Your last saved sky could not be opened. You can start a new one.',
+  newer: 'Your saved sky is safe, but it needs the newest version of this game. Reload the page to get it. If you play now, today will not be saved.',
+  notSaving: 'This device cannot save your game right now. Your sky will last until you close the page.',
+};
+const overlayEl = document.getElementById('overlay');
+const skyNoteEl = document.getElementById('skyNote');
+const skyBtn = document.getElementById('skyBtn');
+const skyAskTextEl = document.getElementById('skyAskText');
+const skyYesBtn = document.getElementById('skyYesBtn');
+const skyNoBtn = document.getElementById('skyNoBtn');
+const savePillEl = document.getElementById('savePill');
+
+function sayAboutSave(id) {
+  if (Flow.status.phase === 'Playing') toast(SAVE_NOTES[id], 0, 8000);
+  else skyNoteEl.textContent = SAVE_NOTES[id];
+}
+
+// Begin, plus one more button: a new sky or the old one back, never both.
+function updateTitleSky() {
+  const s = Saving.status;
+  if (s.currentLit !== null && s.state !== 'Locked') {
+    playBtn.textContent = 'Continue';
+    skyNoteEl.textContent = `Welcome back! Your sky is ${s.currentLit} of ${DAY_SKY_MAX_LIT} relit.`;
+  }
+  skyBtn.hidden = !s.canStartNew && !s.canRestore;
+  skyBtn.textContent = s.canRestore ? 'Put my old sky back' : 'Start a new sky';
+}
+
+let askedAt = 0;
+function askAboutSky(open) {
+  overlayEl.classList.toggle('asking', open);
+  (open ? skyNoBtn : skyBtn).focus();
+}
+skyBtn.addEventListener('click', e => {
+  askedAt = e.timeStamp;
+  const s = Saving.status;
+  const other = s.canRestore ? `your old sky (${s.backupLit} lit)` : 'a new sky (0 lit)';
+  skyAskTextEl.textContent = s.currentLit === null
+    ? `Put your old sky back (${s.backupLit} lit) and start?`
+    : `Replace your sky (${s.currentLit} lit) with ${other} and start?`;
+  askAboutSky(true);
+});
+skyNoBtn.addEventListener('click', () => askAboutSky(false));
+document.getElementById('skyAsk').addEventListener('keydown', e => { if (e.key === 'Escape') askAboutSky(false); });
+skyYesBtn.addEventListener('click', e => {
+  if (e.timeStamp - askedAt < 500) return; // the second half of a double-click on the button before
+  const restoring = Saving.status.canRestore;
+  if (restoring ? Saving.restoreOld() : Saving.startNew(Transitions.defaults())) {
+    beginGame();
+    capturePointer(e);
+    return;
+  }
+  askAboutSky(false);
+  updateTitleSky();
+  if (Saving.status.state === 'Locked') return; // its own note says why
+  skyNoteEl.textContent = restoring ? 'Your old sky was not put back.' : 'The new sky was not started.';
+});
+
+let savePillText = '';
+function updateSavePill() {
+  const s = Saving.status;
+  const text = s.notSavingReason !== 'none' ? 'Not saving' : s.showTick ? '\u2605 Sky saved' : '';
+  if (text === savePillText) return;
+  savePillText = text;
+  savePillEl.textContent = text;
+}
+
+// The #test address starts its own fresh game at once, and never touches a child's save.
+if (location.hash !== '#test') {
+  Saving.boot(sayAboutSave);
+  updateTitleSky();
 }
 
 const debugHandle = {
@@ -4762,6 +4948,7 @@ const debugHandle = {
   perfWatchdog,
   stepQualityDown,
   Transitions,
+  Saving,
   setSkyProgress,
   lightTotem,
   shoot,

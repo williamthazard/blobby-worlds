@@ -196,6 +196,7 @@
     color: #9ffcf6;
     box-shadow: 0 4px 18px rgba(38, 216, 212, 0.28), inset 0 1px 0 rgba(190, 255, 252, 0.22);
   }
+  #savePill:empty { display: none; }
   .pill.region {
     color: #d6e4f5;
     border-color: rgba(160, 200, 240, 0.28);
@@ -891,9 +892,40 @@
     font-size: 1.4em;
   }
   #overlay.booting #playBtn,
+  #overlay.booting #skyBtn,
+  #overlay.asking #playBtn,
+  #overlay.asking #skyBtn,
+  #overlay:not(.asking) #skyAsk,
   #overlay:not(.booting) #bootNote {
     display: none;
   }
+  /* Saved progress: a line about the saved sky, one more button, and the question it asks */
+  #skyNote {
+    margin: 14px 0 0;
+    max-inline-size: 560px;
+    color: #ffe9a8;
+    font-size: clamp(1rem, 0.95rem + 0.35vw, 1.2rem);
+    line-height: 1.45;
+  }
+  #skyNote:empty { display: none; }
+  #skyAskText { margin: 16px 0 4px; font-size: clamp(1rem, 0.95rem + 0.35vw, 1.2rem); }
+  #skyBtn,
+  #skyAsk button {
+    margin: 12px 6px 0;
+    font: inherit;
+    min-block-size: 44px;
+    padding: 9px 26px;
+    border: 1px solid rgba(255, 217, 59, 0.5);
+    border-radius: 999px;
+    background: rgba(14, 20, 40, 0.6);
+    color: #f4ecd2;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  #skyBtn:hover,
+  #skyAsk button:hover { background: rgba(44, 58, 100, 0.8); }
+  #skyBtn:focus-visible,
+  #skyAsk button:focus-visible { outline: 3px solid #ffffff; outline-offset: 3px; }
   @media (prefers-reduced-motion: no-preference) {
     /* transform and opacity only: the compositor keeps it pulsing while a shader links */
     .bootStar { animation: bootStarPulse 2.4s ease-in-out infinite; }
@@ -1038,6 +1070,7 @@
     <div id="statusRow">
       <div id="heartsHud" aria-label="Health"></div>
       <div id="airWrap"><div id="airFill"></div></div>
+      <div id="savePill" class="pill" role="status"></div>
     </div>
   </div>
   <div id="topControls">
@@ -1128,7 +1161,14 @@
      until it tires, stay close, and it will join your band. Friends fight beside you and
      defend themselves &mdash; protect them, because Gloomblobs strike back!</p>
   <p id="bootNote" role="status"><span class="bootStar" aria-hidden="true">&#9733;</span> Waking the sky&hellip;</p>
+  <p id="skyNote" role="status"></p>
   <button id="playBtn">Begin</button>
+  <button id="skyBtn" type="button" hidden></button>
+  <div id="skyAsk" role="alertdialog" aria-labelledby="skyAskText">
+    <p id="skyAskText"></p>
+    <button id="skyYesBtn" type="button">Yes, replace and start</button>
+    <button id="skyNoBtn" type="button">No, keep mine</button>
+  </div>
   <div id="controls">
     Move &amp; swim: W A S D / Arrows &nbsp;&nbsp; Sprint: Hold Shift &nbsp;&nbsp; Directional Roll: Hold C / X + Direction &nbsp;&nbsp; Jump / Swim up: Space<br>
     Staff Melee Combo / Roll-Strike / Air Slam: Left-Click &nbsp;&nbsp; Aimed Star Bolt: F &nbsp;&nbsp; Lock-on: Tab / Right-Click<br>
@@ -1157,6 +1197,7 @@
 <script src="enemies.js"></script>
 <script src="flow.js"></script>
 <script src="transitions.js"></script>
+<script src="saving.js"></script>
 <script src="game.js"></script>
 </body>
 </html>
