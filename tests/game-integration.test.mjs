@@ -3274,10 +3274,10 @@ test('Story 034 AC19: the player holding W from spawn is inside every shipped ri
 // ---- Story 132: the address ending in #island starts the game on the island ----
 
 // The whole game at `hash`. play() clicks Begin; frame(n) runs n frames at 60 a second; `get` reads a game global;
-// `errors` collects what the game prints with console.error.
-function boot132(hash = '#island') {
+// `errors` collects what the game prints with console.error. `placesCode` stands in for places.js.
+function boot132(hash = '#island', placesCode = PLACES_CODE) {
   const errors = [];
-  const run = loadGameHarness({ fullWorld: true, hash, errors });
+  const run = loadGameHarness({ fullWorld: true, hash, placesCode, errors });
   const get = (code) => vm.runInContext(code, run.sandbox);
   let t = 1000;
   const frame = (n = 1) => {
@@ -3537,4 +3537,215 @@ test('Story 132 AC3: a fault in the island\'s record stops #island naming the fi
   const normal = startPage(inTheSea, { fullWorld: true });
   assert.equal(normal.stop, undefined);
   assert.ok(normal.rafQueue.length > 0);
+});
+
+// ---- Story 135: a sleeping stone wakes when the staff reaches it ----
+
+// The island, playing. past() is a spot `d` metres beyond a stone's base, on the far side from the
+// stone, so `d` is the distance to its nearest point.
+function island135(placesCode) {
+  const run = boot132('#island', placesCode);
+  run.play();
+  run.frame(5);
+  const { dbg } = run;
+  const stones = run.get('sleepingStones');
+  const stone = (road, n = 1) => stones.stones.find((s) => s.road === road && s.n === n);
+  const past = (s, d) => ({ x: s.x + s.ux * d, z: s.z + s.uz * d });
+  const put = (p, facing = 0) => {
+    Object.assign(dbg.P, { x: p.x, z: p.z, y: dbg.heightAt(p.x, p.z), vx: 0, vy: 0, vz: 0, onGround: true, swimming: false, sprintBlend: 0, facing });
+  };
+  // Gloom and cocoons appear at random places: one in the way would take the hit too, and shake the camera
+  const calm = () => {
+    dbg.glooms.length = 0;
+    dbg.cocoons.length = 0;
+  };
+  // waits out the last swing and its combo, then swings from `p`
+  const swing = (p) => {
+    run.frame(90);
+    calm();
+    put(p);
+    assert.equal(dbg.meleeAttack(), true);
+  };
+  return { ...run, stones, stone, past, put, calm, swing };
+}
+
+test('Story 135 AC 4: a real swing wakes a stone from 3.1 m and not from 3.3 m, shaking and stopping nothing', () => {
+  const run = island135();
+  let shakes = 0;
+  run.dbg.Physics.addCameraShake = () => { shakes++; };
+  // first-stone: stair (-10, 150), its column 6 m east
+  const s = run.stone('first-stone');
+  run.swing({ x: -0.7, z: 150 });
+  assert.equal(s.state, 'asleep', '3.3 m');
+  run.swing({ x: -0.9, z: 150 });
+  assert.equal(s.state, 'rising', '3.1 m');
+  assert.equal(run.get('hitStopT'), 0);
+  assert.equal(shakes, 0);
+  run.frame();
+  assert.ok(s.angle < 90, `angle ${s.angle} on the first frame`);
+  run.frame(61);
+  assert.equal(s.state, 'awake', 'the record\'s 1.0 s');
+  const column = run.dbg.getNearbyColliders(s.x, s.z, 0.1, []).filter((c) => c.group === 'first-stone/stone-1');
+  assert.equal(column.length, 1, 'the woken stone is solid in the game');
+});
+
+test('Story 135 AC 4: a swing that hits a Gloom and reaches a stone does both, and the stone moves while the game is stopped', () => {
+  const run = island135();
+  const { dbg } = run;
+  const s = run.stone('garden-walk');
+  run.frame(90);
+  run.calm();
+  run.put(run.past(s, 3));
+  dbg.spawnGloom();
+  const g = dbg.glooms[0];
+  g.mesh.position.set(dbg.P.x, dbg.P.y, dbg.P.z + 2);
+  const hp = g.hp;
+  assert.equal(dbg.meleeAttack(), true);
+  assert.ok(g.hp < hp, `Gloom health ${g.hp}`);
+  assert.ok(run.get('hitStopT') > 0, 'stopped');
+  run.frame();
+  // F4 by hand at 1/60 s and 2/60 s: at its own speed, neither held nor doubled
+  assert.ok(Math.abs(s.angle - 89.9258) < 0.001, `angle ${s.angle} after one frame`);
+  assert.ok(run.get('hitStopT') > 0, 'still stopped');
+  run.frame();
+  assert.ok(Math.abs(s.angle - 89.7067) < 0.001, `angle ${s.angle} after two frames`);
+});
+
+test('Story 135 AC 4: a Star Bolt fired through a sleeping stone wakes nothing', () => {
+  const run = island135();
+  const { dbg } = run;
+  const s = run.stone('south-walk');
+  // across the stone's middle, from 2 m to one side
+  const mid = run.past(s, -s.length / 2);
+  run.put({ x: mid.x - s.uz * 2, z: mid.z + s.ux * 2 });
+  run.calm();
+  assert.ok(dbg.shoot(), 'fired');
+  const bolt = dbg.bolts[0];
+  bolt.mesh.position.set(dbg.P.x, dbg.heightAt(mid.x, mid.z) + 0.5, dbg.P.z);
+  Object.assign(bolt, { vx: s.uz * 12, vy: 0, vz: -s.ux * 12, gravity: 0 });
+  let within = false;
+  for (let i = 0; i < 30; i++) {
+    run.frame();
+    const at = bolt.mesh.position;
+    within = within || Math.hypot(at.x - mid.x, at.z - mid.z) <= 0.7;
+  }
+  assert.ok(within, 'the bolt passed through the stone');
+  assert.equal(run.stones.stones.filter((t) => t.state !== 'asleep').length, 0);
+});
+
+test('Story 135 Slam: a slam wakes a stone 4.7 m from where it lands and not one 4.9 m away', () => {
+  const run = island135();
+  const slam = run.get('handlePlungeImpact');
+  const s = run.stone('west-arcade');
+  const far = run.past(s, 4.9);
+  slam(far.x, run.dbg.heightAt(far.x, far.z), far.z);
+  assert.equal(s.state, 'asleep', '4.9 m');
+  const close = run.past(s, 4.7);
+  slam(close.x, run.dbg.heightAt(close.x, close.z), close.z);
+  assert.equal(s.state, 'rising', '4.7 m');
+});
+
+test('Story 135 Slam: a jump and an attack in the air wakes a stone on landing, not on the press', () => {
+  const run = island135();
+  const { dbg } = run;
+  const s = run.stone('first-stone');
+  run.put({ x: -3, z: 150 }, 0); // 1 m from the stone, slamming sideways
+  run.frame(5);
+  dbg.Physics.keys.Space = true;
+  run.frame(15);
+  dbg.Physics.keys.Space = false;
+  assert.ok(!dbg.P.onGround && dbg.P.y > dbg.heightAt(dbg.P.x, dbg.P.z) + 0.22, 'in the air');
+  assert.equal(dbg.meleeAttack(), true);
+  assert.equal(s.state, 'asleep', 'at the press');
+  let frames = 0;
+  while (s.state === 'asleep' && frames < 120) { run.frame(); frames++; }
+  assert.equal(s.state, 'rising');
+  assert.ok(frames > 5 && dbg.P.onGround, `woke after ${frames} frames`);
+});
+
+test('Story 135 Sprint attack: a stone out of reach at the start wakes once the player is within 3.5 m', () => {
+  const run = island135();
+  const { dbg } = run;
+  const s = run.stone('first-stone');
+  run.calm();
+  run.put({ x: s.x + 6, z: s.z }, -Math.PI / 2); // 6 m east of the base, charging west
+  Object.assign(dbg.P, { vx: -11, sprintBlend: 1 });
+  assert.equal(dbg.meleeAttack(), true);
+  assert.equal(run.get('slideHitT'), 0.44, 'a sprint attack');
+  assert.equal(s.state, 'asleep', 'at the start');
+  let frames = 0;
+  while (s.state === 'asleep' && frames < 40) { run.frame(); frames++; }
+  assert.equal(s.state, 'rising');
+  const reach = Math.hypot(dbg.P.x - s.x, dbg.P.z - s.z);
+  assert.ok(reach <= 3.5 && reach > 3.3, `woke at ${reach} m after ${frames} frames`);
+});
+
+test('Story 135 Sprint attack: at the press it wakes a stone from 4.3 m and not from 4.5 m, its own reach', () => {
+  const run = island135();
+  const { dbg } = run;
+  for (const [road, d, state] of [['garden-walk', 4.5, 'asleep'], ['west-arcade', 4.3, 'rising']]) {
+    const s = run.stone(road);
+    run.frame(90);
+    run.calm();
+    run.put(run.past(s, d), Math.atan2(-s.ux, -s.uz));
+    Object.assign(dbg.P, { vx: -s.ux * 11, vz: -s.uz * 11, sprintBlend: 1 });
+    assert.equal(dbg.meleeAttack(), true);
+    assert.equal(run.get('slideHitT'), 0.44, 'a sprint attack');
+    assert.equal(s.state, state, `${d} m`);
+  }
+});
+
+test('Story 135 AC 11: paused, or with the tab hidden, a rising stone waits and is awake 0.5 s after resuming', () => {
+  const run = island135();
+  const { doc } = run;
+  const click = (id) => doc.getElementById(id).click();
+  const hide = () => {
+    doc.hidden = true;
+    doc.dispatchEvent({ type: 'visibilitychange' });
+  };
+  for (const [road, stop] of [['east-arcade', () => click('pauseBtn')], ['high-road', hide]]) {
+    const s = run.stone(road);
+    run.swing(run.past(s, 3));
+    run.frame(30);
+    const held = s.angle;
+    stop();
+    run.frame(600);
+    assert.equal(s.angle, held, `${road}: held`);
+    doc.hidden = false;
+    click('resumeBtn');
+    run.frame(28);
+    assert.equal(s.state, 'rising', `${road}: just before`);
+    run.frame(4);
+    assert.equal(s.state, 'awake', `${road}: 0.5 s after`);
+  }
+});
+
+test('Story 135 Times are data: the game takes both times from the record', () => {
+  const quick = PLACES_CODE.replace('wake_rise_s: 1.0, beam_slide_s: 0.6', 'wake_rise_s: 0.5, beam_slide_s: 0.3');
+  assert.notEqual(quick, PLACES_CODE);
+  const run = island135(quick);
+  const s = run.stone('first-stone');
+  const beam = run.stones.beams.find((b) => b.road === 'first-stone');
+  run.swing(run.past(s, 3));
+  run.frame(29);
+  assert.equal(s.state, 'rising', 'just before 0.5 s');
+  run.frame(2);
+  assert.equal(s.state, 'awake', '0.5 s');
+  run.frame(16);
+  assert.equal(beam.state, 'sliding', 'just before 0.8 s');
+  run.frame(2);
+  assert.equal(beam.state, 'across', '0.8 s');
+});
+
+test('Story 135 Only on the island: in the hub a swing and a slam at an island stone wake nothing', () => {
+  const run = boot132('');
+  const { dbg } = run;
+  run.play();
+  run.frame(5);
+  assert.ok(run.get('sleepingStones') === null, 'no stones in the hub');
+  Object.assign(dbg.P, { x: -0.9, z: 150, y: dbg.heightAt(-0.9, 150), onGround: true, swimming: false });
+  assert.equal(dbg.meleeAttack(), true);
+  run.get('handlePlungeImpact')(-0.9, dbg.P.y, 150);
+  run.frame(30);
+  assert.equal(run.errors.length, 0);
 });

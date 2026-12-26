@@ -2,7 +2,7 @@
 // game.js - Blobby Worlds: "The Starkeeper"
 //
 // Consumes globals:
-//   THREE, Sound, Textures, Shaders, Env, Regions, WorldDef, PLACES, world.js globals, Models, Rig, Physics, Animals, Enemies
+//   THREE, Sound, Textures, Shaders, Env, Regions, WorldDef, PLACES, world.js globals, SunlitRuins, Models, Rig, Physics, Animals, Enemies
 // Exposes:
 //   window.__GAME_DEBUG__
 // ============================================================
@@ -30,6 +30,8 @@ if (placeReload) {
 // The hub's buildings are solid only while it is the active place.
 const startPlace = PLACE_RECORDS.find((r) => (ON_ISLAND ? r.id === 'sunlit-ruins' : r.kind === 'hub'));
 activatePlace(startPlace.terrain);
+// The hub uses the same coordinates for other ground, so only the island may have sleeping stones.
+const sleepingStones = ON_ISLAND ? SunlitRuins.createStones(SunlitRuins.layOut(heightAt), startPlace.mechanic.params, setColliderGroup) : null;
 // The whole island is one region. Its id is the one the music and the Gloom kinds already use.
 const islandRegion = ON_ISLAND ? Object.freeze({ id: 'sunlitRuins', name: startPlace.name, subtitle: startPlace.subtitle }) : null;
 
@@ -1254,6 +1256,9 @@ const novaFx = { life: 0, dur: 0.44 };
 const thrustFx = { life: 0, dur: 0.42, sparkAcc: 0 };
 let slideHitT = 0;
 const _slideHitSet = new Set();
+// Reach in metres, the same for Gloom, cocoons and sleeping stones.
+const SLIDE_REACH = 3.5; // the sprint attack, on its way
+const SLAM_REACH = 4.8;
 
 // Live 3D Pooled Starlight Ribbon Trail (48 arc-subsampled ring samples -> 96 verts, 94 tris, ZERO runtime allocations!)
 const STAFF_TRAIL_SEGMENTS = 48;
@@ -1657,6 +1662,7 @@ function updateCombatVfx(dt) {
   }
   if (slideHitT > 0 && !P.dead) {
     slideHitT = Math.max(0, slideHitT - dt);
+    if (sleepingStones) sleepingStones.strike(P.x, P.z, SLIDE_REACH);
     const fx = Math.sin(P.facing);
     const fz = Math.cos(P.facing);
     let slideLanded = 0;
@@ -1670,7 +1676,7 @@ function updateCombatVfx(dt) {
       const dy = Math.abs((gp.y + gYOff) - (P.y + 0.85));
       const dz = gp.z - P.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > 3.5 + gRadExtra || dy > 2.0 + gRadExtra * 0.6) continue;
+      if (dist > SLIDE_REACH + gRadExtra || dy > 2.0 + gRadExtra * 0.6) continue;
       const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
       if (dot < 0.25 && dist > 1.2) continue;
       _slideHitSet.add(g);
@@ -1685,7 +1691,7 @@ function updateCombatVfx(dt) {
       const dx = cp.x - P.x;
       const dz = cp.z - P.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > 3.5) continue;
+      if (dist > SLIDE_REACH) continue;
       const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
       if (dot < 0.25 && dist > 1.2) continue;
       _slideHitSet.add(cc);
@@ -1938,6 +1944,7 @@ function meleeAttack() {
   const isHeavy = isSpin || step === 'roll' || isDash;
   const dmg = isHeavy ? 2 : 1;
   const reach = step === 'sprint' ? 4.4 : step === 'dashWhirl' ? 4.2 : step === 'dashCut' ? 4.1 : step === 3 ? 3.8 : step === 'roll' ? 3.9 : 3.2;
+  if (sleepingStones) sleepingStones.strike(P.x, P.z, reach);
   const minDot = isSpin ? -2.0 : step === 'sprint' ? 0.30 : step === 'roll' ? 0.15 : -0.15;
   const fwdX = Math.sin(P.facing);
   const fwdZ = Math.cos(P.facing);
@@ -1994,6 +2001,7 @@ function handlePlungeImpact(x, y, z) {
   triggerNovaVfx(x, y, z);
   burst(x, y + 0.45, z, 0xffe476, 24);
   dustBurst(x, y + 0.15, z, 14, surfaceAt(x, z));
+  if (sleepingStones) sleepingStones.strike(x, z, SLAM_REACH);
 
   let landed = 0;
   for (let j = glooms.length - 1; j >= 0; j--) {
@@ -2003,7 +2011,7 @@ function handlePlungeImpact(x, y, z) {
     const dx = gp.x - x;
     const dz = gp.z - z;
     const dist = Math.hypot(dx, dz);
-    if (dist > 4.8 + gRadExtra) continue;
+    if (dist > SLAM_REACH + gRadExtra) continue;
     _boltDir.set(dx || 1, 0, dz).normalize();
     const kResist = typeof g.knockResist === 'number' ? Math.max(0.3, g.knockResist) : 1.0;
     g.ky = Math.max(g.ky || 0, 7.6 * kResist);
@@ -2012,7 +2020,7 @@ function handlePlungeImpact(x, y, z) {
   }
   for (let j = cocoons.length - 1; j >= 0; j--) {
     const cp = cocoons[j].mesh.position;
-    if (Math.hypot(cp.x - x, cp.z - z) <= 4.8) {
+    if (Math.hypot(cp.x - x, cp.z - z) <= SLAM_REACH) {
       popCocoon(cocoons[j], j);
       landed++;
     }
@@ -4679,6 +4687,9 @@ function loop(now) {
   hubCtx.covered = Flow.status.endingCard; // the one cover over play that the other flags miss
   HubGates.hubTick(Math.min(frameSec, 1), hubCtx);
   HubGates.showGates(hubGates, PLACE_RECORDS, carriedTotems, failedWorlds);
+
+  // before the hit stop: stones and beams keep moving while a hit on a Gloom holds the game
+  if (sleepingStones) sleepingStones.step(dt);
 
   if (hitStopT > 0) {
     hitStopT = Math.max(0, hitStopT - dt);

@@ -1,7 +1,8 @@
 // ============================================================
 // sunlit-ruins.js - the island's own file. Its land, 'meadow-isle-v1': a meadow island in the
 // sea (GDD sunlit-ruins.md, Rule 1 and F1; values in places.js), and its 14 stone roads
-// (Rules 3, 5, 6 and 7, F2, F3 and F5; values below), laid out as landmarks and solid shapes.
+// (Rules 3, 5, 6 and 7, F2, F3 and F5; values below), laid out as landmarks and solid shapes,
+// and the rules for waking their stones with the staff (Rules 3 to 5, F3 and F4).
 // Classic script: defines the one global SunlitRuins. Loads after places.js (PLACES, whose island
 // record gets the landmarks) and world.js (noise2, smoothstep, registerGenerator), and before
 // game.js, which checks the place records.
@@ -200,6 +201,109 @@ const SunlitRuins = (() => {
     return ROADS.map((road) => layRoad(groundAt, road));
   }
 
+  // F3: reach is to the outline of a fallen stone, not its middle line. It is a rounded bar of radius
+  // lie_radius_m, `length` long, from the column's base back toward the stair: so the distance to the
+  // line between the middles of its two end circles, less their radius.
+  function outlineDistance(stone, x, z) {
+    const r = SIZES.lie_radius_m;
+    const back = (stone.x - x) * stone.ux + (stone.z - z) * stone.uz;
+    const a = Math.min(stone.length - r, Math.max(r, back));
+    return Math.hypot(x - stone.x + stone.ux * a, z - stone.z + stone.uz * a) - r;
+  }
+
+  // The stair and the ledge: ends of beams that always stand.
+  const STANDING = Object.freeze({ state: 'awake', stoodAt: 0 });
+
+  // One plain object per stone and per beam, in road order. Beam n runs from post n-1 to post n.
+  function sleepers(roads) {
+    const stones = [];
+    const beams = [];
+    for (const road of roads) {
+      const own = road.stones.map(({ n, x, z, length, asleep, group }) => ({ road: road.name, n, state: 'asleep',
+        angle: 90, x, z, ux: road.dir.x, uz: road.dir.z, length, asleep, group, struckAt: 0, stoodAt: 0 }));
+      stones.push(...own);
+      for (const { n, group } of road.beams) {
+        beams.push({ road: road.name, n, state: 'down', slide: 0, group, from: own[n - 2] || STANDING, to: own[n - 1] || STANDING });
+      }
+    }
+    return { stones, beams };
+  }
+
+  // Brings the rising stones up to `clock`. Returns whether any is still rising.
+  function riseStones(stones, clock, rise, setGroup) {
+    let rising = false;
+    for (let i = 0; i < stones.length; i++) {
+      const s = stones[i];
+      if (s.state !== 'rising') continue;
+      if (clock < s.stoodAt) {
+        s.angle = 90 * (1 - smoothstep(0, rise, clock - s.struckAt)); // F4
+        rising = true;
+      } else {
+        s.state = 'awake';
+        s.angle = 0;
+        setGroup(s.group, true);
+      }
+    }
+    return rising;
+  }
+
+  // A beam starts when its later end stood up, which can be part way through a step. Returns whether
+  // any is still sliding.
+  function slideBeams(beams, clock, slideTime, setGroup) {
+    let sliding = false;
+    for (let i = 0; i < beams.length; i++) {
+      const b = beams[i];
+      if (b.state === 'across' || b.from.state !== 'awake' || b.to.state !== 'awake') continue;
+      b.slide = Math.min(1, (clock - Math.max(b.from.stoodAt, b.to.stoodAt)) / slideTime);
+      if (b.slide < 1) {
+        b.state = 'sliding';
+        sliding = true;
+      } else {
+        b.state = 'across';
+        setGroup(b.group, true);
+      }
+    }
+    return sliding;
+  }
+
+  /**
+   * The waking rules for the roads `layOut` returned, with nothing drawn. `times` holds wake_rise_s and
+   * beam_slide_s in seconds; `setGroup(group, on)` switches a group of solid shapes. Returns
+   * { stones, beams, strike(x, z, reach), step(dt) }.
+   * stones: [{road, n, state: 'asleep' | 'rising' | 'awake', angle (degrees: 90 lying, 0 upright)}].
+   * beams: [{road, n, state: 'down' | 'sliding' | 'across', slide (0 to 1)}].
+   * strike wakes every sleeping stone within `reach` metres of (x, z) on the ground plan; step moves
+   * time on by `dt` seconds. Neither makes garbage.
+   * Example: const s = createStones(layOut(heightAt), { wake_rise_s: 1, beam_slide_s: 0.6 }, setColliderGroup);
+   * s.strike(-1, 150, 3.2); s.step(1); // s.stones[0].state === 'awake'
+   */
+  function createStones(roads, times, setGroup) {
+    const { stones, beams } = sleepers(roads);
+    let clock = 0; // runs only while something moves; every moment below is read off it
+    let busy = false;
+
+    function strike(x, z, reach) {
+      for (let i = 0; i < stones.length; i++) {
+        const s = stones[i];
+        if (s.state !== 'asleep' || outlineDistance(s, x, z) > reach) continue;
+        s.state = 'rising';
+        s.struckAt = clock;
+        s.stoodAt = clock + times.wake_rise_s;
+        setGroup(s.asleep, false);
+        busy = true;
+      }
+    }
+
+    function step(dt) {
+      if (!busy) return;
+      clock += dt;
+      const rising = riseStones(stones, clock, times.wake_rise_s, setGroup);
+      busy = slideBeams(beams, clock, times.beam_slide_s, setGroup) || rising;
+    }
+
+    return { stones, beams, strike, step };
+  }
+
   /**
    * F1: land height at (x, z). `p` is the record's terrain.params. The avenue runs from the middle
    * to (0, p.avenue); on it, hills and shoreline wobble fade out. Allocates nothing.
@@ -252,5 +356,5 @@ const SunlitRuins = (() => {
     }
   }
 
-  return Object.freeze({ ROADS, GRASS_TOTEMS, layOut });
+  return Object.freeze({ ROADS, GRASS_TOTEMS, layOut, createStones });
 })();

@@ -670,3 +670,276 @@ test('Edge cases: a jump from the grass under or beside an awake road never land
   }
   assert.ok(jumps > 200, `only ${jumps} jumps`);
 });
+
+// ---------- Story 135: a sleeping stone wakes when the staff reaches it (Rules 3 to 5, F3, F4) ----------
+
+game.activatePlace(ISLAND.terrain);
+const LAID = game.SunlitRuins.layOut(game.heightAt);
+const TIMES = { wake_rise_s: 1.0, beam_slide_s: 0.6 }; // the design's proposed times
+const noGroups = () => {};
+const rules = (times = TIMES, setGroup = noGroups) => game.SunlitRuins.createStones(LAID, times, setGroup);
+const road135 = (name) => ROADS.find((r) => r.name === name);
+const LONG = road135('long-road');
+const stoneOf = (w, r, i) => w.stones.find((s) => s.road === r.name && s.n === i);
+const beamOf = (w, r, i) => w.beams.find((b) => b.road === r.name && b.n === i);
+// F3: stone i lies from the column's base back toward the stair, as long as the column is tall.
+const lengthOf = (r, i) => r.top - H(r.at(6 * i));
+// A strike of no reach at the stone's middle, so only that stone wakes.
+function tap(w, r, i) {
+  const p = r.at(6 * i - lengthOf(r, i) / 2);
+  w.strike(p.x, p.z, 0);
+}
+const run = (w, frames, dt = 1 / 60) => { for (let i = 0; i < frames; i++) w.step(dt); };
+const near = (got, want, what, within = 1e-9) => assert.ok(Math.abs(got - want) <= within, `${what}: ${got}, not ${want}`);
+
+test('AC 4: a reach of 3.2 m wakes each of the 46 stones from 3.1 m on every side and not from 3.3 m', () => {
+  const c = Math.SQRT1_2;
+  let stones = 0;
+  for (const r of ROADS) {
+    for (let i = 1; i <= r.n; i++) {
+      stones++;
+      const length = lengthOf(r, i);
+      const from = 6 * i - length; // the near end
+      const spots = (d) => [
+        [from - d, 0],
+        [from + length / 2, 0.7 + d],
+        [from + length / 2, -0.7 - d],
+        [6 * i + d, 0],
+        [from + 0.7 - (0.7 + d) * c, (0.7 + d) * c],
+        [6 * i - 0.7 + (0.7 + d) * c, -(0.7 + d) * c],
+      ];
+      for (const [d, state] of [[3.1, 'rising'], [3.3, 'asleep']]) {
+        spots(d).forEach(([t, s], k) => {
+          const w = rules();
+          const p = r.at(t, s);
+          w.strike(p.x, p.z, 3.2);
+          assert.equal(stoneOf(w, r, i).state, state, `${r.name} ${i}, side ${k}, ${d} m`);
+        });
+      }
+    }
+  }
+  assert.equal(stones, 46);
+  assert.equal(rules().stones.length, 46);
+  assert.equal(rules().beams.length, 59);
+});
+
+// long-road with stone 1 awake, then stone 2 struck.
+function neighbourAwake() {
+  const w = rules();
+  tap(w, LONG, 1);
+  w.step(5);
+  tap(w, LONG, 2);
+  return w;
+}
+
+test('AC 5: 45 degrees at 0.5 s, awake at 1.0 s and the beam across at 1.6 s, in frames of 1/60 s', () => {
+  const w = neighbourAwake();
+  const s = stoneOf(w, LONG, 2);
+  const b = beamOf(w, LONG, 2);
+  run(w, 30);
+  near(s.angle, 45, 'angle at 0.5 s', 2.3); // the steepest a frame's turn gets
+  run(w, 29);
+  assert.equal(s.state, 'rising', 'just before 1.0 s');
+  run(w, 2);
+  assert.equal(s.state, 'awake', 'within a frame of 1.0 s');
+  run(w, 34);
+  assert.notEqual(b.state, 'across', 'just before 1.6 s');
+  run(w, 2);
+  assert.equal(b.state, 'across', 'within a frame of 1.6 s');
+});
+
+test('AC 5: the same moments in one step each', () => {
+  const w = neighbourAwake();
+  const s = stoneOf(w, LONG, 2);
+  const b = beamOf(w, LONG, 2);
+  w.step(0.5);
+  near(s.angle, 45, 'angle at 0.5 s');
+  w.step(0.499);
+  assert.equal(s.state, 'rising');
+  w.step(0.002);
+  assert.equal(s.state, 'awake');
+  w.step(0.598);
+  assert.equal(b.state, 'sliding');
+  w.step(0.002);
+  assert.equal(b.state, 'across');
+});
+
+test('AC 5: a second swing at 0.5 s changes nothing', () => {
+  const trace = (again) => {
+    const w = neighbourAwake();
+    return Array.from({ length: 100 }, (_, f) => {
+      if (f === 30 && again) tap(w, LONG, 2);
+      w.step(1 / 60);
+      const s = stoneOf(w, LONG, 2);
+      const b = beamOf(w, LONG, 2);
+      return `${s.state} ${s.angle} ${b.state} ${b.slide}`;
+    });
+  };
+  const once = trace(false);
+  const twice = trace(true);
+  once.forEach((line, f) => assert.equal(twice[f], line, `frame ${f}`));
+});
+
+test('AC 6: long-road woken in three orders ends with the same 6 beams across, none moving before both ends are awake', () => {
+  for (const order of [[1, 2, 3, 4, 5], [5, 4, 3, 2, 1], [3, 2, 4, 1, 5]]) {
+    const w = rules();
+    const stands = (i) => i === 0 || i === 6 || stoneOf(w, LONG, i).state === 'awake';
+    for (let f = 0; f < 300; f++) {
+      if (f % 24 === 0 && f / 24 < 5) tap(w, LONG, order[f / 24]); // 0.4 s apart: risings overlap
+      w.step(1 / 60);
+      for (let i = 1; i <= 6; i++) {
+        if (beamOf(w, LONG, i).state !== 'down') assert.ok(stands(i - 1) && stands(i), `${order}: beam ${i} at frame ${f}`);
+      }
+    }
+    const across = w.beams.filter((b) => b.state === 'across').map((b) => `${b.road} ${b.n}`);
+    assert.equal(across.join(), [1, 2, 3, 4, 5, 6].map((i) => `long-road ${i}`).join(), `${order}`);
+  }
+});
+
+test('Edge cases: first-stone has one beam, from the stair, and no second', () => {
+  const r = road135('first-stone');
+  const w = rules();
+  tap(w, r, 1);
+  w.step(5);
+  assert.equal(w.beams.filter((b) => b.road === r.name).length, 1);
+  assert.equal(beamOf(w, r, 1).state, 'across');
+});
+
+test('F4: the angle is 75.9375 degrees at 0.25 s and 14.0625 at 0.75 s', () => {
+  const w = rules();
+  tap(w, LONG, 1);
+  w.step(0.25);
+  near(stoneOf(w, LONG, 1).angle, 75.9375, 'at 0.25 s');
+  w.step(0.5);
+  near(stoneOf(w, LONG, 1).angle, 14.0625, 'at 0.75 s');
+});
+
+test('A long step: one step past the rise and the slide ends awake and across with no time lost', () => {
+  const w = rules();
+  tap(w, LONG, 1);
+  w.step(5);
+  assert.equal(stoneOf(w, LONG, 1).state, 'awake');
+  assert.equal(stoneOf(w, LONG, 1).angle, 0);
+  assert.equal(beamOf(w, LONG, 1).state, 'across');
+
+  const half = rules();
+  tap(half, LONG, 1);
+  half.step(1.3);
+  assert.equal(stoneOf(half, LONG, 1).state, 'awake');
+  assert.equal(beamOf(half, LONG, 1).state, 'sliding');
+  near(beamOf(half, LONG, 1).slide, 0.5, 'slide at 1.3 s');
+});
+
+test('A long step: the beam between two neighbours starts when the later one stands', () => {
+  const w = rules();
+  tap(w, LONG, 1);
+  w.step(0.4);
+  tap(w, LONG, 2);
+  w.step(0.99);
+  assert.equal(beamOf(w, LONG, 2).state, 'down');
+  w.step(0.02);
+  near(beamOf(w, LONG, 2).slide, 0.01 / 0.6, 'slide just after 1.4 s');
+});
+
+test('Rule 5: a beam goes on sliding while another stone rises', () => {
+  const w = rules();
+  tap(w, LONG, 1);
+  w.step(1.0);
+  tap(w, LONG, 5);
+  w.step(0.3);
+  assert.equal(stoneOf(w, LONG, 5).state, 'rising');
+  near(beamOf(w, LONG, 1).slide, 0.5, 'slide at 1.3 s');
+});
+
+test('A long step: one step and 100 small ones end in the same numbers', () => {
+  const after = (steps) => {
+    const w = rules();
+    tap(w, LONG, 1);
+    w.step(0.4);
+    tap(w, LONG, 2);
+    run(w, steps, 1.3 / steps);
+    return [1, 2].flatMap((i) => [stoneOf(w, LONG, i), beamOf(w, LONG, i)]);
+  };
+  const one = after(1);
+  after(100).forEach((thing, k) => {
+    assert.equal(thing.state, one[k].state, `thing ${k}`);
+    near(thing.angle ?? thing.slide, one[k].angle ?? one[k].slide, `thing ${k}`);
+  });
+});
+
+test('Times are data: other wake_rise_s and beam_slide_s move the moments', () => {
+  for (const [rise, slide] of [[0.5, 0.3], [2.0, 1.5]]) {
+    const w = rules({ wake_rise_s: rise, beam_slide_s: slide });
+    const s = stoneOf(w, LONG, 1);
+    const b = beamOf(w, LONG, 1);
+    tap(w, LONG, 1);
+    w.step(rise / 2);
+    near(s.angle, 45, `${rise}: angle half way`);
+    w.step(rise / 2 - 0.001);
+    assert.equal(s.state, 'rising', `${rise}`);
+    w.step(0.002);
+    assert.equal(s.state, 'awake', `${rise}`);
+    w.step(slide - 0.002);
+    assert.equal(b.state, 'sliding', `${slide}`);
+    w.step(0.002);
+    assert.equal(b.state, 'across', `${slide}`);
+  }
+});
+
+test('Solid shapes: the row goes at the strike, the column comes at awake and the discs at across', () => {
+  game.activatePlace(ISLAND.terrain);
+  const w = rules(TIMES, game.setColliderGroup);
+  tap(w, LONG, 1);
+  w.step(5);
+  const solid = () => game.getNearbyColliders(0, 0, 400, []).filter((c) => c.group);
+  const counts = () => solid().reduce((m, c) => m.set(c.group, (m.get(c.group) || 0) + 1), new Map());
+  const before = counts();
+  assert.ok(before.get('long-road/asleep-2') >= 2, 'the sleeping row is solid');
+  const moving = ['long-road/asleep-2', 'long-road/stone-2', 'long-road/beam-2'];
+  const check = (row, column, discs, when) => {
+    const now = counts();
+    assert.equal(now.get(moving[0]) || 0, row, `${when}: row`);
+    assert.equal(now.get(moving[1]) || 0, column, `${when}: column`);
+    assert.equal(now.get(moving[2]) || 0, discs, `${when}: discs`);
+    for (const g of new Set([...before.keys(), ...now.keys()])) {
+      if (!moving.includes(g)) assert.equal(now.get(g), before.get(g), `${when}: ${g}`);
+    }
+  };
+  const row = before.get(moving[0]);
+  check(row, 0, 0, 'asleep');
+  tap(w, LONG, 2);
+  check(0, 0, 0, 'struck');
+  w.step(0.5);
+  check(0, 0, 0, 'rising');
+  w.step(0.6);
+  check(0, 1, 0, 'awake');
+  const column = solid().find((c) => c.group === moving[1]);
+  near(column.r, 0.7, 'column radius');
+  near(column.topY, LONG.top, 'column top');
+  w.step(0.6);
+  check(0, 1, 5, 'across');
+  game.activatePlace(ISLAND.terrain);
+});
+
+test('Edge cases: one swing between two stones wakes both', () => {
+  const w = rules();
+  const p = LONG.at((6 + 12 - lengthOf(LONG, 2)) / 2);
+  w.strike(p.x, p.z, 3.2);
+  assert.equal(stoneOf(w, LONG, 1).state, 'rising');
+  assert.equal(stoneOf(w, LONG, 2).state, 'rising');
+});
+
+test('Edge cases: a swing at an awake stone, and a step with nothing moving, change nothing', () => {
+  let switched = 0;
+  const w = rules(TIMES, () => { switched++; });
+  w.step(5);
+  assert.equal(switched, 0);
+  tap(w, LONG, 1);
+  w.step(5);
+  const count = switched;
+  tap(w, LONG, 1);
+  w.step(5);
+  assert.equal(switched, count);
+  assert.equal(stoneOf(w, LONG, 1).state, 'awake');
+  assert.equal(stoneOf(w, LONG, 1).angle, 0);
+});
