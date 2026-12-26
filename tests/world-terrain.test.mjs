@@ -1092,7 +1092,7 @@ test('Story 133 boot check: a bad group, a bad on or an on with no group is reje
   const W = loadV();
   const rows = [
     [{ group: '' }, 'group'], [{ group: 7 }, 'group'], [{ group: null }, 'group'], [{ group: 7, on: false }, 'group'],
-    [{ group: 'a', on: 'yes' }, 'on'], [{ group: 'a', on: 0 }, 'on'], [{ on: 1 }, 'on'],
+    [{ group: 'a', on: 'yes' }, 'on'], [{ group: 'a', on: 0 }, 'on'], [{ group: 'a', on: null }, 'on'], [{ on: 1 }, 'on'],
     [{ on: false }, 'on'], [{ on: true }, 'on'],
   ];
   for (const [fields, name] of rows) {
@@ -1281,6 +1281,23 @@ test('Story 125 AC7: nothing stands within 2.98 of a path or inside a clearing o
   }
   for (const [what, n] of Object.entries(tally)) assert.ok(n > 0, 'the test reaches ' + what);
   assert.ok(beside.has('fern') && beside.has('pine'), 'ferns and pines stand right up to the path edge');
+});
+
+test('Story 125 AC7: no tree or cactus of any kind stands under n.y 0.78', () => {
+  const { W, build } = scatterLab();
+  const lands = [['tree', 5, { meadow: 1 }], ['cactus', 5, { desert: 1 }], ['pineSnow', 5, { snow: 1 }],
+    ['palm', 2, { desert: 1 }], ['willow', 2, { meadow: 1 }]];
+  for (const [kind, high, weights] of lands) {
+    W.registerGenerator('rolling ' + kind, kindLand((x) => high + Math.sin(x), weights));
+    W.activatePlace({ generator: 'rolling ' + kind });
+    let steepest = 1;
+    for (const [cx, cz] of CHUNKS) {
+      for (const t of build(cx, cz).things) {
+        if (t.kind === kind) steepest = Math.min(steepest, W.terrainNormalAt(t.x, t.z).y);
+      }
+    }
+    assert.ok(steepest >= 0.78 && steepest < 0.82, kind + ': the steepest stands on n.y ' + steepest);
+  }
 });
 
 test('Story 125 AC7: the fern beside a tree is tested at its own spot, and only the fern is left out', () => {

@@ -3650,6 +3650,7 @@ function sea139() {
   // a chance message, such as a rare animal nearby, would cover the one being tested
   const toast = run.get('toast');
   run.sandbox.toast = (text, ...rest) => { if (/^(The sea|Another message)/.test(text)) toast(text, ...rest); };
+  run.get('_animalCtx').toast = run.get('_enemyCtx').toast = run.sandbox.toast; // these two hold the real one
   const swells = [];
   run.get('Sound').seaSwell = (strength) => swells.push({ strength, at: run.get('time') });
   // floating at the surface, `d` metres south of the middle
@@ -3711,7 +3712,10 @@ test('Story 139: the current carries the player home and moves neither a Gloom n
 test('Story 139: the line shows as the current first catches, at most once in 20 s, for 3 s, and is read out', () => {
   const run = sea139();
   const said = run.doc.getElementById('gateInfo');
-  run.float(240);
+  run.float(235.9);
+  run.frame();
+  assert.ok(run.shown() !== SEA_LINE, 'nothing before 236 m');
+  run.float(236.2);
   run.frame();
   assert.equal(run.shown(), SEA_LINE);
   assert.equal(said.textContent, SEA_LINE);
@@ -3722,11 +3726,11 @@ test('Story 139: the line shows as the current first catches, at most once in 20
   assert.equal(said.textContent, '', 'cleared, so the same words are read again');
 
   run.float(100);
-  run.frame(960);
+  run.frame(1002);
   run.float(240);
-  run.frame(); // 19.2 s
+  run.frame(); // 19.9 s
   assert.equal(run.shown(), '', 'a second pull within 20 s says nothing');
-  for (let i = 0; i < 120; i++) { // held out there, to 21.2 s
+  for (let i = 0; i < 120; i++) { // held out there, to 21.9 s
     run.float(240);
     run.frame();
   }
@@ -3753,7 +3757,10 @@ test('Story 139: swells are 4 s apart, also for a swimmer crossing the 236 m lin
     run.frame(5);
   }
   assert.ok(run.swells.length >= 2 && run.swells.length <= 3, `${run.swells.length} swells in 10 s`);
-  for (let i = 1; i < run.swells.length; i++) assert.ok(run.swells[i].at - run.swells[i - 1].at >= 4, 'at least 4 s apart');
+  for (let i = 1; i < run.swells.length; i++) {
+    const gap = run.swells[i].at - run.swells[i - 1].at;
+    assert.ok(gap >= 4 && gap < 4.2, `${gap} s apart`);
+  }
   assert.ok(run.swells[0].strength > 0 && run.swells[0].strength <= 1);
 
   run.swells.length = 0;
@@ -3810,10 +3817,11 @@ test('Story 139: the foam compiles nothing the bubbles have not, and adds no lig
   const run = sea139();
   const lights = () => {
     let n = 0;
-    run.scene.traverse((o) => { if (o.isLight) n++; });
+    run.scene.traverse((o) => { if (/Light$/.test(o.constructor.name)) n++; });
     return n;
   };
   const before = lights();
+  assert.ok(before > 0, 'the lights are counted');
   run.float(245);
   run.frame(30);
   const foam = run.foam();
@@ -3832,6 +3840,10 @@ test('Story 139: the island has no pearl past 235 m, and the hub keeps its pearl
   run.float(235);
   for (let i = 0; i < 200; i++) run.get('spawnPickup')('pearl');
   assert.ok(pearls().length > 20, `${pearls().length} pearls`);
+  const had = pearls().length;
+  run.float(250); // and with the player past the edge
+  for (let i = 0; i < 200; i++) run.get('spawnPickup')('pearl');
+  assert.ok(pearls().length > had, 'some still come');
   assert.ok(pearls().every((p) => Math.hypot(p.position.x, p.position.z) <= 235), 'all within reach');
 
   const hub = boot132('');
@@ -3842,9 +3854,9 @@ test('Story 139: the island has no pearl past 235 m, and the hub keeps its pearl
     .find((p) => height(p.x, p.z) < -1.6);
   assert.ok(far, 'deep water 300 m out in the hub');
   Object.assign(hub.dbg.P, far);
-  const had = count();
+  const before = count();
   for (let i = 0; i < 50; i++) hub.get('spawnPickup')('pearl');
-  assert.ok(count() > had, 'pearls appeared');
+  assert.ok(count() > before, 'pearls appeared');
   assert.ok(hub.dbg.pickups.some((p) => p.userData.kind === 'pearl' && Math.hypot(p.position.x, p.position.z) > 235), 'past 235 m');
 });
 
@@ -3868,6 +3880,7 @@ test('Story 139: a soft landing on grass puffs grass and petals, half as many on
   }
   assert.deepEqual(land('high', 'sand'), Array(8).fill(0xe6d49c), "today's sand dust");
   assert.deepEqual(land('fast', 'sand'), Array(4).fill(0xe6d49c), 'half of it on Fast');
+  assert.deepEqual(land('high', 'stone'), Array(8).fill(0xb5afa8), "today's stone dust");
 
   // and a real fall reaches it
   run.put({ x: 0, z: 166 });
@@ -4093,7 +4106,9 @@ test('Story 137 AC 26: at every quality waking all 46 stones changes no light, m
     ].join(' ');
     const before = state();
     run.stones.strike(0, 0, 1000);
-    frames(120);
+    frames(30);
+    assert.ok(run.stones.rising && state() === before, `${quality}: changed while the stones rise`);
+    frames(90);
     assert.equal(run.stones.stones.filter((s) => s.state === 'awake').length, 46);
     assert.equal(state(), before, `${quality}: lights, materials or shadows changed`);
   }
@@ -4593,4 +4608,48 @@ test('Story 136: in the hub a swing on a high shape carries the player over its 
   assert.equal(dbg.meleeAttack(), true);
   run.frame(60);
   assert.ok(dbg.P.y < rock.topY - 0.5, `still at ${dbg.P.y}`);
+});
+
+test('Story 137 Game Feel: while playing, sleeping stones breathe and the dead ruins keep still', () => {
+  const run = island135();
+  const ruins = all137(run, (o) => o.name === 'dead-ruins')[0];
+  const place = () => `${ruins.instanceMatrix.array.join()} ${ruins.position.x} ${ruins.position.y} ${ruins.position.z}`;
+  const stones = matrices137(run);
+  const still = place();
+  run.frame(45);
+  assert.ok(matrices137(run) !== stones, 'no stone in view moved in 0.75 s');
+  assert.ok(place() === still, 'the dead ruins moved');
+});
+
+test('Story 132: the hub and the island keep the same lights, of every kind, at every quality', () => {
+  for (const [hash, want] of [['', { HemisphereLight: 1, DirectionalLight: 1, PointLight: 3 }], ['#island', { HemisphereLight: 1, DirectionalLight: 1, PointLight: 1 }]]) {
+    const run = boot132(hash);
+    run.play();
+    for (const quality of QUALITIES) {
+      run.dbg.setQuality(quality);
+      run.frame(10);
+      const kinds = {};
+      run.scene.traverse((o) => { if (/Light$/.test(o.constructor.name)) kinds[o.constructor.name] = (kinds[o.constructor.name] || 0) + 1; });
+      assert.deepEqual(kinds, want, `${hash || 'hub'} on ${quality}`);
+    }
+  }
+});
+
+test('Story 132 AC1: nothing unseen holds the player back anywhere on the island or in the sea round it', () => {
+  const run = island135();
+  const held = [];
+  let spots = 0;
+  for (let out = 15; out <= 240; out += 15) {
+    for (let turn = 0; turn < 24; turn++) {
+      const p = { x: out * Math.sin((turn * Math.PI) / 12), z: out * Math.cos((turn * Math.PI) / 12) };
+      run.put(p);
+      run.calm();
+      run.frame();
+      if (near132(run, p.x, p.z, 1).length) continue; // something to see stands here
+      spots++;
+      if (Math.hypot(run.dbg.P.x - p.x, run.dbg.P.z - p.z) > 0.3) held.push(`${p.x.toFixed()}, ${p.z.toFixed()}`);
+    }
+  }
+  assert.ok(spots > 250, `${spots} spots`);
+  assert.equal(held.join('; '), '');
 });

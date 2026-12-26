@@ -878,6 +878,7 @@ test('getNearbyColliders handles totem collider and zero-GC array reuse in math 
   assert.equal(out[0].x, 12);
   assert.equal(out[0].z, -8);
   assert.equal(out[0].r, 1.1);
+  assert.ok(Math.abs(out[0].topY - W.heightAt(12, -8) - 3.6) < 1e-9, 'as tall as before Story 133');
 
   W.getNearbyColliders(40, 40, 5, out);
   assert.equal(out.length, 0);

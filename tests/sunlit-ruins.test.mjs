@@ -1147,6 +1147,16 @@ test('Game Feel: a sleeping stone lies 0.9 high back toward the stair, stands 1-
   assert.equal(off.join(', '), '', 'ends further than 5 cm from 0.9 m');
 });
 
+test('Game Feel: a rising stone is drawn at the angle it has reached', () => {
+  const d = drawn();
+  const lean = (k) => {
+    partWay(d, k);
+    const up = new THREE3.Vector3().setFromMatrixColumn(matrixOf(d.mesh('long-road/stones'), 0), 1).normalize();
+    return (Math.acos(up.y) * 180) / Math.PI;
+  };
+  for (const k of [0.25, 0.5, 0.75]) near(lean(k), 90 * (1 - k), `${k} of the way up`, 4); // the grass tilts it a little
+});
+
 test('Game Feel: a sleeping stone breathes 2 cm every 3 s, and an awake one not at all', () => {
   const d = drawn();
   const camera = cameraAt(LONG, 20, true);
@@ -1164,6 +1174,7 @@ test('Game Feel: a sleeping stone breathes 2 cm every 3 s, and an awake one not 
     return stones.instanceMatrix.array[13];
   };
   near(at(3.4), at(0.4), 'one breath later');
+  assert.ok(Math.abs(at(1.4) - at(0.4)) > 0.001, 'a third of a breath later it is elsewhere');
   near(at(0.4) + at(1.9), at(1) + at(2.5), 'half a breath is the other way', 1e-5);
   assert.ok(Math.abs(at(0.4) - at(1.9)) > 0.001, 'half a breath later it is elsewhere');
   Object.assign(stoneOf(d.w, LONG, 1), { state: 'awake', angle: 0 }); // the others still sleep
@@ -1303,6 +1314,7 @@ test('Dead ruins: 14 low groups beside the stairs, clear of paths, posts, totems
     for (const path of TRAILS) assert.ok(toPath(l, path) >= 4, `${l.id}: ${toPath(l, path)} m from a path`);
     assert.ok(posts.every((q) => dist(l, q) >= 5.5), `${l.id} is near a post`);
     assert.ok(others.every((q) => dist(l, q) >= 6), `${l.id} is near a totem or secret`);
+    near(dist(l, ROADS[i].at(0)), 6, `${l.id} from its stair`, 1e-6);
     const solid = shapesOf([l]);
     assert.equal(solid.length, 3, l.id);
     for (const c of solid) assert.ok(c.standable && H2(c.x, c.z) > 2 && c.topY - H2(c.x, c.z) <= 1.2, `${l.id} piece`);
