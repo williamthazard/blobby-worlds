@@ -47,6 +47,26 @@ const SunlitRuins = (() => {
     ruin_sink_m: 0.08, // fixed
   };
 
+  // The island's two kindnesses (GDD Rules 2 and 11, F7). Ranges: sea_edge_m 230-280, current_gain
+  // 0.3-1.0, current_max 9-12. Boundaries: current_max above 8.75 (the swim with the breath relic),
+  // sea_edge_m at least radius + wobble + 22.
+  const RULES = Object.freeze({
+    sea_edge_m: 235,
+    current_gain: 0.5,
+    current_max: 9, // m/s
+    soft_landing_m: 3, // a drop this far or more lands soft
+    pull_felt: 0.5, // m/s (236 m): the foam, the sound and the line start past it
+    line_gap_s: 20,
+    line_show_s: 3,
+    swell_every_s: 4,
+  });
+
+  // The foam's lines. `count` is halved on Fast.
+  const FOAM = {
+    count: 24, near_m: 2, far_m: 12, short_m: 1.5, long_m: 3.5, width_m: 0.09, bend_m: 0.25,
+    life_s: 3, grow_s: 0.4, shrink_s: 0.8, drift: 1, lift_m: 0.06, colour: 0xf2fbff, opacity: 0.6,
+  };
+
   // One group of dead ruins: the tall stump, the low stump and the fallen piece. (u, v) is from the
   // group's middle before its turn; `r` and `top` are each one's solid shape.
   const RUIN_PIECES = [
@@ -784,6 +804,75 @@ if ( nearer && part > 0.0 && cameraPosition.y + toStone.y > uFeet.y + 0.1 ) {
   }
 
   /**
+   * The foam of the sea current: thin curved lines on the water round the player, drifting toward
+   * shore while the current pulls. Its material compiles to the bubbles' shader, so showing it for
+   * the first time freezes nothing. step() makes no garbage.
+   * Example: const foam = createFoam(Shaders.waterHeightAt); scene.add(foam.mesh);
+   * foam.step(dt, time, P.x, P.z, P.seaPull, false);
+   */
+  function createFoam(waterHeightAt) {
+    const geo = new THREE.PlaneGeometry(1, FOAM.width_m, 8, 1);
+    const pos = geo.attributes.position.array;
+    for (let i = 0; i < pos.length; i += 3) pos[i + 1] += FOAM.bend_m * (1 - 4 * pos[i] * pos[i]);
+    geo.rotateX(-Math.PI / 2); // flat on the water, bulging toward local -z
+    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({
+      color: 0xffffff, transparent: true, opacity: FOAM.opacity, depthWrite: false,
+    }), FOAM.count);
+    mesh.name = 'sea-foam';
+    mesh.frustumCulled = false; // the lines follow the player, far from the mesh's own middle
+    mesh.renderOrder = 1; // after the water, which would otherwise paint over it
+    mesh.visible = false;
+    const w = makeScratch();
+    const tint = new THREE.Color(FOAM.colour);
+    const lines = [];
+    for (let i = 0; i < FOAM.count; i++) {
+      lines.push({ x: 0, z: 0, length: 0, age: 0, left: 0 });
+      mesh.setColorAt(i, tint);
+    }
+
+    function step(dt, time, px, pz, pull, fast) {
+      const pulling = pull > RULES.pull_felt;
+      if (!pulling && !mesh.visible) return; // nothing to draw: no matrices to rewrite or upload
+      const most = fast ? FOAM.count / 2 : FOAM.count;
+      const speed = pull + FOAM.drift;
+      let alive = false;
+      for (let i = 0; i < FOAM.count; i++) {
+        const l = lines[i];
+        const wanted = pulling && i < most;
+        if (l.left <= 0 && wanted) {
+          const angle = Math.random() * Math.PI * 2;
+          const away = FOAM.near_m + Math.random() * (FOAM.far_m - FOAM.near_m);
+          l.x = px + Math.cos(angle) * away;
+          l.z = pz + Math.sin(angle) * away;
+          l.length = FOAM.short_m + Math.random() * (FOAM.long_m - FOAM.short_m);
+          l.age = 0;
+          l.left = FOAM.life_s * (0.7 + Math.random() * 0.6);
+        }
+        let size = 0;
+        if (l.left > 0) {
+          const r = Math.hypot(l.x, l.z);
+          l.age += dt;
+          // shrinks away before it would cross the edge, and soon once nothing wants it
+          l.left = Math.min(l.left - dt, (r - RULES.sea_edge_m) / speed - dt, wanted ? Infinity : FOAM.shrink_s);
+          if (l.left > 0) {
+            l.x -= (l.x / r) * speed * dt;
+            l.z -= (l.z / r) * speed * dt;
+            size = Math.min(1, l.age / FOAM.grow_s, l.left / FOAM.shrink_s);
+            alive = true;
+          }
+        }
+        w.q.setFromAxisAngle(w.up, Math.atan2(l.x, l.z)); // along the shore
+        w.at.set(l.x, waterHeightAt(l.x, l.z, time) + FOAM.lift_m, l.z);
+        mesh.setMatrixAt(i, w.m.compose(w.at, w.q, w.size.set(l.length * size, 1, size)));
+      }
+      mesh.visible = alive;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+
+    return { mesh, step };
+  }
+
+  /**
    * F1: land height at (x, z). `p` is the record's terrain.params. The avenue runs from the middle
    * to (0, p.avenue); on it, hills and shoreline wobble fade out. Allocates nothing.
    * Example: activatePlace(record.terrain); heightAt(0, 166) // p.land, on the avenue
@@ -835,5 +924,5 @@ if ( nearer && part > 0.0 && cameraPosition.y + toStone.y > uFeet.y + 0.1 ) {
     }
   }
 
-  return Object.freeze({ ROADS, GRASS_TOTEMS, layOut, createStones, createRuins });
+  return Object.freeze({ ROADS, GRASS_TOTEMS, RULES, layOut, createStones, createRuins, createFoam });
 })();

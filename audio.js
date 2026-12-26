@@ -916,6 +916,15 @@ const Sound = {
     this.noiseBurst(520, 0.9, 'lowpass', 0.12, 0.06 * k);
   },
 
+  /**
+   * One long soft wave of the island's sea current: noise only, so it is never a second tune.
+   * `strength` runs from 0 to 1 with the pull. Example: Sound.seaSwell(P.seaPull / 9)
+   */
+  seaSwell(strength = 0.5) {
+    const volume = 0.035 + 0.045 * Math.max(0, Math.min(1, strength));
+    this.noiseBurst(520, 0.7, 'lowpass', 3.2, volume, 0, 1.4);
+  },
+
   splash(intensity = 0.6) {
     if (!this.ctx || this.muted) return;
     const k = Math.max(0.2, Math.min(1, intensity));

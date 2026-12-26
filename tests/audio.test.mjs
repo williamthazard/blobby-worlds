@@ -464,3 +464,29 @@ test('each region plays one melody: every lead note lands on the beat', () => {
     assert.deepEqual(offBeat, [], `${id} has lead notes off the beat`);
   }
 });
+
+test('Story 139: the sea swell is slow noise with no notes, louder with strength, silent when muted or not started', () => {
+  const ctx = makeMockAudioContext();
+  const Sound = loadAudio(ctx);
+  Sound.seaSwell(1);
+  assert.equal(ctx.calls.length, 0, 'not started');
+
+  Sound.ctx = ctx;
+  Sound.master = {};
+  Sound.muted = true;
+  Sound.seaSwell(1);
+  assert.equal(ctx.calls.length, 0, 'muted');
+
+  Sound.muted = false;
+  const bursts = [];
+  const burst = Sound.noiseBurst.bind(Sound);
+  Sound.noiseBurst = (...a) => { bursts.push(a); burst(...a); };
+  Sound.seaSwell(0.1);
+  Sound.seaSwell(1);
+  assert.ok(ctx.calls.some(([kind]) => kind === 'noise'));
+  assert.ok(ctx.calls.every(([kind]) => kind !== 'osc'), 'no notes');
+  const [soft, loud] = bursts;
+  const [, , , seconds, volume, , attack] = loud;
+  assert.ok(seconds >= 3 && attack >= 1, `${seconds} s, rising over ${attack} s`);
+  assert.ok(volume > soft[4] && volume <= 0.085, `${soft[4]} then ${volume}`);
+});

@@ -46,6 +46,8 @@ const ruins = ON_ISLAND ? SunlitRuins.createRuins({
   onLand: (x, y, z) => stonePuff(x, y, z, 4, 0),
 }) : null;
 if (ruins) scene.add(ruins.group);
+const seaFoam = ON_ISLAND ? SunlitRuins.createFoam(Shaders.waterHeightAt) : null;
+if (seaFoam) scene.add(seaFoam.mesh);
 // The whole island is one region. Its id is the one the music and the Gloom kinds already use.
 const islandRegion = ON_ISLAND ? Object.freeze({ id: 'sunlitRuins', name: startPlace.name, subtitle: startPlace.subtitle }) : null;
 
@@ -410,6 +412,58 @@ function dustBurst(x, y, z, count = 4, surface = 'grass') {
       0.8 + Math.random() * 0.5
     );
   }
+}
+
+// The meadow's grass and flower colours in linear light (particle colours are not converted), turn about.
+const GRASS_BITS = [0x338011, 0x61ab1d];
+const PETAL_BITS = [0xffbe22, 0x357aff, 0x8a49ff, 0xff3b2d, 0xffe7a1];
+
+// A soft landing (GDD sunlit-ruins.md, Rule 11): grass and petals on grass, today's dust elsewhere.
+function softLanding(x, y, z, count, surface) {
+  const share = getQuality() === 'fast' ? 0.5 : 1;
+  if (surface !== 'grass') {
+    dustBurst(x, y, z, (count * share) | 0, surface);
+    return;
+  }
+  const n = (count * 1.5 * share) | 0;
+  for (let i = 0; i < n; i++) {
+    const from = i % 2 ? PETAL_BITS : GRASS_BITS;
+    spawnPooled(
+      particlePool,
+      x + (Math.random() - 0.5) * 0.6,
+      y + 0.15,
+      z + (Math.random() - 0.5) * 0.6,
+      from[(i >> 1) % from.length],
+      (Math.random() - 0.5) * 3.4,
+      2.4 + Math.random() * 1.6,
+      (Math.random() - 0.5) * 3.4,
+      0.9 + Math.random() * 0.4,
+      -4, // light: falls slower than dust
+      1.2 + Math.random() * 0.6
+    );
+  }
+}
+
+// The island's sea (F7) as it is heard and seen: the line that says why, the swell and the foam.
+let seaPulled = false;
+let seaLineAt = -Infinity;
+let seaSwellAt = -Infinity; // one clock, so crossing the line again and again never crowds the swells
+function updateSea(dt) {
+  const rules = SunlitRuins.RULES;
+  const pulling = P.seaPull > rules.pull_felt;
+  if (pulling && !seaPulled && time - seaLineAt >= rules.line_gap_s) {
+    seaLineAt = time;
+    const line = 'The sea carries you home.';
+    toast(line, 600, rules.line_show_s * 1000);
+    sayGate(line);
+    setTimeout(() => sayGate(''), rules.line_show_s * 1000); // so the same words are read again
+  }
+  seaPulled = pulling;
+  if (pulling && time - seaSwellAt >= rules.swell_every_s) {
+    seaSwellAt = time;
+    Sound.seaSwell(P.seaPull / rules.current_max);
+  }
+  seaFoam.step(dt, time, P.x, P.z, P.seaPull, getQuality() === 'fast');
 }
 
 function splashBurst(x, y, z, count = 6) {
@@ -876,6 +930,8 @@ let stars = 0;
 function spawnPickup(kind) {
   const spot = kind === 'pearl' ? waterSpot(P.x, P.z, 6, 30) : landSpot(P.x, P.z, 8, 32, 0.6);
   if (!spot) return;
+  // on the island a pearl past the sea's edge would be out of reach; the next frame tries again
+  if (ON_ISLAND && kind === 'pearl' && Math.hypot(spot.x, spot.z) > SunlitRuins.RULES.sea_edge_m) return;
   const mesh = kind === 'pearl' ? Models.makePearlPickup() : Models.makeStarPickup();
   const baseY = kind === 'pearl' ? spot.h + 0.55 : spot.h + 1.05;
   mesh.position.set(spot.x, baseY, spot.z);
@@ -3961,7 +4017,7 @@ function updateQuestUI() {
 let toastTimer = null;
 let lastToastAt = 0;
 let lastToastText = '';
-function toast(text, minGap = 600) {
+function toast(text, minGap = 600, showMs = 2600) {
   const now = performance.now();
   if (text === lastToastText && now - lastToastAt < Math.max(4000, minGap)) return;
   lastToastAt = now;
@@ -3971,7 +4027,7 @@ function toast(text, minGap = 600) {
   el.textContent = text;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => el.classList.remove('show'), showMs);
 }
 
 const airWrapEl = document.getElementById('airWrap');
@@ -4469,6 +4525,7 @@ Physics.init(renderer.domElement, {
   onDrownDamage: (dmg) => damagePlayer(dmg, 'drown'),
   onToast: toast,
   onDust: dustBurst,
+  onSoftLanding: softLanding,
   onSplash: splashBurst,
   onFootprint: stampFootprint,
   getLockCandidates,
@@ -4484,6 +4541,7 @@ Physics.init(renderer.domElement, {
     else scene.add(firstPersonLightStandIn);
   },
 });
+if (ON_ISLAND) Physics.setPlaceRules(SunlitRuins.RULES);
 
 renderHeartsUI();
 
@@ -4720,6 +4778,7 @@ function loop(now) {
   }
 
   Physics.updatePlayer(dt, time, player, buildLookCandidates());
+  if (seaFoam) updateSea(dt);
   HubGates.clearView(hubGates, camera.position, P);
   HubGates.announceGates(hubGates, P, sayGate);
   updateAirUI();

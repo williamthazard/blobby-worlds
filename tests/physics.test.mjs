@@ -1937,3 +1937,198 @@ test('mouse look: a locked left-click (no clientX) strikes; a free mouse still n
   free.win.get('mousemove')({ clientX: 50, clientY: 0 });
   assert.ok(free.Ph.camYaw < yaw0 - 0.25, 'drag still orbits without the lock');
 });
+
+// ---- Story 139: the sea carries you home, and falls never hurt ----
+
+const RULES_139 = { sea_edge_m: 235, current_gain: 0.5, current_max: 9, soft_landing_m: 3 };
+
+// The real step on made-up ground. `seen` records what the game would be told.
+function world139({ rules = RULES_139, ground = () => -8, shapes = [], surface = 'grass' } = {}) {
+  const Vec3 = makeVec3Class();
+  const seen = { thumps: [], soft: [], dust: [], hurt: [], drown: [], slams: 0 };
+  const quiet = () => {};
+  const Ph = loadPhysics({
+    THREE: {
+      Vector3: Vec3,
+      MathUtils: { clamp: (v, a, b) => Math.max(a, Math.min(b, v)), smoothstep: (x) => x },
+    },
+    Sound: { jump: quiet, step: quiet, land: (k) => seen.thumps.push(k), splash: quiet, roll: quiet, lockOn: quiet },
+    heightAt: (x, z) => ground(x, z),
+    terrainNormalAt: (_x, _z, out) => { out.x = 0; out.y = 1; out.z = 0; return out; },
+    surfaceAt: () => surface,
+    getNearbyColliders: (_x, _z, _r, out) => { out.length = 0; out.push(...shapes); return out; },
+    camera: makeMockCamera(Vec3),
+  });
+  Ph.init(null, {
+    onSoftLanding: (x, y, z, count, surf) => seen.soft.push({ x, y, z, count, surf }),
+    onDust: (x, y, z, count, surf) => seen.dust.push({ count, surf }),
+    onFallDamage: (dmg) => seen.hurt.push(dmg),
+    onDrownDamage: (dmg) => seen.drown.push(dmg),
+    onPlungeImpact: () => { seen.slams++; },
+  });
+  if (rules) Ph.setPlaceRules(rules);
+  const player = makeMockPlayer();
+  let time = 0;
+  const run = (seconds, fps = 60, each = () => {}) => {
+    for (let i = 0; i < Math.round(seconds * fps); i++) {
+      time += 1 / fps;
+      Ph.updatePlayer(1 / fps, time, player);
+      each();
+    }
+  };
+  const put = (x, y, z = 0) => Object.assign(Ph.P, { x, y, z, vx: 0, vy: 0, vz: 0, onGround: false, swimming: y < -1 });
+  const drop = (height, fps = 60) => {
+    put(0, height);
+    run(3, fps);
+  };
+  return { Ph, P: Ph.P, seen, run, put, drop };
+}
+const far139 = (P) => Math.hypot(P.x, P.z);
+
+for (const relic of [false, true]) {
+  for (const fps of [60, 20]) {
+    test(`Story 139 AC 3: swimming straight out for 60 s ${relic ? 'with' : 'without'} the relic at ${fps} fps stops short and drifts back`, () => {
+      const { Ph, P, seen, run, put } = world139();
+      P.hasBreathRelic = relic;
+      const hold = (on) => Object.assign(Ph.keys, { KeyW: on, ShiftLeft: on, Space: on });
+      // which way KeyW swims
+      put(0, -1.4);
+      hold(true);
+      run(1, fps);
+      const reach = far139(P);
+      const [ux, uz] = [P.x / reach, P.z / reach];
+      assert.ok(reach > 3, `swam ${reach} m in 1 s`);
+      put(ux * 235, -1.4, uz * 235);
+      let farthest = 0;
+      run(60, fps, () => { farthest = Math.max(farthest, far139(P)); });
+      const limit = relic ? 254 : 250;
+      assert.ok(farthest > 245 && farthest <= limit, `farthest ${farthest}`);
+      assert.deepEqual([seen.hurt, seen.drown, P.swimming], [[], [], true]);
+      hold(false);
+      run(6, fps);
+      assert.ok(far139(P) <= 236, `after letting go ${far139(P)}`);
+    });
+  }
+}
+
+test('Story 139 F7: nothing at exactly 235 m, a pull at any depth, none on land, and 0 while dead', () => {
+  const sea = world139();
+  sea.put(235, -1.4);
+  sea.run(1);
+  assert.deepEqual([sea.P.x, sea.P.seaPull], [235, 0]);
+  sea.put(245, -6);
+  sea.run(1 / 60);
+  assert.ok(sea.P.y < -5, 'still deep');
+  assert.equal(sea.P.seaPull, 5);
+  assert.ok(Math.abs(sea.P.x - (245 - 5 / 60)) < 1e-9, `x ${sea.P.x}`);
+  assert.equal(sea.P.vx, 0, 'the pull is not the player\'s own speed');
+  sea.put(400, -1.4);
+  sea.run(1 / 60);
+  assert.equal(sea.P.seaPull, 9, 'never more than current_max');
+  sea.P.dead = true;
+  sea.run(1 / 60);
+  assert.equal(sea.P.seaPull, 0);
+
+  const land = world139({ ground: () => 1 });
+  land.put(300, 1);
+  land.run(1);
+  assert.deepEqual([land.P.x, land.P.seaPull], [300, 0]);
+});
+
+test('Story 139 F7: the current never pushes through higher sea floor or a solid shape', () => {
+  const floor = world139({ ground: (x) => (x < 258 ? -0.5 : -8) });
+  floor.put(260, -1.4);
+  floor.run(3);
+  assert.ok(floor.P.x >= 258 && floor.P.x < 258.3, `x ${floor.P.x}`);
+
+  const rock = world139({ shapes: [{ x: 255, z: 0, r: 2, topY: 5, standable: false }] });
+  rock.put(260, -1.4);
+  rock.run(3);
+  assert.ok(rock.P.x >= 257.4, `x ${rock.P.x}`);
+});
+
+test('Story 139 AC 19: a 10 m fall costs nothing and shakes nothing with the rules, and hurts without them', () => {
+  const soft = world139({ ground: () => 2 });
+  soft.drop(12);
+  assert.deepEqual([soft.seen.hurt, soft.Ph.getCameraKick(), soft.P.y], [[], 0, 2]);
+  assert.equal(soft.seen.soft.length, 1);
+  assert.equal(soft.seen.dust.length, 0, 'onSoftLanding instead of onDust');
+
+  const hub = world139({ rules: null, ground: () => 2 });
+  let kick = 0;
+  hub.put(0, 12);
+  hub.run(3, 60, () => { kick = Math.max(kick, hub.Ph.getCameraKick()); });
+  assert.ok(hub.seen.hurt.length === 1 && kick > 0, `hurt ${hub.seen.hurt} kick ${kick}`);
+  assert.equal(hub.seen.soft.length, 0);
+  assert.equal(hub.seen.thumps[0], soft.seen.thumps[0] * 2, 'half of today\'s thump');
+  assert.equal(soft.seen.soft[0].count, hub.seen.dust[0].count, 'today\'s count');
+});
+
+for (const fps of [60, 20]) {
+  test(`Story 139: a 3.2 m drop is soft and an ordinary jump is not, at ${fps} fps`, () => {
+    const soft = world139({ ground: () => 0 });
+    soft.drop(3.2, fps);
+    assert.deepEqual(soft.seen.soft.map((s) => s.surf), ['grass']);
+
+    const jumps = [null, RULES_139].map((rules) => {
+      const w = world139({ rules, ground: () => 0 });
+      w.put(0, 0);
+      w.run(0.2, fps);
+      w.Ph.keys.Space = true;
+      let high = 0;
+      w.run(2, fps, () => { high = Math.max(high, w.P.y); });
+      assert.ok(high > 1.8 && w.P.onGround, `jumped ${high}`);
+      return w.seen;
+    });
+    assert.equal(jumps[1].soft.length, 0);
+    assert.deepEqual(jumps[1], jumps[0], 'looks and sounds as today');
+  });
+}
+
+test('Story 139: on top of a solid shape the puff is stone dust', () => {
+  const w = world139({ ground: () => 0, shapes: [{ x: 0, z: 0, r: 2, topY: 1, standable: true }] });
+  w.drop(6);
+  assert.equal(w.P.y, 1);
+  assert.deepEqual(w.seen.soft.map((s) => s.surf), ['stone']);
+});
+
+test('Story 139: hopping down a slope in small hops never adds up to a soft landing', () => {
+  let ground = 10;
+  const w = world139({ ground: () => ground });
+  w.put(0, 10);
+  w.run(0.2);
+  w.P.jumpBufT = 0.12;
+  let hops = 0;
+  let before = 0;
+  w.run(6, 60, () => {
+    if (w.P.vy < 0 && !w.P.onGround && hops < 6) w.P.jumpBufT = 0.12;
+    // each takeoff: the ground it will land on is 1 m lower
+    if (before <= 0 && w.P.vy > 5 && hops < 6) {
+      hops++;
+      ground -= 1;
+    }
+    before = w.P.vy;
+  });
+  assert.equal(hops, 6);
+  assert.ok(w.P.onGround && w.P.y === 4, `ended at ${w.P.y}`);
+  assert.equal(w.seen.soft.length, 0);
+});
+
+test('Story 139: a staff slam keeps its own branch', () => {
+  const w = world139({ ground: () => 0 });
+  w.put(0, 10);
+  Object.assign(w.P, { plunging: true, plungeWindupT: 0 });
+  w.run(1);
+  assert.deepEqual([w.seen.slams, w.seen.soft.length, w.seen.thumps.length], [1, 0, 0]);
+});
+
+test('Story 139: with no rules a swim past the edge gets no pull, and rules can be taken away again', () => {
+  const w = world139({ rules: null });
+  w.put(300, -1.4);
+  w.run(1);
+  assert.deepEqual([w.P.x, w.P.seaPull], [300, 0]);
+  w.Ph.setPlaceRules(RULES_139);
+  w.Ph.setPlaceRules();
+  w.run(1);
+  assert.equal(w.P.x, 300);
+});

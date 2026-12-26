@@ -159,6 +159,17 @@ test('World & terrain Rule 2: two calls at the same point give the same height',
   for (const [x, z] of POINTS) assert.equal(T.heightAt(x, z), T.heightAt(x, z), `at ${x},${z}`);
 });
 
+test("Story 139 F7: the shipped current is inside its ranges, beats the relic's swim and never touches the beach", () => {
+  const R = load(['regions.js', 'world.js', 'sunlit-ruins.js'], 'SunlitRuins').SunlitRuins.RULES;
+  assert.ok(Object.isFrozen(R));
+  assert.ok(R.sea_edge_m >= 230 && R.sea_edge_m <= 280, `sea_edge_m ${R.sea_edge_m}`);
+  assert.ok(R.sea_edge_m >= P.radius + P.wobble + 22, `sea_edge_m ${R.sea_edge_m}`);
+  assert.ok(R.current_gain >= 0.3 && R.current_gain <= 1, `current_gain ${R.current_gain}`);
+  assert.ok(R.current_max > 8.75 && R.current_max >= 9 && R.current_max <= 12, `current_max ${R.current_max}`);
+  assert.equal(R.soft_landing_m, 3);
+  assert.equal(R.sea_edge_m + R.pull_felt / R.current_gain, 236, 'foam, sound and line go by 236 m');
+});
+
 test('Nothing opens early: the shipped record is not built and its gate still reads Coming soon', () => {
   assert.equal(RUINS.built, false);
   assert.equal(HG.gateState('sunlit-ruins', PLACES, {}, new Set(), {}), 'comingSoon');

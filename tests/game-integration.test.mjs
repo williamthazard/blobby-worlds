@@ -3621,6 +3621,262 @@ test('Story 135 AC 4: a swing that hits a Gloom and reaches a stone does both, a
   assert.ok(Math.abs(s.angle - 89.7067) < 0.001, `angle ${s.angle} after two frames`);
 });
 
+// ---- Story 139: the sea carries you home, and falls never hurt ----
+
+const SEA_LINE = 'The sea carries you home.';
+
+// The island, with its own clock for messages and every swell written down.
+function sea139() {
+  const run = island135();
+  const timers = [];
+  let now = 1000;
+  run.sandbox.performance = { now: () => now };
+  run.sandbox.setTimeout = (fn, ms) => timers.push({ fn, at: now + ms });
+  run.sandbox.clearTimeout = (id) => { if (timers[id - 1]) timers[id - 1].fn = null; };
+  const frame = (n = 1) => {
+    for (let i = 0; i < n; i++) {
+      run.calm();
+      run.frame();
+      now += 1000 / 60;
+      for (const t of timers) {
+        if (t.fn && t.at <= now) {
+          const { fn } = t;
+          t.fn = null;
+          fn();
+        }
+      }
+    }
+  };
+  // a chance message, such as a rare animal nearby, would cover the one being tested
+  const toast = run.get('toast');
+  run.sandbox.toast = (text, ...rest) => { if (/^(The sea|Another message)/.test(text)) toast(text, ...rest); };
+  const swells = [];
+  run.get('Sound').seaSwell = (strength) => swells.push({ strength, at: run.get('time') });
+  // floating at the surface, `d` metres south of the middle
+  const float = (d) => Object.assign(run.dbg.P, { x: 0, z: d, y: -1.4, vx: 0, vy: 0, vz: 0, onGround: false, swimming: true });
+  const shown = () => {
+    const el = run.doc.getElementById('toast');
+    return el.classList.contains('show') ? el.textContent : '';
+  };
+  const foam = () => run.get('seaFoam.mesh');
+  // how far from the middle each line is that can be seen
+  const lines = () => {
+    const a = foam().instanceMatrix.array;
+    const out = [];
+    for (let i = 0; i < foam().count; i++) {
+      if (foam().visible && a[i * 16 + 10] > 0) out.push({ i, r: Math.hypot(a[i * 16 + 12], a[i * 16 + 14]) });
+    }
+    return out;
+  };
+  return { ...run, frame, rawFrame: run.frame, swells, float, shown, foam, lines };
+}
+
+test('Story 139 AC 19: the same 10 m fall costs nothing on the island and hearts in the hub', () => {
+  const [island, hub] = ['#island', ''].map((hash) => {
+    const run = boot132(hash);
+    run.play();
+    run.frame(5);
+    const { P } = run.dbg;
+    const hp = P.hp;
+    Object.assign(P, { y: P.y + 10, vy: 0, onGround: false });
+    run.frame(120);
+    assert.ok(P.onGround, `landed at ${P.y}`);
+    return hp - P.hp;
+  });
+  assert.equal(island, 0);
+  assert.ok(hub > 0, `hub lost ${hub}`);
+});
+
+test('Story 139: the current carries the player home and moves neither a Gloom nor a friend', () => {
+  const run = sea139();
+  const { dbg } = run;
+  // Both stand past the edge, between the middle and the player: what follows the player goes outward,
+  // and only the current could take it toward the middle (4.5 m in half a second).
+  run.calm();
+  // the Gloom is made while the player is on land: it needs land near the player to appear
+  let spawned = null;
+  for (let i = 0; i < 50 && !spawned; i++) spawned = dbg.spawnGloom();
+  assert.ok(spawned, 'a Gloom appeared');
+  const gloom = dbg.glooms[dbg.glooms.length - 1];
+  run.float(330);
+  run.get('addFollower')(3, -1.4, 290);
+  const friend = dbg.followers[0];
+  gloom.mesh.position.set(-3, -1.4, 290);
+  run.rawFrame(30);
+  assert.ok(dbg.P.z < 326, `player at ${dbg.P.z}`);
+  assert.ok(gloom.mesh.position.z > 289, `Gloom at ${gloom.mesh.position.z}`);
+  assert.ok(friend.mesh.position.z > 289, `friend at ${friend.mesh.position.z}`);
+});
+
+test('Story 139: the line shows as the current first catches, at most once in 20 s, for 3 s, and is read out', () => {
+  const run = sea139();
+  const said = run.doc.getElementById('gateInfo');
+  run.float(240);
+  run.frame();
+  assert.equal(run.shown(), SEA_LINE);
+  assert.equal(said.textContent, SEA_LINE);
+  run.frame(170); // 2.85 s
+  assert.equal(run.shown(), SEA_LINE);
+  run.frame(20); // 3.18 s
+  assert.equal(run.shown(), '');
+  assert.equal(said.textContent, '', 'cleared, so the same words are read again');
+
+  run.float(100);
+  run.frame(960);
+  run.float(240);
+  run.frame(); // 19.2 s
+  assert.equal(run.shown(), '', 'a second pull within 20 s says nothing');
+  for (let i = 0; i < 120; i++) { // held out there, to 21.2 s
+    run.float(240);
+    run.frame();
+  }
+  assert.equal(run.shown(), '', 'nor does the same pull later on');
+  run.float(100);
+  run.frame();
+  run.float(240);
+  run.frame();
+  assert.equal(run.shown(), SEA_LINE);
+  assert.equal(said.textContent, SEA_LINE);
+
+  run.frame(400);
+  run.get('toast')('Another message.');
+  run.frame(150); // 2.5 s
+  assert.equal(run.shown(), 'Another message.');
+  run.frame(12); // 2.7 s
+  assert.equal(run.shown(), '', 'other messages still go after 2.6 s');
+});
+
+test('Story 139: swells are 4 s apart, also for a swimmer crossing the 236 m line again and again', () => {
+  const run = sea139();
+  for (let i = 0; i < 120; i++) {
+    run.float(i % 2 ? 235.8 : 236.3);
+    run.frame(5);
+  }
+  assert.ok(run.swells.length >= 2 && run.swells.length <= 3, `${run.swells.length} swells in 10 s`);
+  for (let i = 1; i < run.swells.length; i++) assert.ok(run.swells[i].at - run.swells[i - 1].at >= 4, 'at least 4 s apart');
+  assert.ok(run.swells[0].strength > 0 && run.swells[0].strength <= 1);
+
+  run.swells.length = 0;
+  run.float(100);
+  run.frame(300);
+  assert.equal(run.swells.length, 0);
+  run.float(253);
+  run.frame();
+  assert.equal(run.swells.length, 1, 'as soon as it pulls');
+  assert.equal(run.swells[0].strength, 1);
+});
+
+test('Story 139: foam shows only while the current pulls, drifts toward shore and is halved on Fast', () => {
+  const run = sea139();
+  run.frame(60);
+  assert.equal(run.foam().visible, false);
+  run.float(236);
+  run.frame(60);
+  assert.equal(run.foam().visible, false, 'not at 236 m or inside');
+
+  run.float(245);
+  run.frame(20);
+  const first = run.lines();
+  run.frame();
+  const next = new Map(run.lines().map((l) => [l.i, l.r]));
+  assert.ok(first.length > 12, `${first.length} lines`);
+  assert.ok(first.every((l) => !next.has(l.i) || next.get(l.i) < l.r), 'each nearer the shore');
+  let nearest = Infinity;
+  for (let i = 0; i < 300; i++) {
+    run.float(237);
+    run.frame();
+    for (const l of run.lines()) nearest = Math.min(nearest, l.r);
+  }
+  assert.ok(nearest > 235, `a line at ${nearest} m`);
+
+  run.get('setQuality')('fast');
+  run.float(245);
+  run.frame(120);
+  assert.ok(run.lines().length > 0 && run.lines().every((l) => l.i < 12), `${run.lines().length} lines`);
+
+  run.float(100);
+  run.frame(61);
+  assert.equal(run.foam().visible, false, 'gone within 1 s');
+
+  const foam = run.foam();
+  const set = foam.setMatrixAt.bind(foam);
+  let writes = 0;
+  foam.setMatrixAt = (i, m) => { writes++; set(i, m); };
+  run.frame();
+  assert.ok(writes === 0, `${writes} matrices rewritten with nobody at sea`);
+});
+
+test('Story 139: the foam compiles nothing the bubbles have not, and adds no light', () => {
+  const run = sea139();
+  const lights = () => {
+    let n = 0;
+    run.scene.traverse((o) => { if (o.isLight) n++; });
+    return n;
+  };
+  const before = lights();
+  run.float(245);
+  run.frame(30);
+  const foam = run.foam();
+  const bubbles = run.get('bubblePool.mesh');
+  assert.ok(run.scene.children.includes(foam));
+  for (const key of ['type', 'transparent', 'side', 'map', 'fog', 'vertexColors']) {
+    assert.ok(foam.material[key] === bubbles.material[key], `${key}: ${foam.material[key]}`);
+  }
+  assert.ok(foam.material.opacity < 1 && foam.instanceColor && bubbles.instanceColor);
+  assert.equal(lights(), before);
+});
+
+test('Story 139: the island has no pearl past 235 m, and the hub keeps its pearls', () => {
+  const run = sea139();
+  const pearls = () => run.dbg.pickups.filter((p) => p.userData.kind === 'pearl');
+  run.float(235);
+  for (let i = 0; i < 200; i++) run.get('spawnPickup')('pearl');
+  assert.ok(pearls().length > 20, `${pearls().length} pearls`);
+  assert.ok(pearls().every((p) => Math.hypot(p.position.x, p.position.z) <= 235), 'all within reach');
+
+  const hub = boot132('');
+  const count = () => hub.dbg.pickups.filter((p) => p.userData.kind === 'pearl').length;
+  // 300 m out, every spot 6 to 30 m from the player is past 235 m
+  const height = hub.get('heightAt');
+  const far = Array.from({ length: 16 }, (_, i) => ({ x: Math.sin(i * Math.PI / 8) * 300, z: Math.cos(i * Math.PI / 8) * 300 }))
+    .find((p) => height(p.x, p.z) < -1.6);
+  assert.ok(far, 'deep water 300 m out in the hub');
+  Object.assign(hub.dbg.P, far);
+  const had = count();
+  for (let i = 0; i < 50; i++) hub.get('spawnPickup')('pearl');
+  assert.ok(count() > had, 'pearls appeared');
+  assert.ok(hub.dbg.pickups.some((p) => p.userData.kind === 'pearl' && Math.hypot(p.position.x, p.position.z) > 235), 'past 235 m');
+});
+
+test('Story 139: a soft landing on grass puffs grass and petals, half as many on Fast', () => {
+  const run = sea139();
+  const spawn = run.get('spawnPooled');
+  const colours = [];
+  run.sandbox.spawnPooled = (...a) => { colours.push(a[4]); spawn(...a); };
+  const land = (quality, surface) => {
+    run.get('setQuality')(quality);
+    colours.length = 0;
+    run.get('softLanding')(0, 3, 0, 8, surface);
+    return [...colours];
+  };
+  const high = land('high', 'grass');
+  const fast = land('fast', 'grass');
+  assert.deepEqual([high.length, fast.length], [12, 6]);
+  for (const puff of [high, fast]) {
+    assert.ok(puff.some((c) => c === 0x338011 || c === 0x61ab1d), 'grass');
+    assert.ok(puff.some((c) => c !== 0x338011 && c !== 0x61ab1d), 'petals');
+  }
+  assert.deepEqual(land('high', 'sand'), Array(8).fill(0xe6d49c), "today's sand dust");
+  assert.deepEqual(land('fast', 'sand'), Array(4).fill(0xe6d49c), 'half of it on Fast');
+
+  // and a real fall reaches it
+  run.put({ x: 0, z: 166 });
+  Object.assign(run.dbg.P, { y: run.dbg.P.y + 5, onGround: false });
+  colours.length = 0;
+  run.frame(90);
+  assert.ok(run.dbg.P.onGround && colours.includes(0xffbe22), 'petals after a 5 m drop in play');
+});
+
 test('Story 135 AC 4: a Star Bolt fired through a sleeping stone wakes nothing', () => {
   const run = island135();
   const { dbg } = run;

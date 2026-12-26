@@ -113,6 +113,7 @@ const Physics = (() => {
     swimPitch: 0,
     swimMoveBlend: 0,
     hasBreathRelic: false,
+    seaPull: 0, // m/s, the sea current on the swimmer in the last frame
   };
 
   const keys = {};
@@ -129,6 +130,8 @@ const Physics = (() => {
   let camKick = 0;
 
   let callbacks = {};
+  let placeRules = null; // see setPlaceRules
+  let fallTop = -Infinity; // the highest point of the fall under way
   let boundDom = null;
   let globalListenersBound = false;
   let prevSpaceKey = false;
@@ -1245,6 +1248,15 @@ const Physics = (() => {
     resetCanvasTouches();
   }
 
+  /**
+   * The active place's own kindnesses: a sea current and soft landings (GDD sunlit-ruins.md, Rules 2
+   * and 11, F7). With none, the default, the game behaves as in the hub.
+   * Example: Physics.setPlaceRules(SunlitRuins.RULES);
+   */
+  function setPlaceRules(rules) {
+    placeRules = rules || null;
+  }
+
   function init(domElement, cb) {
     callbacks = cb || {};
     mouse.down = false;
@@ -2213,6 +2225,7 @@ const Physics = (() => {
   }
 
   function updatePlayer(dt, time, player, lookCandidates) {
+    P.seaPull = 0;
     const stepDt = Math.min(Math.max(dt, 0), 0.1);
     const nowTime = time || 0;
     const hFn = typeof heightAt === 'function' ? heightAt : defaultHeightZero;
@@ -2338,8 +2351,15 @@ const Physics = (() => {
     const fromX = P.x;
     const fromZ = P.z;
     if (P.swimming) {
-      const tx = P.x + P.vx * stepDt;
-      const tz = P.z + P.vz * stepDt;
+      let tx = P.x + P.vx * stepDt;
+      let tz = P.z + P.vz * stepDt;
+      // added to the movement, not the velocity, so that letting go drifts the swimmer in smoothly
+      const out = placeRules ? Math.hypot(P.x, P.z) : 0;
+      if (placeRules && out > placeRules.sea_edge_m) {
+        P.seaPull = Math.min(placeRules.current_max, placeRules.current_gain * (out - placeRules.sea_edge_m));
+        tx -= (P.x / out) * P.seaPull * stepDt;
+        tz -= (P.z / out) * P.seaPull * stepDt;
+      }
       if (hFn(tx, P.z) <= P.y + 0.65) P.x = tx;
       if (hFn(P.x, tz) <= P.y + 0.65) P.z = tz;
       P.sliding = false;
@@ -2418,6 +2438,9 @@ const Physics = (() => {
     const surfY2 = getWaterSurfaceY(P.x, P.z, nowTime);
 
     P.swimming = g2 < surfY2 - 1.65 && P.y < surfY2 + 0.45;
+
+    // a fall is measured from its highest point, which starts over while standing or swimming
+    if (P.swimming || P.onGround) fallTop = P.y;
 
     if (P.swimming) {
       P.onGround = false;
@@ -2570,9 +2593,13 @@ const Physics = (() => {
         P.y = stop - PLAYER_HEIGHT;
         P.vy = 0;
       }
+      fallTop = Math.max(fallTop, P.y);
 
       if (P.y <= g2) {
         const impactVy = P.vy;
+        const soft = placeRules && fallTop - g2 >= placeRules.soft_landing_m;
+        // here as well as while standing: a buffered jump leaves no standing frame between two hops
+        fallTop = g2;
         if (!wasOnGround && P.plunging) {
           P.plunging = false;
           P.plungeWindupT = 0;
@@ -2599,18 +2626,23 @@ const Physics = (() => {
             }
           } else {
             if (typeof Sound !== 'undefined' && Sound && typeof Sound.land === 'function') {
-              Sound.land(impact);
+              Sound.land(soft ? impact * 0.5 : impact);
             }
             const landSurf = typeof surfaceAt === 'function' ? surfaceAt(P.x, P.z) : 'grass';
             if ((landSurf === 'sand' || landSurf === 'snow') && g2 <= terrainG2 + 0.15 && typeof callbacks.onFootprint === 'function') {
               callbacks.onFootprint(P.x, g2, P.z, P.facing, landSurf, -1, 1.08);
               callbacks.onFootprint(P.x, g2, P.z, P.facing, landSurf, 1, 1.08);
             }
-            if (Math.abs(impactVy) > 6.5 && typeof callbacks.onDust === 'function') {
+            if (soft) {
+              // surfaceAt knows only the ground: on top of a beam it still says grass
+              if (typeof callbacks.onSoftLanding === 'function') {
+                callbacks.onSoftLanding(P.x, g2 + 0.15, P.z, Math.round(4 + impact * 5), g2 <= terrainG2 + 0.15 ? landSurf : 'stone');
+              }
+            } else if (Math.abs(impactVy) > 6.5 && typeof callbacks.onDust === 'function') {
               callbacks.onDust(P.x, g2 + 0.15, P.z, Math.round(4 + impact * 5), landSurf);
             }
             // Fall damage on steep cliff drops (> 14.5 u/s downward impact on solid ground)
-            if (impactVy < -14.5 && g2 >= surfY2 - 0.5) {
+            if (!placeRules && impactVy < -14.5 && g2 >= surfY2 - 0.5) {
               const fallDmg = Math.min(6, Math.max(2, Math.floor((Math.abs(impactVy) - 13.5) * 0.65)));
               addCameraShake(clamp(Math.abs(impactVy) / 24, 0.4, 0.85));
               if (typeof callbacks.onFallDamage === 'function') {
@@ -2842,6 +2874,7 @@ const Physics = (() => {
     get camPitch() { return camPitch; },
     get camDist() { return camDist; },
     init,
+    setPlaceRules,
     setTouchMove,
     setTouchJump,
     clearInput: onBlur, // Pause: drops held keys, mouse-drag and touch sticks
