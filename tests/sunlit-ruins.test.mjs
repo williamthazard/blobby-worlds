@@ -357,11 +357,18 @@ test('Shapes: awake roads are 295 beam discs, 46 columns, 30 steps, 14 stair top
   t.diagnostic(`shapes: ${awake.length} awake, ${asleep.length} sleeping, ${ALL.length} in all; tops ${Math.min(...ROADS.map((r) => r.top)).toFixed(3)} to ${Math.max(...ROADS.map((r) => r.top)).toFixed(3)}; tallest step ${Math.max(...ROADS.map((r) => r.top - r.steps.at(-1).topY)).toFixed(3)}`);
 });
 
-test('Landmarks: 73, each clear 3.5 with no grassClear, first-stone still at (-4, 150), accepted by the start check', () => {
+test('Landmarks: 88, the 73 of the roads clear 3.5 with no grassClear, first-stone still at (-4, 150), accepted by the start check', () => {
   const marks = MERGED.terrain.landmarks;
-  assert.equal(marks.length, 73);
-  assert.equal(new Set(marks.map((l) => l.id)).size, 73);
-  for (const l of marks) assert.ok(l.clear === 3.5 && l.grassClear === undefined, l.id);
+  assert.equal(marks.length, 88);
+  assert.equal(new Set(marks.map((l) => l.id)).size, 88);
+  const dead = marks.filter((l) => l.id.startsWith('dead-ruins/'));
+  assert.equal(dead.length, 14);
+  for (const l of dead) assert.ok(l.clear === 2.5 && l.grassClear === 1.5, l.id);
+  const obelisk = marks.at(-1);
+  assert.deepEqual([obelisk.id, obelisk.x, obelisk.z, obelisk.clear, obelisk.grassClear], ['obelisk', 0, 0, 9, 3.6]);
+  const posts = marks.filter((l) => l !== obelisk && !dead.includes(l));
+  assert.equal(posts.length, 73);
+  for (const l of posts) assert.ok(l.clear === 3.5 && l.grassClear === undefined, l.id);
   const first = marks.find((l) => l.id === 'first-stone');
   assert.deepEqual([first.x, first.z, first.clear], [-4, 150, 3.5]);
   const copy = { ...clone(MERGED), built: true };
@@ -942,4 +949,412 @@ test('Edge cases: a swing at an awake stone, and a step with nothing moving, cha
   assert.equal(switched, count);
   assert.equal(stoneOf(w, LONG, 1).state, 'awake');
   assert.equal(stoneOf(w, LONG, 1).angle, 0);
+});
+
+// ---------- Story 137: what is drawn (the real three.js, the real land) ----------
+// Every place below is read from the matrices the meshes hold.
+
+const THREE3 = game.THREE;
+const PALETTE = ISLAND.palette;
+const NAMES = TABLE.map((row) => row[0]);
+
+// The island's stones drawn afresh, with their waking rules and every call of onWake and onLand.
+function drawn(palette = PALETTE) {
+  const roads = game.SunlitRuins.layOut(H2);
+  const w = game.SunlitRuins.createStones(roads, TIMES, noGroups);
+  const woke = [];
+  const landed = [];
+  const ruins = game.SunlitRuins.createRuins({ roads, sleeping: w, palette, groundAt: H2,
+    onWake: (x, y, z) => woke.push({ x, y, z }), onLand: (x, y, z) => landed.push({ x, y, z }) });
+  const mesh = (name) => ruins.group.children.find((m) => m.name === name);
+  return { roads, w, ruins, mesh, woke, landed };
+}
+const H2 = (x, z) => game.heightAt(x, z);
+
+// The world matrix of instance i.
+function matrixOf(mesh, i) {
+  mesh.updateMatrixWorld(true);
+  return new THREE3.Matrix4().fromArray(mesh.instanceMatrix.array, i * 16).premultiply(mesh.matrixWorld);
+}
+// Every vertex of instance i, in the world.
+function verts(mesh, i) {
+  const m = matrixOf(mesh, i);
+  const p = mesh.geometry.attributes.position;
+  return Array.from({ length: p.count }, (_, v) => new THREE3.Vector3().fromBufferAttribute(p, v).applyMatrix4(m));
+}
+
+// A camera `back` metres behind a road's stair, looking along the road or away from it.
+function cameraAt(road, back, toward) {
+  const camera = new THREE3.PerspectiveCamera(60, 16 / 9, 0.1, 1000);
+  const from = road.at(-back);
+  const to = road.at(toward ? 0 : -back - 10);
+  camera.position.set(from.x, road.top, from.z);
+  camera.lookAt(to.x, road.top, to.z);
+  camera.updateMatrixWorld(true);
+  return camera;
+}
+const AWAY = cameraAt(ROADS[0], 500, false);
+const HERO = { x: 0, y: 4.5, z: 166 }; // where the player's feet are
+
+// Puts every stone and beam part way, `k` from 0 (asleep, down) to 1 (upright, across), and draws it.
+function partWay(d, k, seconds = 0) {
+  for (const s of d.w.stones) Object.assign(s, { state: 'rising', angle: 90 * (1 - k) });
+  for (const b of d.w.beams) Object.assign(b, { state: 'sliding', slide: k });
+  d.ruins.pose(seconds, AWAY, HERO);
+}
+
+test('AC 27, Rule 10: no road is ever lost from view: its sphere holds every vertex all through waking, with 1.5 m to spare at most', (t) => {
+  const d = drawn();
+  const far = NAMES.map(() => 0);
+  const radii = [];
+  const look = () => NAMES.forEach((name, r) => {
+    for (const kind of ['stones', 'beams', 'stair']) {
+      const mesh = d.mesh(`${name}/${kind}`);
+      const sphere = mesh.geometry.boundingSphere;
+      radii[r] = sphere.radius;
+      for (let i = 0; i < mesh.count; i++) {
+        for (const v of verts(mesh, i)) far[r] = Math.max(far[r], v.distanceTo(sphere.center));
+      }
+      assert.ok(far[r] <= sphere.radius, `${name}/${kind}: a vertex ${far[r]} m out, radius ${sphere.radius}`);
+    }
+  });
+  for (let tenth = 0; tenth <= 10; tenth++) {
+    partWay(d, tenth / 10);
+    look();
+  }
+  for (let seconds = 0; seconds < 3; seconds += 0.25) {
+    partWay(d, 0, seconds);
+    look();
+  }
+  radii.forEach((radius, r) => assert.ok(radius <= far[r] + 1.5, `${NAMES[r]}: radius ${radius}, farthest ${far[r]}`));
+  t.diagnostic(`sphere radii ${radii.map((r) => r.toFixed(1)).join(' ')}; largest spare ${Math.max(...radii.map((r, i) => r - far[i])).toFixed(3)}`);
+  const triangles = (name) => ['stones', 'beams', 'stair'].reduce((a, k) => {
+    const mesh = d.mesh(`${name}/${k}`);
+    return a + (mesh.count * mesh.geometry.attributes.position.count) / 3;
+  }, 0);
+  t.diagnostic(`triangles a road ${NAMES.map(triangles).join(' ')}; dead ruins ${d.mesh('dead-ruins').geometry.attributes.position.count / 3}`);
+  const each = (kind) => d.mesh(`long-road/${kind}`).geometry.attributes.position.count / 3;
+  assert.ok(each('stones') <= 168 && each('beams') <= 12 && each('stair') <= 64);
+  assert.ok(d.mesh('dead-ruins').geometry.attributes.position.count / 3 <= 14 * 150);
+});
+
+// How far (x, z) is from the plan of a beam, given its matrix.
+function fromBeam(m, x, z) {
+  const e = m.elements;
+  const off = (ax, az, half) => {
+    const len = Math.hypot(ax, az);
+    return Math.max(0, Math.abs(((x - e[12]) * ax + (z - e[14]) * az) / len) - half * len);
+  };
+  return Math.hypot(off(e[0], e[2], 0.88), off(e[8], e[10], 3));
+}
+
+test('AC 31, Rule 5: each of the 59 beams lies low, rises clear of every column, stair and ledge, slides at one speed and ends on its discs', (t) => {
+  const d = drawn();
+  const solid = ROADS.flatMap((r) => [
+    ...range(1, r.n, 1).map((i) => ({ ...r.at(6 * i), r: 0.72 })),
+    ...[r.stair, ...r.steps].map((c) => ({ x: c.x, z: c.z, r: 1 })),
+    ...(r.name === 'first-stone' ? [] : [{ ...r.at(r.end), r: 2.2 }]),
+  ]);
+  const paths = ROADS.map((r) => range(1, r.spans, 1).map(() => []));
+  for (let k = 0; k <= 200; k++) {
+    partWay(d, k / 200);
+    ROADS.forEach((r, i) => paths[i].forEach((path, b) => path.push(matrixOf(d.mesh(`${r.name}/beams`), b))));
+  }
+  let highest = 0;
+  let gap = Infinity;
+  let tightest = '';
+  const cuts = new Set();
+  let beams = 0;
+  ROADS.forEach((road, i) => paths[i].forEach((path, b) => {
+    beams++;
+    const id = `${road.name} beam ${b + 1}`;
+    for (let u = -0.88; u <= 0.881; u += 0.22) {
+      for (let v = -3; v <= 3.001; v += 0.25) {
+        const p = new THREE3.Vector3(u, 0.2, v).applyMatrix4(path[0]);
+        const above = p.y - H2(p.x, p.z);
+        highest = Math.max(highest, above);
+        assert.ok(above > 0 && above <= 0.35, `${id} at rest: ${above} m above the grass`);
+      }
+    }
+    const at = path.map((m) => new THREE3.Vector3().setFromMatrixPosition(m));
+    const turned = at.findIndex((p) => Math.hypot(p.x - at[0].x, p.z - at[0].z) > 1e-4);
+    assert.ok(turned > 20, `${id} moves sideways at step ${turned}`);
+    for (let k = turned; k <= 200; k++) assert.ok(at[k].y - at[200].y > -0.001 && at[k].y - at[200].y < 0.031, `${id} still rising at step ${k}`);
+    const middle = Math.round((turned + 200) / 2);
+    assert.ok(at[middle].y - at[200].y > 0.01, `${id} slides level with the beam before it, and would flicker`);
+    for (let k = 0; k < turned; k++) {
+      for (const c of solid) {
+        const room = fromBeam(path[k], c.x, c.z) - c.r;
+        if (room < gap) {
+          gap = room;
+          tightest = `${id} step ${k} against ${c.x.toFixed(1)}, ${c.z.toFixed(1)} (radius ${c.r})`;
+        }
+        if (room <= 0) cuts.add(id);
+      }
+    }
+    const moves = range(1, 200, 1).map((k) => at[k].distanceTo(at[k - 1]));
+    moves.forEach((step, k) => {
+      if (Math.abs(k + 1 - turned) > 1) assert.ok(Math.abs(step / moves[0] - 1) <= 0.02, `${id} step ${k + 1}: ${step}, not ${moves[0]}`);
+    });
+    for (const u of [-0.88, 0.88]) {
+      for (const v of [-3, 3]) near(new THREE3.Vector3(u, 0.2, v).applyMatrix4(path[200]).y, road.top, `${id} top`, 0.001);
+    }
+    for (const c of inGroup(road, 'beam', b + 1)) assert.ok(fromBeam(path[200], c.x, c.z) < 0.001, `${id} is off a disc`);
+  }));
+  assert.equal(beams, 59);
+  t.diagnostic(`beams: highest at rest ${highest.toFixed(3)} m above the grass; smallest gap on the way up ${gap.toFixed(3)} m, ${tightest}`);
+  assert.equal([...cuts].join(', '), '', 'beams that cut into a stone on the way up');
+});
+
+test('Game Feel: a sleeping stone lies 0.9 high back toward the stair, stands 1-3 cm under the road\'s top, and barely shifts its base', (t) => {
+  const heights = [];
+  const d = drawn();
+  const measure = () => ROADS.map((r) => range(1, r.n, 1).map((i) => ({
+    base: new THREE3.Vector3().setFromMatrixPosition(matrixOf(d.mesh(`${r.name}/stones`), i - 1)),
+    verts: verts(d.mesh(`${r.name}/stones`), i - 1),
+  })));
+  const lying = measure();
+  partWay(d, 1);
+  const up = measure();
+  ROADS.forEach((r, k) => lying[k].forEach(({ base, verts: low }, j) => {
+    const id = `${r.name} stone ${j + 1}`;
+    const post = r.at(6 * (j + 1));
+    const length = lengthOf(r, j + 1);
+    const back = (v) => -((v.x - post.x) * r.ux + (v.z - post.z) * r.uz);
+    near(Math.max(...low.map(back)), length, `${id} reaches back`, 0.15); // its tilted end adds a little
+    for (const end of [low.filter((v) => back(v) < 0.3), low.filter((v) => back(v) > length - 0.3)]) {
+      heights.push({ id, high: Math.max(...end.map((v) => v.y - H2(v.x, v.z))) });
+    }
+    const under = r.top - Math.max(...up[k][j].verts.map((v) => v.y));
+    assert.ok(under >= 0.01 && under <= 0.03, `${id} upright: ${under} m under the top`);
+    near(Math.hypot(up[k][j].base.x - post.x, up[k][j].base.z - post.z), 0, `${id} upright on its base`, 0.001);
+    assert.ok(base.distanceTo(up[k][j].base) < 0.35, `${id} base moves ${base.distanceTo(up[k][j].base)}`);
+  }));
+  const all = heights.map((h) => h.high);
+  t.diagnostic(`sleeping ends stand ${Math.min(...all).toFixed(3)} to ${Math.max(...all).toFixed(3)} m above the ground`);
+  const off = heights.filter((h) => Math.abs(h.high - 0.9) > 0.05).map((h) => `${h.id}: ${h.high.toFixed(3)}`);
+  assert.equal(off.join(', '), '', 'ends further than 5 cm from 0.9 m');
+});
+
+test('Game Feel: a sleeping stone breathes 2 cm every 3 s, and an awake one not at all', () => {
+  const d = drawn();
+  const camera = cameraAt(LONG, 20, true);
+  const stones = d.mesh('long-road/stones');
+  const swing = () => {
+    const ys = range(0, 3, 0.05).map((seconds) => {
+      d.ruins.pose(seconds, camera, HERO);
+      return stones.instanceMatrix.array[13];
+    });
+    return Math.max(...ys) - Math.min(...ys);
+  };
+  near(swing(), 0.02, 'asleep', 0.001);
+  const at = (seconds) => {
+    d.ruins.pose(seconds, camera, HERO);
+    return stones.instanceMatrix.array[13];
+  };
+  near(at(3.4), at(0.4), 'one breath later');
+  near(at(0.4) + at(1.9), at(1) + at(2.5), 'half a breath is the other way', 1e-5);
+  assert.ok(Math.abs(at(0.4) - at(1.9)) > 0.001, 'half a breath later it is elsewhere');
+  Object.assign(stoneOf(d.w, LONG, 1), { state: 'awake', angle: 0 }); // the others still sleep
+  d.ruins.pose(0, camera, HERO);
+  near(swing(), 0, 'awake beside sleeping ones');
+});
+
+test('Level tops: every stair top and ledge is drawn 1-3 cm under its road\'s top, as wide as it is solid and down into the ground', () => {
+  const d = drawn();
+  for (const r of ROADS) {
+    const mesh = d.mesh(`${r.name}/stair`);
+    for (let i = r.steps.length; i < mesh.count; i++) {
+      const under = r.top - Math.max(...verts(mesh, i).map((v) => v.y));
+      assert.ok(under >= 0.01 && under <= 0.03, `${r.name} drum ${i}: ${under}`);
+    }
+    const solid = [...r.steps, r.stair, ...(r.name === 'first-stone' ? [] : [{ ...r.at(r.end), r: 2.2 }])];
+    solid.forEach((c, i) => {
+      const drum = verts(mesh, i);
+      near(Math.max(...drum.map((v) => dist(v, c))), c.r || 1, `${r.name} drum ${i} is as wide as its solid shape`, 0.001);
+      const foot = Math.min(...drum.map((v) => v.y));
+      assert.ok(drum.every((v) => foot < H2(v.x, v.z)), `${r.name} drum ${i} ends above the ground`);
+    });
+    assert.equal(mesh.count, r.steps.length + (r.name === 'first-stone' ? 1 : 2), r.name);
+  }
+});
+
+test('Costs nothing out of sight: no matrix is written for a road behind the camera, or once all is awake, yet a stone struck there stands', () => {
+  const d = drawn();
+  const stones = d.mesh('long-road/stones').instanceMatrix;
+  let version = stones.version;
+  d.ruins.pose(1, cameraAt(LONG, 60, false), HERO);
+  assert.equal(stones.version, version, 'behind the camera');
+  d.ruins.pose(2, cameraAt(LONG, 20, true), HERO);
+  assert.ok(stones.version > version, 'in view');
+  tap(d.w, LONG, 1);
+  d.w.step(5);
+  d.ruins.pose(3, cameraAt(LONG, 60, false), HERO);
+  near(stones.array[5], lengthOf(LONG, 1) + 0.06, 'struck behind the camera, upright', 0.001);
+  d.w.strike(0, 0, 1000);
+  d.w.step(5);
+  d.ruins.pose(4, AWAY, HERO);
+  const versions = () => d.ruins.group.children.map((m) => m.instanceMatrix.version).join();
+  version = versions();
+  d.ruins.pose(5, cameraAt(LONG, 20, true), HERO);
+  assert.equal(versions(), version, 'all awake');
+});
+
+test('Draw calls: one material, only instanced meshes, all shadowed and skipped out of view, three a road, one for the dead ruins and two for the obelisk', () => {
+  const meshes = drawn().ruins.group.children;
+  assert.equal(new Set(meshes.map((m) => m.material)).size, 1);
+  for (const m of meshes) assert.ok(m.isInstancedMesh && m.castShadow && m.receiveShadow && m.frustumCulled, m.name);
+  const wanted = [...NAMES.flatMap((n) => [`${n}/stones`, `${n}/beams`, `${n}/stair`]), 'dead-ruins', 'obelisk/base', 'obelisk/shaft'];
+  assert.equal(meshes.map((m) => m.name).sort().join(), wanted.sort().join());
+});
+
+test('Colours: they follow the palette, the band is paler than the stone and the dead ruins have none of it', () => {
+  const colours = (mesh) => {
+    const a = mesh.geometry.attributes.color.array;
+    return new Set(range(0, a.length - 3, 3).map((i) => [a[i], a[i + 1], a[i + 2]].map((v) => v.toFixed(4)).join()));
+  };
+  const d = drawn();
+  const [stone, band, ...more] = colours(d.mesh('long-road/stones'));
+  assert.equal(more.length, 0);
+  const light = (c) => c.split(',').reduce((a, v) => a + Number(v), 0);
+  assert.ok(light(band) > light(stone), `band ${band}, stone ${stone}`);
+  assert.ok(!colours(d.mesh('dead-ruins')).has(band), 'a dead ruin has the band');
+  const red = drawn({ ...PALETTE, stone: 0xff0000 });
+  assert.equal([...colours(red.mesh('long-road/stones'))][0], '1.0000,0.0000,0.0000');
+});
+
+test('Waking: onWake once at each of the 46 stones\' bases, onLand once at both ends of each of the 59 beams', () => {
+  const d = drawn();
+  d.w.strike(0, 0, 1000);
+  for (let i = 0; i < 120; i++) {
+    d.w.step(1 / 60);
+    d.ruins.pose(i / 60, AWAY, HERO);
+    assert.equal(d.woke.length, d.w.stones.filter((s) => s.state !== 'asleep').length, `frame ${i}: as each starts to rise`);
+    assert.equal(d.landed.length, 2 * d.w.beams.filter((b) => b.state === 'across').length, `frame ${i}: as each lands`);
+  }
+  const key = (p) => [p.x, p.y, p.z].map((v) => v.toFixed(2)).join();
+  const bases = ROADS.flatMap((r) => range(1, r.n, 1).map((i) => key({ ...r.at(6 * i), y: H2(r.at(6 * i).x, r.at(6 * i).z) })));
+  const ends = ROADS.flatMap((r) => range(1, r.spans, 1).flatMap((b) => [6 * b - 6, 6 * b].map((m) => key({ ...r.at(m), y: r.top }))));
+  assert.equal(d.woke.map(key).sort().join(';'), bases.sort().join(';'));
+  assert.equal(d.landed.map(key).sort().join(';'), ends.sort().join(';'));
+});
+
+test('Waking: a stone rising by itself, then its beams sliding by themselves, are drawn moving in every frame', () => {
+  const d = drawn();
+  const first = road135('first-stone');
+  const [stone] = d.w.stones.filter((s) => s.road === 'first-stone');
+  const [beam] = d.w.beams.filter((b) => b.road === 'first-stone');
+  const places = (part) => d.mesh(`first-stone/${part}`).instanceMatrix.array.join();
+  const frames = { rising: 0, sliding: 0 };
+  tap(d.w, first, 1);
+  for (let i = 0; i < 120; i++) {
+    const before = { stones: places('stones'), beams: places('beams') };
+    d.w.step(1 / 60);
+    d.ruins.pose(i / 60, AWAY, HERO);
+    if (stone.state === 'rising') {
+      frames.rising++;
+      assert.ok(places('stones') !== before.stones, `frame ${i}: the stone was not drawn again`);
+    }
+    if (beam.state === 'sliding' && beam.slide > 0.001) { // it starts at 0, in the frame the stone stands
+      frames.sliding++;
+      assert.ok(places('beams') !== before.beams, `frame ${i}: the beams were not drawn again`);
+    }
+  }
+  assert.ok(frames.rising > 50 && frames.sliding > 30, JSON.stringify(frames));
+  assert.equal(beam.state, 'across');
+});
+
+test('The obelisk: its shaft leans 15 degrees to the west and reaches 13 to 15.5 m', () => {
+  const shaft = drawn().mesh('obelisk/shaft');
+  const e = matrixOf(shaft, 0).elements;
+  assert.ok(e[4] < 0, 'it leans toward -x');
+  near((Math.acos(e[5]) * 180) / Math.PI, 15, 'lean', 0.001);
+  near(e[6], 0, 'no lean north or south');
+  const high = Math.max(...verts(shaft, 0).map((v) => v.y)) - H2(0, 0);
+  assert.ok(high >= 13 && high <= 15.5, `${high} m`);
+  const solid = shapesOf([MERGED.terrain.landmarks.at(-1)]);
+  assert.equal(solid.filter((c) => c.standable).length, 2, 'its two steps can be stood on, its shaft cannot');
+  for (const v of [...verts(shaft, 0), ...verts(drawn().mesh('obelisk/base'), 0)]) {
+    const y = v.y - H2(0, 0);
+    if (y > 0.1 && y < 3) assert.ok(solid.some((c) => dist(c, v) <= c.r + 0.35 && c.topY >= v.y - 0.05), `open air in the stone at ${v.x}, ${y}, ${v.z}`);
+  }
+});
+
+test('Dead ruins: 14 low groups beside the stairs, clear of paths, posts, totems and secrets, no two turned alike', () => {
+  const marks = MERGED.terrain.landmarks.filter((l) => l.id.startsWith('dead-ruins/'));
+  assert.equal(marks.length, 14);
+  const posts = ROADS.flatMap((r) => range(0, r.spans, 1).map((i) => r.at(6 * i)));
+  const others = [...TOTEMS, ...SECRETS].map(([x, z]) => ({ x, z }));
+  const p = drawn().mesh('dead-ruins').geometry.attributes.position;
+  const each = p.count / 14;
+  const turns = [];
+  marks.forEach((l, i) => {
+    for (const path of TRAILS) assert.ok(toPath(l, path) >= 4, `${l.id}: ${toPath(l, path)} m from a path`);
+    assert.ok(posts.every((q) => dist(l, q) >= 5.5), `${l.id} is near a post`);
+    assert.ok(others.every((q) => dist(l, q) >= 6), `${l.id} is near a totem or secret`);
+    const solid = shapesOf([l]);
+    assert.equal(solid.length, 3, l.id);
+    for (const c of solid) assert.ok(c.standable && H2(c.x, c.z) > 2 && c.topY - H2(c.x, c.z) <= 1.2, `${l.id} piece`);
+    let x = 0;
+    let z = 0;
+    for (let v = i * each; v < (i + 1) * each; v++) {
+      const own = solid.reduce((a, b) => (dist(a, { x: p.getX(v), z: p.getZ(v) }) < dist(b, { x: p.getX(v), z: p.getZ(v) }) ? a : b));
+      assert.ok(p.getY(v) - H2(own.x, own.z) <= 1.2, `${l.id} is too tall`);
+      assert.ok(dist(own, { x: p.getX(v), z: p.getZ(v) }) <= own.r + 0.2, `${l.id} is drawn away from its solid shape`);
+      if (v < i * each + each / 3) { // the tall stump's vertices come first
+        x += p.getX(v) - l.x;
+        z += p.getZ(v) - l.z;
+      }
+    }
+    turns.push(Math.atan2(z, x));
+  });
+  turns.sort((a, b) => a - b);
+  turns.slice(1).forEach((a, i) => assert.ok(a - turns[i] > 0.05, `two groups turned alike: ${turns[i]}, ${a}`));
+});
+
+test('AC 31: only the 30 stair steps, 14 stair tops and 13 ledges keep the camera out', () => {
+  game.activatePlace(ISLAND.terrain);
+  const hiding = game.getNearbyColliders(0, 0, 500, []).filter((c) => c.canopyR !== undefined);
+  assert.equal(hiding.length, 57);
+  assert.equal(ISLAND.terrain.landmarks.flatMap((l) => l.colliders).filter((c) => c.canopyR !== undefined).length, 57, 'columns, switched off now, never do');
+  for (const c of hiding) {
+    assert.ok((c.r === 1 || c.r === 2.2) && c.canopyR === c.r && c.group === undefined, `${c.x}, ${c.z}`);
+    near(c.canopyY0, H2(c.x, c.z) - 1, 'canopyY0');
+  }
+});
+
+test('Keeping the player in view: every stone opens round the player, wherever they go, in one shader made at the start', () => {
+  const d = drawn();
+  const { material } = d.mesh('dead-ruins');
+  const compile = () => {
+    const shader = { uniforms: {}, vertexShader: '', fragmentShader: THREE3.ShaderLib.standard.fragmentShader };
+    material.onBeforeCompile(shader);
+    return shader;
+  };
+  const { uniforms, fragmentShader } = compile();
+  assert.equal(fragmentShader.split('uniform vec3 uFeet;').length, 2);
+  assert.equal(fragmentShader.split('discard;').length, 2, 'the opening is in the shader once');
+  assert.ok(fragmentShader.indexOf('discard;') > fragmentShader.indexOf('void main'), 'and runs');
+  assert.ok(fragmentShader === compile().fragmentShader, 'the same text every time');
+  assert.ok(fragmentShader.includes('cameraPosition.y + toStone.y > uFeet.y + 0.1'), 'what they stand on stays whole');
+  for (const p of [{ x: 3, y: 5, z: -7 }, { x: -60, y: 9.5, z: 12 }]) {
+    d.ruins.pose(0, AWAY, p);
+    assert.deepEqual({ ...uniforms.uFeet.value }, p, 'it follows the player');
+  }
+  d.ruins.pose(0, AWAY, null);
+  assert.ok(uniforms.uFeet.value.y > 1000, 'with nobody to show, nothing is above their feet and nothing opens');
+});
+
+test('Beams: each of the 295 floor discs has its underside 0.4 m down, with room to walk under in the hat (2.15 m)', (t) => {
+  const discs = shapesOf(MERGED.terrain.landmarks).filter((c) => c.pad);
+  assert.equal(discs.length, 295);
+  let least = Infinity;
+  for (const c of discs) {
+    near(c.underY, c.topY - 0.4, 'underside');
+    for (const r of [0, 0.66, 1.32]) { // as far out as the player's body touches it
+      for (let k = 0; k < 16; k++) least = Math.min(least, c.underY - H2(c.x + r * Math.cos(k * Math.PI / 8), c.z + r * Math.sin(k * Math.PI / 8)));
+    }
+  }
+  t.diagnostic(`least room under a beam ${least.toFixed(3)} m`);
+  assert.ok(least > 2.3, `${least} m`);
 });

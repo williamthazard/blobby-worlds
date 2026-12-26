@@ -2,7 +2,8 @@
 // sunlit-ruins.js - the island's own file. Its land, 'meadow-isle-v1': a meadow island in the
 // sea (GDD sunlit-ruins.md, Rule 1 and F1; values in places.js), and its 14 stone roads
 // (Rules 3, 5, 6 and 7, F2, F3 and F5; values below), laid out as landmarks and solid shapes,
-// and the rules for waking their stones with the staff (Rules 3 to 5, F3 and F4).
+// the rules for waking their stones with the staff (Rules 3 to 5, F3 and F4), and the drawing of
+// the stones, the dead ruins and the leaning obelisk (the GDD's look table).
 // Classic script: defines the one global SunlitRuins. Loads after places.js (PLACES, whose island
 // record gets the landmarks) and world.js (noise2, smoothstep, registerGenerator), and before
 // game.js, which checks the place records.
@@ -28,25 +29,50 @@ const SunlitRuins = (() => {
     disc_spacing_m: 1.2, // fixed (F5): middle to middle of two discs
     road_half_width_m: 0.9, // fixed (F2): ground this far each side is "under the road"
     clear_m: 3.5, // fixed: nothing grows this close to a stair top, column or ledge
+    beam_width_m: 1.76, // fixed: a beam, across
+    beam_thick_m: 0.4, // fixed
+    beam_side_m: 2.0, // fixed: a down beam's middle, this far to the side of the road...
+    beam_back_m: 2.0, // fixed: ...and this far back toward the stair, where no stone lies
+    beam_rest_m: 0.06, // fixed: a down beam's top above the grass
+    beam_over_m: 0.03, // fixed: a sliding beam rides this high, so it can't flicker against its neighbour
+    level_gap_m: 0.02, // 0.01-0.03: other level tops sit this far under the beams', or they flicker
+    column_sink_m: 0.08, // fixed: an upright column's foot under the grass
+    step_sink_m: 0.8, // fixed: a step reaches this far under the ground at its middle
+    breath_m: 0.02, // fixed: a sleeping stone, lowest to highest
+    breath_s: 3, // fixed: one breath
+    obelisk_tilt_deg: 15, // fixed (F8): toward the west
+    obelisk_foot_m: 0.7, // fixed: the shaft's foot above the ground
+    ruin_clear_m: 2.5, // fixed: no tree or rock this close to a group of dead ruins
+    ruin_grass_clear_m: 1.5, // fixed: grass may grow up to it
+    ruin_sink_m: 0.08, // fixed
   };
 
+  // One group of dead ruins: the tall stump, the low stump and the fallen piece. (u, v) is from the
+  // group's middle before its turn; `r` and `top` are each one's solid shape.
+  const RUIN_PIECES = [
+    { u: -1.19, v: 0.47, r: 0.68, top: 0.9 },
+    { u: 0.51, v: 1.17, r: 0.66, top: 0.45 },
+    { u: -0.59, v: -1.13, r: 0.62, top: 0.85 },
+  ];
+  const RUIN_TURN = 2.4; // radians between one group's turn and the next: no two look alike
+
   // Rule 6: stair position (x, z), direction (dx, dz), sleeping stones, what the road leads to and the
-  // totem that keeps it awake. first-stone has no ledge.
+  // totem that keeps it awake. first-stone has no ledge. `side`: the dead ruins, metres from the stair.
   const ROADS = [
-    { name: 'first-stone', x: -10, z: 150, dx: 1, dz: 0, stones: 1, leadsTo: 'lookout', keptBy: 'first-light' },
-    { name: 'colonnade-walk', x: -14, z: 124, dx: 0, dz: -1, stones: 2, leadsTo: 'colonnade', keptBy: 'colonnade' },
-    { name: 'garden-walk', x: 44, z: 100, dx: 1, dz: 0.3, stones: 3, leadsTo: 'garden', keptBy: 'garden' },
-    { name: 'south-walk', x: -46, z: 92, dx: -1, dz: 0.5, stones: 3, leadsTo: 'south', keptBy: 'south' },
-    { name: 'east-arcade', x: 28, z: 14, dx: 1, dz: -0.2, stones: 3, leadsTo: 'east', keptBy: 'east' },
-    { name: 'west-arcade', x: -30, z: -8, dx: -1, dz: 0, stones: 3, leadsTo: 'west', keptBy: 'west' },
-    { name: 'high-road', x: 20, z: -54, dx: 0.6, dz: -0.8, stones: 4, leadsTo: 'high', keptBy: 'high' },
-    { name: 'long-road', x: -20, z: -58, dx: -0.6, dz: -0.8, stones: 5, leadsTo: 'long', keptBy: 'long' },
-    { name: 'shore-road', x: 120, z: -34, dx: 0.3, dz: -1, stones: 4, leadsTo: 'shore', keptBy: 'shore' },
-    { name: 'star-walk', x: -112, z: -56, dx: -0.5, dz: -0.9, stones: 4, leadsTo: 'star', keptBy: 'star' },
-    { name: 'moon-road', x: 86, z: -104, dx: -0.6, dz: -0.8, stones: 4, leadsTo: 'moon', keptBy: 'moon' },
-    { name: 'cliff-walk', x: 132, z: 44, dx: 0.1, dz: 1, stones: 5, leadsTo: 'cliff', keptBy: 'cliff' },
-    { name: 'hidden-road', x: -96, z: 36, dx: -1, dz: 0.35, stones: 2, leadsTo: 'mossy-cache', keptBy: 'west-shore' },
-    { name: 'lost-road', x: -78, z: -134, dx: 1, dz: -0.1, stones: 3, leadsTo: 'secret', keptBy: 'north-point' },
+    { name: 'first-stone', x: -10, z: 150, dx: 1, dz: 0, stones: 1, side: -6, leadsTo: 'lookout', keptBy: 'first-light' },
+    { name: 'colonnade-walk', x: -14, z: 124, dx: 0, dz: -1, stones: 2, side: 6, leadsTo: 'colonnade', keptBy: 'colonnade' },
+    { name: 'garden-walk', x: 44, z: 100, dx: 1, dz: 0.3, stones: 3, side: 6, leadsTo: 'garden', keptBy: 'garden' },
+    { name: 'south-walk', x: -46, z: 92, dx: -1, dz: 0.5, stones: 3, side: 6, leadsTo: 'south', keptBy: 'south' },
+    { name: 'east-arcade', x: 28, z: 14, dx: 1, dz: -0.2, stones: 3, side: 6, leadsTo: 'east', keptBy: 'east' },
+    { name: 'west-arcade', x: -30, z: -8, dx: -1, dz: 0, stones: 3, side: -6, leadsTo: 'west', keptBy: 'west' },
+    { name: 'high-road', x: 20, z: -54, dx: 0.6, dz: -0.8, stones: 4, side: 6, leadsTo: 'high', keptBy: 'high' },
+    { name: 'long-road', x: -20, z: -58, dx: -0.6, dz: -0.8, stones: 5, side: 6, leadsTo: 'long', keptBy: 'long' },
+    { name: 'shore-road', x: 120, z: -34, dx: 0.3, dz: -1, stones: 4, side: 6, leadsTo: 'shore', keptBy: 'shore' },
+    { name: 'star-walk', x: -112, z: -56, dx: -0.5, dz: -0.9, stones: 4, side: 6, leadsTo: 'star', keptBy: 'star' },
+    { name: 'moon-road', x: 86, z: -104, dx: -0.6, dz: -0.8, stones: 4, side: 6, leadsTo: 'moon', keptBy: 'moon' },
+    { name: 'cliff-walk', x: 132, z: 44, dx: 0.1, dz: 1, stones: 5, side: 6, leadsTo: 'cliff', keptBy: 'cliff' },
+    { name: 'hidden-road', x: -96, z: 36, dx: -1, dz: 0.35, stones: 2, side: 6, leadsTo: 'mossy-cache', keptBy: 'west-shore' },
+    { name: 'lost-road', x: -78, z: -134, dx: 1, dz: -0.1, stones: 3, side: 6, leadsTo: 'secret', keptBy: 'north-point' },
   ];
 
   // Rule 7: the totems that stand on the grass.
@@ -116,7 +142,7 @@ const SunlitRuins = (() => {
     const middle = (beam.n - 0.5) * SIZES.post_gap_m;
     return Array.from({ length: SIZES.disc_count }, (_, j) => {
       const t = middle + (j - (SIZES.disc_count - 1) / 2) * SIZES.disc_spacing_m;
-      return shape(l, line.at(t), SIZES.disc_radius_m, top, { pad: true, group: beam.group, on: false });
+      return shape(l, line.at(t), SIZES.disc_radius_m, top, { pad: true, underY: top - SIZES.beam_thick_m, group: beam.group, on: false });
     });
   }
 
@@ -142,8 +168,11 @@ const SunlitRuins = (() => {
   function roadLandmarks(groundAt, line, road) {
     const { name, top, stair, stones, beams, ledge } = road;
     const stairMark = landmarkAt(`${name}/stair`, stair);
+    // stairs and ledges hide the player as a tree's crown does, so the camera keeps out of them too
+    const hides = (p, r) => ({ canopyR: r, canopyY0: groundAt(p.x, p.z) - 1 });
     for (const p of [stair, ...stair.steps]) {
-      stairMark.colliders.push(shape(stairMark, p, SIZES.stair_radius_m, p === stair ? top : p.topY));
+      const r = SIZES.stair_radius_m;
+      stairMark.colliders.push(shape(stairMark, p, r, p === stair ? top : p.topY, hides(p, r)));
     }
     const marks = [stairMark];
     for (const stone of stones) {
@@ -155,13 +184,40 @@ const SunlitRuins = (() => {
     }
     if (ledge) {
       const l = landmarkAt(`${name}/ledge`, ledge);
-      l.colliders.push(shape(l, ledge, ledge.radius, top), ...beamDiscs(l, line, beams[beams.length - 1], top));
+      l.colliders.push(shape(l, ledge, ledge.radius, top, hides(ledge, ledge.radius)),
+        ...beamDiscs(l, line, beams[beams.length - 1], top));
       marks.push(l);
     }
     return marks;
   }
 
-  function layRoad(groundAt, road) {
+  // The dead ruins beside one stair: where the three pieces stand, and their landmark.
+  function layRuins(groundAt, line, road, index) {
+    const middle = line.at(0, road.side);
+    const turn = index * RUIN_TURN;
+    const c = Math.cos(turn);
+    const s = Math.sin(turn);
+    const mark = { id: `dead-ruins/${road.name}`, ...middle, clear: SIZES.ruin_clear_m, grassClear: SIZES.ruin_grass_clear_m, colliders: [] };
+    const pieces = RUIN_PIECES.map(({ u, v, r, top }) => {
+      const p = { x: middle.x + u * c + v * s, z: middle.z - u * s + v * c }; // turned as three.js turns about y
+      const ground = groundAt(p.x, p.z);
+      mark.colliders.push(shape(mark, p, r, ground + top));
+      return { ...p, ground };
+    });
+    return { ruins: { ...middle, turn, pieces }, mark };
+  }
+
+  // The leaning obelisk at the middle of the island: its two level steps, and its shaft, wide enough
+  // to hold it both leaning and upright.
+  function obeliskMark(groundAt) {
+    const l = { id: 'obelisk', x: 0, z: 0, clear: 9, grassClear: 3.6, colliders: [] };
+    const y = groundAt(0, 0);
+    l.colliders.push(shape(l, l, 3.6, y + 0.85), shape(l, l, 2.5, y + 1.3),
+      shape(l, { x: -0.35, z: 0 }, 1.75, y + 14, { standable: false }));
+    return l;
+  }
+
+  function layRoad(groundAt, road, index) {
     const line = lineOf(road);
     const hasLedge = road.name !== 'first-stone';
     const beamCount = road.stones + (hasLedge ? 1 : 0);
@@ -184,7 +240,9 @@ const SunlitRuins = (() => {
       })),
       ledge: hasLedge ? { ...line.at(end), radius: SIZES.ledge_radius_m } : null,
     };
-    laid.landmarks = roadLandmarks(groundAt, line, laid);
+    const { ruins, mark } = layRuins(groundAt, line, road, index);
+    laid.ruins = ruins;
+    laid.landmarks = [...roadLandmarks(groundAt, line, laid), mark];
     return laid;
   }
 
@@ -192,13 +250,14 @@ const SunlitRuins = (() => {
    * The 14 roads laid out on the land `groundAt(x, z)` (a height). Returns one new object per road:
    * { name, leadsTo, keptBy, dir: {x, z}, top, stair: {x, z, steps: [{x, z, topY}], lowest first},
    * stones: [{n, x, z, ground, length, asleep, group}], beams: [{n, from, to, length, group}],
-   * ledge: {x, z, radius} or null, landmarks }. `asleep` and `group` name solid-shape groups: the
-   * sleeping row starts on; the standing column and every beam start off. `landmarks` are ready for a
-   * terrain block, with their solid shapes.
+   * ledge: {x, z, radius} or null, ruins: {x, z, turn, pieces: [{x, z, ground}]}, landmarks }.
+   * `asleep` and `group` name solid-shape groups: the sleeping row starts on; the standing column and
+   * every beam start off. `landmarks` (the road's and its dead ruins') are ready for a terrain block,
+   * with their solid shapes.
    * Example: layOut((x, z) => 4.5)[0].top // 7.7
    */
   function layOut(groundAt) {
-    return ROADS.map((road) => layRoad(groundAt, road));
+    return ROADS.map((road, i) => layRoad(groundAt, road, i));
   }
 
   // F3: reach is to the outline of a fallen stone, not its middle line. It is a rounded bar of radius
@@ -304,6 +363,426 @@ const SunlitRuins = (() => {
     return { stones, beams, strike, step };
   }
 
+  // ---------- drawing: shapes and material (Story 166 replaces only this part) ----------
+
+  // A part with flat faces, each vertex coloured by colourOf(height, how far up its face looks).
+  function paint(geo, colourOf) {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    g.computeVertexNormals();
+    const p = g.attributes.position;
+    const n = g.attributes.normal;
+    const colors = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) {
+      const c = colourOf(p.getY(i), n.getY(i));
+      colors.set([c.r, c.g, c.b], i * 3);
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return g;
+  }
+
+  // Several painted parts as one shape.
+  function join(parts) {
+    const g = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'color']) {
+      const all = new Float32Array(parts.reduce((sum, p) => sum + p.attributes[name].array.length, 0));
+      let at = 0;
+      for (const p of parts) {
+        all.set(p.attributes[name].array, at);
+        at += p.attributes[name].array.length;
+      }
+      g.setAttribute(name, new THREE.BufferAttribute(all, 3));
+    }
+    return g;
+  }
+
+  // The colours baked into the shapes, all from the record's palette.
+  function stoneColours(palette) {
+    const linear = (hex) => new THREE.Color(hex).convertSRGBToLinear();
+    const stone = linear(palette.stone);
+    return {
+      stone,
+      dark: stone.clone().multiplyScalar(0.8),
+      moss: linear(palette.foliage).lerp(linear(palette.ground), 0.7),
+      band: stone.clone().lerp(new THREE.Color(0xffffff), 0.6),
+    };
+  }
+
+  // `open`: without its two ends, for a part whose ends nobody can see.
+  const tube = (top, bottom, height, sides, y, colour, open = false) =>
+    paint(new THREE.CylinderGeometry(top, bottom, height, sides, 1, open).translate(0, y, 0), () => colour);
+
+  // A broken stump standing on y = 0, mossy on top and at its foot.
+  function stumpShape(r, height, phase, moss, dark) {
+    const g = new THREE.CylinderGeometry(r * 0.96, r, height, 9, 2).translate(0, height / 2, 0);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      if (p.getY(i) <= height * 0.9) continue;
+      const a = Math.atan2(p.getZ(i), p.getX(i));
+      p.setY(i, height * (0.72 + 0.28 * Math.abs(Math.sin(a * 1.5 + phase))));
+    }
+    return paint(g, (y, up) => (up > 0.35 || y < 0.28 ? moss : dark));
+  }
+
+  // The three pieces of a group of dead ruins, in RUIN_PIECES order. None has the pale band.
+  function ruinShapes({ moss, dark }) {
+    const fallen = new THREE.CylinderGeometry(0.6, 0.63, 0.95, 9).rotateZ(Math.PI / 2).rotateY(0.5).translate(0, 0.34, 0);
+    return [stumpShape(0.68, 1.15, 0.4, moss, dark), stumpShape(0.66, 0.6, 1.9, moss, dark),
+      paint(fallen, (y, up) => (up > 0.3 ? moss : dark))];
+  }
+
+  // Opens a stone round the player wherever it is between them and the camera, so that they can always be
+  // seen. `feet` is the player's place. Nothing below their feet opens: what they stand on stays whole.
+  function openRoundPlayer(material, feet) {
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.uFeet = { value: feet };
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform vec3 uFeet;')
+        .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+vec3 toStone = ( vec4( - vViewPosition, 0.0 ) * viewMatrix ).xyz; // from the camera, in the world
+vec3 toPlayer = uFeet + vec3( 0.0, 1.1, 0.0 ) - cameraPosition;
+float away = dot( toPlayer, toPlayer );
+float part = dot( toStone, toPlayer ) / away; // 0 at the camera, 1 as far off as the player
+bool nearer = dot( toStone.xz - toPlayer.xz, normalize( toPlayer.xz ) ) < -0.35; // on the level, than the player
+if ( nearer && part > 0.0 && cameraPosition.y + toStone.y > uFeet.y + 0.1 ) {
+  vec3 aside = toStone / part - toPlayer; // how far from the player's middle this point is seen
+  vec3 up = vec3( 0.0, 1.0, 0.0 ) - toPlayer * ( toPlayer.y / away );
+  aside -= up * clamp( dot( aside, up ) / dot( up, up ), -0.5, 0.5 );
+  float grain = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
+  if ( smoothstep( 0.6, 1.0, length( aside ) ) <= grain ) discard; // whole in the middle, grainy at the edge
+}`);
+    };
+    return material;
+  }
+
+  // Columns are 1 m tall and drums 1 m in radius and depth: each instance scales them to its size.
+  // Both are straight, as their solid shapes are: a taper would leave feet in the air or in the stone.
+  function makeShapes(palette, feet) {
+    const colours = stoneColours(palette);
+    const { stone, dark, band } = colours;
+    const r = SIZES.column_radius_m;
+    const underside = (y, up) => (up < -0.5 ? dark : stone);
+    return {
+      material: openRoundPlayer(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0 }), feet),
+      column: join([tube(r, r, 1, 14, 0.5, stone), tube(r + 0.02, r + 0.02, 0.13, 14, 0.74, band, true),
+        tube(r + 0.005, r + 0.005, 0.03, 14, 0.86, band, true)]),
+      beam: join([paint(new THREE.BoxGeometry(SIZES.beam_width_m, SIZES.beam_thick_m, SIZES.post_gap_m), underside)]),
+      drum: join([tube(1, 1, 1, 16, -0.5, stone, true), // its underside is in the ground
+        paint(new THREE.CircleGeometry(1, 16).rotateX(-Math.PI / 2), () => stone)]),
+      ruins: ruinShapes(colours),
+      obeliskBase: join([tube(3.4, 3.9, 0.9, 12, 0.4, stone), tube(2.3, 2.7, 0.55, 8, 1.05, dark)]),
+      obeliskShaft: join([tube(0.55, 1.35, 13.5, 6, 6.75, stone),
+        paint(new THREE.ConeGeometry(0.55, 0.9, 6).translate(0, 13.95, 0), () => stone),
+        tube(0.86, 0.96, 1.2, 6, 9.4, band), tube(0.8, 0.83, 0.25, 6, 10.5, band)]),
+    };
+  }
+
+  // ---------- drawing: where each piece stands and how it moves ----------
+
+  function stoneMesh(name, geo, material, count) {
+    const mesh = new THREE.InstancedMesh(geo, material, count);
+    mesh.name = name;
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.frustumCulled = true; // three.js r128 turns this off for instanced meshes; each has its own sphere here
+    return mesh;
+  }
+
+  // Scratch for placing instances, made once: placing makes no garbage.
+  function makeScratch() {
+    return {
+      m: new THREE.Matrix4(), q: new THREE.Quaternion(), turn: new THREE.Quaternion(), at: new THREE.Vector3(),
+      size: new THREE.Vector3(), axis: new THREE.Vector3(), up: new THREE.Vector3(0, 1, 0),
+      x: new THREE.Vector3(1, 0, 0), z: new THREE.Vector3(0, 0, 1),
+    };
+  }
+
+  // The dead ruins never move: all groups baked into one shape, in world places.
+  function deadRuins(roads, pieces) {
+    const placed = [];
+    for (const { ruins } of roads) {
+      const c = Math.cos(ruins.turn);
+      const s = Math.sin(ruins.turn);
+      ruins.pieces.forEach((spot, j) => {
+        const { position, normal, color } = pieces[j].attributes;
+        const move = (from, x, y, z) => {
+          const out = new Float32Array(from.array.length);
+          for (let i = 0; i < from.array.length; i += 3) {
+            const [u, h, v] = [from.array[i], from.array[i + 1], from.array[i + 2]];
+            out.set([x + u * c + v * s, y + h, z - u * s + v * c], i);
+          }
+          return { array: out };
+        };
+        placed.push({ attributes: { position: move(position, spot.x, spot.ground - SIZES.ruin_sink_m, spot.z),
+          normal: move(normal, 0, 0, 0), color } });
+      });
+    }
+    return join(placed);
+  }
+
+  // Where a column stands, and the slope of the ground from its base back to its far end.
+  function columnPlace(road, stone, groundAt) {
+    const far = groundAt(stone.x - road.dir.x * stone.length, stone.z - road.dir.z * stone.length);
+    return { ...stone, ux: road.dir.x, uz: road.dir.z, slope: (far - stone.ground) / stone.length };
+  }
+
+  // The column's direction at `angle` degrees: 0 upright, 90 lying back toward the stair.
+  function columnAxis(p, angle, out) {
+    const a = (angle * Math.PI) / 180;
+    const flat = Math.sin(a);
+    return out.set(-p.ux * flat, Math.cos(a) + p.slope * flat, -p.uz * flat).normalize();
+  }
+
+  function columnBase(p, angle) {
+    const a = (angle * Math.PI) / 180;
+    return p.ground - SIZES.column_sink_m * Math.cos(a) + (SIZES.lie_height_m - SIZES.lie_radius_m) * Math.sin(a);
+  }
+
+  function setColumn(mesh, i, p, angle, seconds, w) {
+    const breath = (SIZES.breath_m / 2) * Math.sin((seconds * 2 * Math.PI) / SIZES.breath_s + p.n) * (angle / 90);
+    w.q.setFromUnitVectors(w.up, columnAxis(p, angle, w.axis));
+    w.size.set(1, p.length + SIZES.column_sink_m - SIZES.level_gap_m, 1);
+    mesh.setMatrixAt(i, w.m.compose(w.at.set(p.x, columnBase(p, angle) + breath, p.z), w.q, w.size));
+  }
+
+  // A beam's two places. Down: beside and behind its span, along the slope of the grass. Across: level,
+  // its top at the road's. (x, y, z) is its middle.
+  function beamPlace(road, beam, groundAt) {
+    const { x: ux, z: uz } = road.dir;
+    const to = { x: (beam.from.x + beam.to.x) / 2, y: road.top - SIZES.beam_thick_m / 2, z: (beam.from.z + beam.to.z) / 2 };
+    const x = to.x - uz * SIZES.beam_side_m - ux * SIZES.beam_back_m;
+    const z = to.z + ux * SIZES.beam_side_m - uz * SIZES.beam_back_m;
+    const half = SIZES.post_gap_m / 2;
+    const wide = SIZES.beam_width_m / 2;
+    const back = groundAt(x - ux * half, z - uz * half);
+    const ahead = groundAt(x + ux * half, z + uz * half);
+    const left = groundAt(x + uz * wide, z - ux * wide);
+    const right = groundAt(x - uz * wide, z + ux * wide);
+    const y = Math.max((back + ahead) / 2, groundAt(x, z)) + SIZES.beam_rest_m - SIZES.beam_thick_m / 2;
+    const rise = to.y + SIZES.beam_over_m - y;
+    return { from: { x, y, z }, to, rise, across: Math.hypot(SIZES.beam_side_m, SIZES.beam_back_m),
+      yaw: Math.atan2(ux, uz), pitch: Math.atan2(ahead - back, 2 * half), roll: Math.atan2(right - left, 2 * wide) };
+  }
+
+  // At `slide` (0 to 1), at one even speed: straight up while it levels, then sideways and forward.
+  // Writes the middle into `out` and returns how much of the slope is left.
+  function beamAt(p, slide, out) {
+    const gone = slide * (p.rise + p.across);
+    const u = Math.min(1, gone / p.rise);
+    const v = Math.max(0, (gone - p.rise) / p.across);
+    out.set(p.from.x + (p.to.x - p.from.x) * v,
+      v > 0 ? p.to.y + SIZES.beam_over_m * (1 - v) : p.from.y + p.rise * u,
+      p.from.z + (p.to.z - p.from.z) * v);
+    return 1 - u;
+  }
+
+  function setBeam(mesh, i, p, slide, w) {
+    const tilt = beamAt(p, slide, w.at);
+    w.q.setFromAxisAngle(w.up, p.yaw);
+    w.q.multiply(w.turn.setFromAxisAngle(w.x, -p.pitch * tilt));
+    w.q.multiply(w.turn.setFromAxisAngle(w.z, -p.roll * tilt));
+    mesh.setMatrixAt(i, w.m.compose(w.at, w.q, w.size.set(1, 1, 1)));
+  }
+
+  // The stair's steps, its top and the ledge: drums that never move, each `deep` from its top down.
+  function drumPlaces(road, groundAt) {
+    const under = road.top - SIZES.level_gap_m;
+    const drums = road.stair.steps.map((s) => ({ ...s, r: SIZES.stair_radius_m }));
+    drums.push({ ...road.stair, topY: under, r: SIZES.stair_radius_m });
+    if (road.ledge) drums.push({ ...road.ledge, topY: under, r: road.ledge.radius });
+    for (const d of drums) d.deep = d.topY - groundAt(d.x, d.z) + SIZES.step_sink_m;
+    return drums;
+  }
+
+  function setDrum(mesh, i, d, w) {
+    w.q.setFromAxisAngle(w.up, 0);
+    mesh.setMatrixAt(i, w.m.compose(w.at.set(d.x, d.topY, d.z), w.q, w.size.set(d.r, d.deep, d.r)));
+  }
+
+  // One sphere around every place the road's stones, beams and drums can take: balls {x, y, z, r} along
+  // each one's way. three.js r128 looks only at a shape's own sphere, not at where its instances stand.
+  function roadSphere(columns, beams, drums, w) {
+    const balls = [];
+    const ball = (x, y, z, r) => balls.push({ x, y, z, r });
+    for (const p of columns) {
+      const r = SIZES.column_radius_m + 0.15;
+      const length = p.length + SIZES.column_sink_m;
+      for (let angle = 0; angle <= 90; angle += 22.5) {
+        const axis = columnAxis(p, angle, w.axis);
+        const y = columnBase(p, angle);
+        ball(p.x, y, p.z, r);
+        ball(p.x + axis.x * length, y + axis.y * length, p.z + axis.z * length, r);
+      }
+    }
+    for (const p of beams) {
+      for (const slide of [0, p.rise / (p.rise + p.across), 1]) {
+        const tilt = beamAt(p, slide, w.at);
+        const half = SIZES.post_gap_m / 2;
+        for (const end of [-half, half]) {
+          ball(w.at.x + Math.sin(p.yaw) * end, w.at.y + Math.sin(p.pitch * tilt) * end, w.at.z + Math.cos(p.yaw) * end,
+            SIZES.beam_width_m / 2 + 0.15);
+        }
+      }
+    }
+    for (const d of drums) {
+      ball(d.x, d.topY, d.z, d.r);
+      ball(d.x, d.topY - d.deep, d.z, d.r);
+    }
+    return around(balls);
+  }
+
+  function around(balls) {
+    const middle = (k) => (Math.min(...balls.map((b) => b[k])) + Math.max(...balls.map((b) => b[k]))) / 2;
+    const c = new THREE.Vector3(middle('x'), middle('y'), middle('z'));
+    const radius = Math.max(...balls.map((b) => Math.hypot(b.x - c.x, b.y - c.y, b.z - c.z) + b.r));
+    return new THREE.Sphere(c, radius);
+  }
+
+  // The same vertices (one copy on the graphics card) with a road's own sphere.
+  function withSphere(geo, sphere) {
+    const g = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'color']) g.setAttribute(name, geo.attributes[name]);
+    g.boundingSphere = sphere;
+    return g;
+  }
+
+  // A road's three meshes, and what `pose` needs to move them.
+  function drawRoad(road, sleeping, shapes, groundAt, w) {
+    const columns = road.stones.map((s) => columnPlace(road, s, groundAt));
+    const beams = road.beams.map((b) => beamPlace(road, b, groundAt));
+    const drums = drumPlaces(road, groundAt);
+    const sphere = roadSphere(columns, beams, drums, w);
+    const mesh = (kind, geo, count) => stoneMesh(`${road.name}/${kind}`, withSphere(geo, sphere), shapes.material, count);
+    const found = (list, { group }) => list.find((k) => k.group === group);
+    const drawn = {
+      sphere,
+      columns,
+      beams,
+      stones: road.stones.map((s) => found(sleeping.stones, s)),
+      across: road.beams.map((b) => found(sleeping.beams, b)),
+      stoneMesh: mesh('stones', shapes.column, columns.length),
+      beamMesh: mesh('beams', shapes.beam, beams.length),
+      stairMesh: mesh('stair', shapes.drum, drums.length),
+    };
+    drums.forEach((d, i) => setDrum(drawn.stairMesh, i, d, w));
+    drawn.stoneStates = drawn.stones.map((s) => s.state);
+    drawn.beamStates = drawn.across.map((b) => b.state);
+    return drawn;
+  }
+
+  function writeStones(d, seconds, w) {
+    for (let i = 0; i < d.stones.length; i++) setColumn(d.stoneMesh, i, d.columns[i], d.stones[i].angle, seconds, w);
+    d.stoneMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  function writeBeams(d, w) {
+    for (let i = 0; i < d.across.length; i++) {
+      const b = d.across[i];
+      setBeam(d.beamMesh, i, d.beams[i], b.state === 'down' ? 0 : b.slide, w);
+    }
+    d.beamMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // Tells the game of each stone that has just woken. Returns whether any is rising, or changed since
+  // the last call.
+  function watchStones(d, onWake) {
+    let moving = false;
+    for (let i = 0; i < d.stones.length; i++) {
+      const state = d.stones[i].state;
+      const was = d.stoneStates[i];
+      moving = moving || state === 'rising' || state !== was;
+      if (was === 'asleep' && state !== 'asleep') onWake(d.columns[i].x, d.columns[i].ground, d.columns[i].z);
+      d.stoneStates[i] = state;
+    }
+    return moving;
+  }
+
+  // The same for beams: tells the game, at both ends, of each that has just landed.
+  function watchBeams(d, onLand) {
+    let moving = false;
+    for (let i = 0; i < d.across.length; i++) {
+      const state = d.across[i].state;
+      const was = d.beamStates[i];
+      moving = moving || state === 'sliding' || state !== was;
+      if (state === 'across' && was !== 'across') {
+        const p = d.beams[i];
+        const dx = Math.sin(p.yaw) * (SIZES.post_gap_m / 2);
+        const dz = Math.cos(p.yaw) * (SIZES.post_gap_m / 2);
+        const top = p.to.y + SIZES.beam_thick_m / 2;
+        onLand(p.to.x - dx, top, p.to.z - dz);
+        onLand(p.to.x + dx, top, p.to.z + dz);
+      }
+      d.beamStates[i] = state;
+    }
+    return moving;
+  }
+
+  function breathing(d) {
+    for (let i = 0; i < d.stones.length; i++) {
+      if (d.stones[i].state === 'asleep') return true;
+    }
+    return false;
+  }
+
+  // The obelisk is placed by each mesh's own position, so three.js leaves it out when out of sight.
+  function obelisk(shapes, groundAt, w) {
+    const y = groundAt(0, 0);
+    const [base, shaft] = [['obelisk/base', shapes.obeliskBase], ['obelisk/shaft', shapes.obeliskShaft]].map(([name, geo]) => {
+      const mesh = stoneMesh(name, geo, shapes.material, 1);
+      mesh.setMatrixAt(0, w.m.makeTranslation(0, 0, 0));
+      return mesh;
+    });
+    base.position.set(0, y, 0);
+    shaft.position.set(0, y + SIZES.obelisk_foot_m, 0);
+    shaft.rotation.set(0, 0, (SIZES.obelisk_tilt_deg * Math.PI) / 180); // toward -x, the player's left on arrival
+    return [base, shaft];
+  }
+
+  /**
+   * Draws the island's stones. `roads` is what `layOut` returned, `sleeping` what `createStones`
+   * returned for them, `palette` the record's colours and `groundAt(x, z)` the land's height.
+   * `onWake(x, y, z)` is called at the base of a stone as it starts to rise, and `onLand(x, y, z)` at
+   * both ends of a beam as it lands. Returns { group, pose(seconds, camera, player) }: add `group` to the
+   * scene, and call `pose` once a frame; `player` is { x, y, z }, the feet, or null in first person. It
+   * moves only what moves or breathes in sight, opens the stones that would hide the player, and makes
+   * no garbage.
+   * Example: const ruins = createRuins({ roads, sleeping, palette, groundAt: heightAt, onWake, onLand });
+   * scene.add(ruins.group); ruins.pose(time, camera, P);
+   */
+  function createRuins({ roads, sleeping, palette, groundAt, onWake, onLand }) {
+    const feet = new THREE.Vector3();
+    const shapes = makeShapes(palette, feet);
+    const w = makeScratch();
+    const group = new THREE.Group();
+    const drawn = roads.map((road) => drawRoad(road, sleeping, shapes, groundAt, w));
+    for (const d of drawn) {
+      writeStones(d, 0, w);
+      writeBeams(d, w);
+      group.add(d.stoneMesh, d.beamMesh, d.stairMesh);
+    }
+    const dead = stoneMesh('dead-ruins', deadRuins(roads, shapes.ruins), shapes.material, 1);
+    dead.setMatrixAt(0, w.m.makeTranslation(0, 0, 0));
+    group.add(dead, ...obelisk(shapes, groundAt, w));
+    const frustum = new THREE.Frustum();
+    const view = new THREE.Matrix4();
+
+    function pose(seconds, camera, player) {
+      if (player) feet.set(player.x, player.y, player.z);
+      else feet.y = 1e6; // no stone is above that, so none opens
+      frustum.setFromProjectionMatrix(view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      for (let i = 0; i < drawn.length; i++) {
+        const d = drawn[i];
+        const stonesMove = watchStones(d, onWake);
+        if (watchBeams(d, onLand) || stonesMove) {
+          writeStones(d, seconds, w);
+          writeBeams(d, w);
+        } else if (breathing(d) && frustum.intersectsSphere(d.sphere)) {
+          writeStones(d, seconds, w);
+        }
+      }
+    }
+
+    return { group, pose };
+  }
+
   /**
    * F1: land height at (x, z). `p` is the record's terrain.params. The avenue runs from the middle
    * to (0, p.avenue); on it, hills and shoreline wobble fade out. Allocates nothing.
@@ -352,9 +831,9 @@ const SunlitRuins = (() => {
     if (record) {
       const { params, anchor = { x: 0, z: 0 } } = record.terrain;
       const groundAt = (x, z) => heightAt(x + anchor.x, z + anchor.z, params);
-      record.terrain.landmarks = layOut(groundAt).flatMap((road) => road.landmarks);
+      record.terrain.landmarks = [...layOut(groundAt).flatMap((road) => road.landmarks), obeliskMark(groundAt)];
     }
   }
 
-  return Object.freeze({ ROADS, GRASS_TOTEMS, layOut, createStones });
+  return Object.freeze({ ROADS, GRASS_TOTEMS, layOut, createStones, createRuins });
 })();

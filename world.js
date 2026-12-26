@@ -152,6 +152,8 @@ function heightAt(x, z) {
  * The landmarks' solid shapes are evaluated now, on the new land; `place` is not written to.
  * Returns nothing.
  * A collider may name a `group` and say whether it starts `on` (default true); see setColliderGroup.
+ * One with `canopyR` and `canopyY0` (a height) also keeps the camera out of it. A pad with `underY` (a
+ * height) has an underside there: the player can't jump up through it.
  * Throws if `generator` is not a registry id; the active place is left unchanged. Validation of the
  * rest of the record is Stories 026 and 029, so a broken landmark or trail must not reach this call.
  * Example: activatePlace({ generator: 'archipelago-v1',
@@ -182,6 +184,11 @@ function activatePlace(place) {
         shape.group = c.group;
         shape.on = c.on !== false;
       }
+      if (c.canopyR !== undefined) { // the camera keeps out of these, as it does out of a tree's crown
+        shape.canopyR = c.canopyR;
+        shape.canopyY0 = c.canopyY0;
+      }
+      if (c.underY !== undefined) shape.underY = c.underY;
       shapes.push(shape);
     }
   }

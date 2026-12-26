@@ -244,6 +244,52 @@ test('computeCameraDistance: 4-argument call is unchanged', () => {
   assert.equal(Ph.computeCameraDistance({ x: 0, y: 7, z: 0 }, { x: 0, y: 0, z: -1 }, 10, () => 0), 10);
 });
 
+// A solid block, such as a stair or ledge (story-137): it keeps the camera out with its own round shape
+const block = (more) => ({ x: 0, z: 5, r: 1, topY: 8, canopyY0: -1, canopyR: 1, standable: true, ...more });
+const EYE = { x: 0, y: 1.65, z: 0 };
+const UP_BEHIND = { x: 0, y: -0.2, z: -1 };
+test('computeCameraDistance: a stair 2 m wide stops the camera just in front of it, at every distance and zoom', () => {
+  const Ph = loadPhysics();
+  const slope = Math.hypot(0.2, 1);
+  let tried = 0;
+  for (const zoom of [4.5, 10.5, 14, 18]) {
+    for (let z = 2.5; z < zoom / slope; z += 0.1) {
+      for (const x of [0, -0.5, 0.9]) {
+        const front = z - Math.sqrt(1 - x * x); // where the line behind the player enters it
+        const d = Ph.computeCameraDistance(EYE, UP_BEHIND, zoom, () => 0, [block({ x, z })]) / slope;
+        assert.ok(d <= front && d > front - 0.2, `zoom ${zoom}, a stair ${z.toFixed(1)} m behind and ${x} to the side: camera at ${d}, its front at ${front}`);
+        tried++;
+      }
+    }
+  }
+  assert.ok(tried > 1000, `${tried} tried`);
+});
+test('computeCameraDistance: a stair stops the camera only when it is in the way', () => {
+  const Ph = loadPhysics();
+  const far = (more, focus = EYE) => Ph.computeCameraDistance(focus, UP_BEHIND, 10, () => 0, [block(more)]);
+  assert.equal(far({ x: 1.1 }), 10, 'beside the line');
+  assert.equal(far({ z: -5 }), 10, 'in front of the player');
+  assert.equal(far({ topY: 2 }), 10, 'lower than the line');
+  assert.equal(far({ z: 0.5 }), 10, 'around the player');
+  assert.equal(far({ z: 0, topY: 0 }), 10, 'under the player');
+  assert.ok(far({ z: 9 }) < 8.2 && far({ z: 1.6 }) >= 0.9, 'and never nearer than 0.9 m');
+  const two = Ph.computeCameraDistance(EYE, UP_BEHIND, 10, () => 0, [block({ z: 4 }), block({ z: 7 })]);
+  assert.ok(two < 3.1, `the nearer of two counts: ${two}`);
+});
+
+test('resolveColliders: a pad with an underside pushes only a body that reaches into it', () => {
+  const Ph = loadPhysics();
+  const beam = { x: 0, z: 0, r: 0.9, topY: 3.2, underY: 2.8, standable: true, pad: true };
+  const hit = (footY, tall, pad = beam) => Ph.resolveColliders(0.5, 0, 0.42, [pad], {}, footY, tall).hit;
+  assert.equal(hit(0, 2.15), false, 'walking under it');
+  assert.equal(hit(0.65, 2.15), false, 'the hat just touching its underside');
+  assert.equal(hit(0.8, 2.15), true, 'the hat inside it');
+  assert.equal(hit(2.9, 2.15), true, 'the feet inside it');
+  assert.equal(hit(3.2, 2.15), false, 'standing on it');
+  assert.equal(hit(0.8), false, 'a creature, whose height is not given');
+  assert.equal(hit(0.8, 2.15, { ...beam, underY: undefined }), false, 'a floor with no underside');
+});
+
 // 4. Coyote time (0.12s grace) & jump buffer (0.12s pre-landing)
 test('coyote time allows jumping within 0.12s after walking off a ledge', () => {
   const Vec3 = makeVec3Class();

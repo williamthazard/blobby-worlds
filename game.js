@@ -31,7 +31,21 @@ if (placeReload) {
 const startPlace = PLACE_RECORDS.find((r) => (ON_ISLAND ? r.id === 'sunlit-ruins' : r.kind === 'hub'));
 activatePlace(startPlace.terrain);
 // The hub uses the same coordinates for other ground, so only the island may have sleeping stones.
-const sleepingStones = ON_ISLAND ? SunlitRuins.createStones(SunlitRuins.layOut(heightAt), startPlace.mechanic.params, setColliderGroup) : null;
+const roads = ON_ISLAND ? SunlitRuins.layOut(heightAt) : null;
+const sleepingStones = ON_ISLAND ? SunlitRuins.createStones(roads, startPlace.mechanic.params, setColliderGroup) : null;
+// Dust and sparks where a stone wakes or a beam lands; half of each on Fast.
+const stonePuff = (x, y, z, dust, sparks) => {
+  const share = getQuality() === 'fast' ? 0.5 : 1;
+  dustBurst(x, y, z, dust * share, 'stone');
+  burst(x, y, z, startPlace.palette.accent, sparks * share);
+};
+// Drawn and in the scene from the start, so the boot warm compiles them.
+const ruins = ON_ISLAND ? SunlitRuins.createRuins({
+  roads, sleeping: sleepingStones, palette: startPlace.palette, groundAt: heightAt,
+  onWake: (x, y, z) => stonePuff(x, y, z, 6, 8),
+  onLand: (x, y, z) => stonePuff(x, y, z, 4, 0),
+}) : null;
+if (ruins) scene.add(ruins.group);
 // The whole island is one region. Its id is the one the music and the Gloom kinds already use.
 const islandRegion = ON_ISLAND ? Object.freeze({ id: 'sunlitRuins', name: startPlace.name, subtitle: startPlace.subtitle }) : null;
 
@@ -4690,6 +4704,7 @@ function loop(now) {
 
   // before the hit stop: stones and beams keep moving while a hit on a Gloom holds the game
   if (sleepingStones) sleepingStones.step(dt);
+  if (ruins) ruins.pose(time, camera, Physics.firstPerson ? null : P);
 
   if (hitStopT > 0) {
     hitStopT = Math.max(0, hitStopT - dt);

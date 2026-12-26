@@ -13,6 +13,7 @@ const Physics = (() => {
   const AIR_MAX = 25;
   const MAX_WALK_SLOPE_COS = Math.cos((42 * Math.PI) / 180);
   const PLAYER_RADIUS = 0.42;
+  const PLAYER_HEIGHT = 2.15; // with the hat
   const COYOTE_TIME = 0.12;
   const JUMP_BUF_TIME = 0.12;
   const ROLL_BUF_TIME = 0.18;
@@ -288,9 +289,10 @@ const Physics = (() => {
   /**
    * 2-pass height-aware circle-vs-circle push-out around solid props.
    * Skips horizontal push-out whenever footY clears c.topY so the player can jump over & stand on rocks!
+   * A pad is a floor and never pushes, unless it has an underside (c.underY) and the body, `tall` metres high, reaches above it.
    * Reuses `out` for zero GC.
    */
-  function resolveColliders(x, z, radius, colliders, out, footY) {
+  function resolveColliders(x, z, radius, colliders, out, footY, tall) {
     if (!out) out = { x: 0, z: 0, hit: false };
     out.x = x;
     out.z = z;
@@ -302,7 +304,7 @@ const Physics = (() => {
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < n; i++) {
         const c = colliders[i];
-        if (c.pad) continue;
+        if (c.pad && !(footY + tall > c.underY + 0.02)) continue; // false without `tall` or an underside
         if (hasFootY && typeof c.topY === 'number' && footY >= c.topY - 0.18) continue;
         const minD = radius + c.r;
         const dx = out.x - c.x;
@@ -342,6 +344,19 @@ const Physics = (() => {
       }
     }
     return support;
+  }
+
+  // How high the player's hat can go at (x, z), rising from height `from` to `to`: the lowest underside between them, or `to`.
+  function hatStop(x, z, from, to, colliders) {
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      if (!(c.underY > from - 0.03 && c.underY < to)) continue; // more than resolveColliders' 0.02: no hat slips between the two
+      const dx = x - c.x;
+      const dz = z - c.z;
+      const reach = c.r + PLAYER_RADIUS; // as far out as resolveColliders pushes, so nobody is thrown aside
+      if (dx * dx + dz * dz < reach * reach) to = c.underY;
+    }
+    return to;
   }
 
   function projectOutUphill(dx, dz, nx, nz) {
@@ -447,11 +462,26 @@ const Physics = (() => {
     return false;
   }
 
+  // How far back along -d from the focus the line enters the upright round block `c`, or Infinity.
+  function blockEntry(c, focus, dx, dy, dz) {
+    const ox = focus.x - c.x;
+    const oz = focus.z - c.z;
+    const a = dx * dx + dz * dz;
+    const b = ox * dx + oz * dz;
+    const disc = b * b - a * (ox * ox + oz * oz - c.canopyR * c.canopyR);
+    if (b <= 0 || disc < 0) return Infinity;
+    const d = (b - Math.sqrt(disc)) / a;
+    const y = focus.y - dy * d;
+    return y > c.canopyY0 && y < c.topY ? d : Infinity;
+  }
+
   /**
    * 6-sample terrain ray-march from focus along -dir to keep the camera
    * from dipping into intervening ridges or cliffs.
    * Optional `colliders`: samples inside a tree canopy volume (c.canopyY0..c.topY,
    * radius c.canopyR, narrowing to a point at topY if c.canopyCone) also block.
+   * One whose canopyR is its own radius r is a solid block, such as a stair: it can fit between two
+   * samples, so where the line enters it is worked out exactly.
    * Canopies containing the focus point are ignored; colliders without canopyR too.
    */
   function computeCameraDistance(focus, dir, desiredDist, heightFn, colliders) {
@@ -467,7 +497,9 @@ const Physics = (() => {
     let nc = 0;
     for (let k = 0; colliders && k < colliders.length; k++) {
       const c = colliders[k];
-      if (c.canopyR && !inCanopyVol(c, focus.x, focus.y, focus.z)) _camCanopyBuf[nc++] = c;
+      if (!c.canopyR || inCanopyVol(c, focus.x, focus.y, focus.z)) continue;
+      if (c.canopyR === c.r) desiredDist = Math.min(desiredDist, Math.max(minDist, blockEntry(c, focus, dx, dy, dz) - 0.15));
+      else _camCanopyBuf[nc++] = c;
     }
     _camCanopyBuf.length = nc;
 
@@ -2303,6 +2335,8 @@ const Physics = (() => {
       P.vz += (mz * targetSpd - P.vz) * k;
     }
 
+    const fromX = P.x;
+    const fromZ = P.z;
     if (P.swimming) {
       const tx = P.x + P.vx * stepDt;
       const tz = P.z + P.vz * stepDt;
@@ -2350,7 +2384,9 @@ const Physics = (() => {
 
     if (typeof getNearbyColliders === 'function') {
       getNearbyColliders(P.x, P.z, PLAYER_RADIUS + 0.9, _colliderBuf);
-      resolveColliders(P.x, P.z, PLAYER_RADIUS, _colliderBuf, _colOut, P.y);
+      // A beam that lands round a jumping player lets them fall out of it: it pushes only who comes in from outside.
+      const caught = resolveColliders(fromX, fromZ, PLAYER_RADIUS - 0.2, _colliderBuf, _colOut, P.y, PLAYER_HEIGHT).hit;
+      resolveColliders(P.x, P.z, PLAYER_RADIUS, _colliderBuf, _colOut, P.y, caught ? undefined : PLAYER_HEIGHT);
       P.x = _colOut.x;
       P.z = _colOut.z;
     } else {
@@ -2527,7 +2563,13 @@ const Physics = (() => {
         grav = GRAVITY_APEX;
       }
       P.vy -= grav * stepDt;
+      const hat = P.y + PLAYER_HEIGHT;
       P.y += P.vy * stepDt;
+      const stop = hatStop(P.x, P.z, hat, P.y + PLAYER_HEIGHT, _colliderBuf);
+      if (stop < P.y + PLAYER_HEIGHT) {
+        P.y = stop - PLAYER_HEIGHT;
+        P.vy = 0;
+      }
 
       if (P.y <= g2) {
         const impactVy = P.vy;

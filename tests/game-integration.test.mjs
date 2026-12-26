@@ -449,6 +449,7 @@ function makeMockThree() {
       super();
       this.type = 'InstancedMesh';
       this.isInstancedMesh = true;
+      this.frustumCulled = false; // as in r128
       this.geometry = geometry;
       this.material = material;
       this.count = count;
@@ -553,6 +554,13 @@ function makeMockThree() {
     compile() {}
     render() {}
   }
+  class Sphere {
+    constructor(center, radius) { this.center = center; this.radius = radius; }
+  }
+  class Frustum {
+    setFromProjectionMatrix() { return this; }
+    intersectsSphere() { return true; }
+  }
   class PMREMGenerator {
     constructor() {}
     fromScene() { return { texture: {}, dispose() {} }; }
@@ -581,6 +589,8 @@ function makeMockThree() {
     AmbientLight,
     DirectionalLight,
     PerspectiveCamera,
+    Sphere,
+    Frustum,
     OrthographicCamera,
     CanvasTexture,
     DataTexture,
@@ -3748,4 +3758,332 @@ test('Story 135 Only on the island: in the hub a swing and a slam at an island s
   run.get('handlePlungeImpact')(-0.9, dbg.P.y, 150);
   run.frame(30);
   assert.equal(run.errors.length, 0);
+});
+
+// ---- Story 137: the island's stones are drawn ----
+
+const QUALITIES = ['high', 'balanced', 'fast'];
+const stoneName137 = /\/(stones|beams|stair)$|^dead-ruins$|^obelisk\//;
+const all137 = (run, keep) => {
+  const out = [];
+  run.get('scene').traverse((o) => { if (keep(o)) out.push(o); });
+  return out;
+};
+const matrices137 = (run) => all137(run, (o) => /\/(stones|beams)$/.test(o.name)).map((m) => m.instanceMatrix.array.join()).join(';');
+
+test('Story 137 Draw at start: the 45 stone meshes are in the scene before Begin, and the hub has none', () => {
+  const island = boot132('#island');
+  assert.equal(all137(island, (o) => stoneName137.test(o.name)).length, 45);
+  const hub = boot132('');
+  assert.ok(hub.get('ruins') === null, 'no drawing in the hub');
+  assert.equal(all137(hub, (o) => stoneName137.test(o.name)).length, 0);
+  assert.equal(hub.get('_landmarkShapes.filter((c) => c.canopyR !== undefined).length'), 0);
+});
+
+test('Story 137 AC 12: at every quality no tree, rock, grass tuft or flower stands within 3.5 m of any of the 73 posts', () => {
+  const run = boot132('#island');
+  const posts = run.get('roads.flatMap((r) => [r.stair, ...r.stones, ...(r.ledge ? [r.ledge] : [])].map((p) => [p.x, p.z]))');
+  assert.equal(posts.length, 73);
+  const cells = new Set();
+  for (const [x, z] of posts) {
+    for (const dx of [-3.5, 3.5]) {
+      for (const dz of [-3.5, 3.5]) cells.add(`${Math.floor((x + dx + 16) / 32)},${Math.floor((z + dz + 16) / 32)}`);
+    }
+  }
+  const { chunks, chunkKey } = run.get('({ chunks, chunkKey })');
+  for (const quality of QUALITIES) {
+    run.dbg.setQuality(quality);
+    let plants = 0;
+    for (const cell of cells) {
+      const [cx, cz] = cell.split(',').map(Number);
+      const solid = chunk132(run, cx, cz);
+      const at = solid.map((c) => [c.x, c.z]);
+      for (const mesh of chunks.get(chunkKey(cx, cz)).meshes.filter((m) => m.isInstancedMesh)) {
+        const a = mesh.instanceMatrix.array;
+        for (let i = 0; i < mesh.count; i++) at.push([a[i * 16 + 12], a[i * 16 + 14]]);
+      }
+      plants += at.length;
+      for (const [x, z] of at) {
+        for (const [px, pz] of posts) {
+          if (Math.hypot(x - px, z - pz) < 3.5) assert.fail(`${quality}: ${x}, ${z} is by the post at ${px}, ${pz}`);
+        }
+      }
+    }
+    assert.ok(plants > 1000, `${quality}: ${plants} plants and rocks elsewhere`);
+  }
+});
+
+test('Story 137 AC 26: at every quality waking all 46 stones changes no light, material or shadow setting', () => {
+  for (const quality of QUALITIES) {
+    const run = island135();
+    run.dbg.setQuality(quality);
+    // creatures appear at random and bring their own materials: take each out of the scene as it comes
+    const scene = run.get('scene');
+    const frames = (n) => {
+      for (let i = 0; i < n; i++) {
+        run.frame();
+        for (const list of [run.dbg.glooms, run.dbg.cocoons]) {
+          for (const k of list) scene.remove(k.mesh);
+          list.length = 0;
+        }
+      }
+    };
+    frames(90); // every chunk around the player is built
+    const meshes = all137(run, (o) => o.isInstancedMesh || o.type === 'Mesh');
+    const state = () => [
+      all137(run, (o) => /Light/.test(o.constructor.name)).length,
+      new Set(all137(run, (o) => o.material).map((o) => o.material)).size,
+      meshes.map((m) => +m.castShadow).join(''),
+    ].join(' ');
+    const before = state();
+    run.stones.strike(0, 0, 1000);
+    frames(120);
+    assert.equal(run.stones.stones.filter((s) => s.state === 'awake').length, 46);
+    assert.equal(state(), before, `${quality}: lights, materials or shadows changed`);
+  }
+});
+
+test('Story 137 Edge cases: a drop to Fast half way through a rise keeps every stone, beam and matrix', () => {
+  const run = island135();
+  const state = () => [...run.stones.stones, ...run.stones.beams].map((s) => `${s.state} ${s.angle} ${s.slide}`).join() + matrices137(run);
+  run.stones.strike(0, 0, 1000);
+  run.frame(30);
+  assert.ok(run.stones.stones.every((s) => s.state === 'rising'), 'half way through the rise');
+  const before = state();
+  run.dbg.setQuality('fast');
+  assert.ok(state() === before, 'the drop changed a stone');
+  run.frame(60);
+  assert.ok(run.stones.stones.every((s) => s.state === 'awake'), 'and they finish rising');
+});
+
+test('Story 137 Dust and sparks: a waking stone gets 6 dust and 8 moon-blue sparks and each end of a landing beam 4 dust, half of each on Fast', () => {
+  const run = island135();
+  const s = run.stone('first-stone');
+  let dust = 0;
+  let sparks = 0;
+  const here = (x, z) => Math.hypot(x - s.x, z - s.z) < 0.01;
+  run.sandbox.dustBurst = (x, y, z, count, surface) => { if (here(x, z) && surface === 'stone') dust += count; };
+  run.sandbox.burst = (x, y, z, color, count) => { if (here(x, z) && color === 0x9abcf5) sparks += count; };
+  for (const [quality, wanted] of [['high', '6 8'], ['fast', '3 4']]) {
+    run.dbg.setQuality(quality);
+    Object.assign(s, { state: 'asleep', angle: 90 });
+    run.frame(2);
+    dust = sparks = 0;
+    run.stones.strike(s.x, s.z, 0.5);
+    run.frame(70);
+    assert.equal(`${dust} ${sparks}`, wanted, quality);
+  }
+  const beam = run.stones.beams.find((b) => b.road === 'first-stone');
+  const ends = [];
+  run.sandbox.dustBurst = (x, y, z, count) => { if (z === 150) ends.push(`${x} ${count}`); };
+  for (const [quality, count] of [['high', 4], ['fast', 2]]) {
+    run.dbg.setQuality(quality);
+    Object.assign(beam, { state: 'down', slide: 0 });
+    run.frame(1);
+    ends.length = 0;
+    beam.state = 'across';
+    run.frame(1);
+    assert.equal(ends.join(), `-10 ${count},-4 ${count}`, `${quality}: one puff at each end`);
+  }
+});
+
+test('Story 137 Hit stop: a rising stone is still drawn moving while a hit holds the game', () => {
+  const run = island135();
+  run.stones.strike(run.stone('first-stone').x, 150, 0.5);
+  run.frame(2);
+  const before = matrices137(run);
+  vm.runInContext('hitStopT = 1', run.sandbox);
+  run.frame(3);
+  assert.ok(run.get('hitStopT') > 0, 'still stopped');
+  assert.ok(matrices137(run) !== before, 'the stone did not move');
+});
+
+test('Story 137 AC 31: behind each of the 13 ledges and 14 stair tops the camera comes closer than the stone', () => {
+  const run = island135();
+  const { dbg } = run;
+  const spots = run.get(`roads.flatMap((r, i) => {
+    const side = -Math.sign(SunlitRuins.ROADS[i].side); // away from the dead ruins
+    const stair = { id: r.name + ' stair', from: r.stair, x: r.stair.x - r.dir.z * side * 4, z: r.stair.z + r.dir.x * side * 4 };
+    return r.ledge ? [stair, { id: r.name + ' ledge', from: r.ledge, x: r.ledge.x + r.dir.x * 5.2, z: r.ledge.z + r.dir.z * 5.2 }] : [stair];
+  })`);
+  assert.equal(spots.length, 27);
+  for (const p of spots) {
+    run.calm();
+    run.put(p);
+    dbg.Physics.camYaw = Math.atan2(p.x - p.from.x, p.z - p.from.z);
+    run.frame(90);
+    const c = run.get('camera').position;
+    const distance = Math.hypot(c.x - dbg.P.x, c.z - dbg.P.z);
+    assert.ok(distance < 3, `${p.id}: the camera is ${distance} m from the player`);
+  }
+});
+
+// The road `name` awake, and what a jump near it does: 60 frames of `move` with the jump held, starting `side` metres beside
+// the middle of beam n. Returns the highest the hat got while under or in the beam, the highest the feet got and the longest move in one frame.
+function jump137(run, name, n, side, move, along = 0) {
+  const { dbg } = run;
+  const at = run.get(`(() => { const r = roads.find((q) => q.name === '${name}'), b = r.beams[${n - 1}];
+    return { x: (b.from.x + b.to.x) / 2, z: (b.from.z + b.to.z) / 2, ux: r.dir.x, uz: r.dir.z, top: r.top }; })()`);
+  const off = () => {
+    const x = dbg.P.x - at.x, z = dbg.P.z - at.z;
+    return { across: Math.abs(-x * at.uz + z * at.ux), along: Math.abs(x * at.ux + z * at.uz) };
+  };
+  run.calm();
+  run.put({ x: at.x + at.ux * along - at.uz * side, z: at.z + at.uz * along + at.ux * side });
+  dbg.Physics.camYaw = Math.atan2(at.uz, -at.ux); // so that forward is across the beam, from the side the player stands on
+  run.frame(5);
+  const start = dbg.P.y;
+  let hat = -Infinity, feet = -Infinity, inside = 0, step = 0, held = 0;
+  dbg.Physics.setTouchMove(0, move ? -1 : 0, move === 'sprint');
+  if (move) run.frame(4);
+  dbg.Physics.setTouchJump(true);
+  for (let i = 0; i < 60; i++) {
+    const { x, z } = dbg.P;
+    run.frame();
+    run.calm();
+    step = Math.max(step, Math.hypot(dbg.P.x - x, dbg.P.z - z));
+    feet = Math.max(feet, dbg.P.y);
+    const o = off();
+    if (o.across < 0.88 && o.along < 3) {
+      hat = Math.max(hat, dbg.P.y + 2.13);
+      if (Math.abs(dbg.P.y + 2.15 - (at.top - 0.4)) < 0.003) held++;
+      if (dbg.P.y + 2.13 > at.top - 0.4 + 0.03 && dbg.P.y < at.top - 0.2) inside++;
+    }
+  }
+  dbg.Physics.setTouchJump(false);
+  dbg.Physics.setTouchMove(0, 0, false);
+  run.frame(30);
+  return { start, hat, feet, inside, step, held, top: at.top, under: at.top - 0.4, end: dbg.P.y, off: off() };
+}
+
+test('Story 137 Beams: a jump from below stops at the underside, from the middle or the side, walking or sprinting, and falls back', () => {
+  const run = island135();
+  run.stones.strike(0, 0, 1000);
+  run.frame(150);
+  let tried = 0;
+  for (const [name, n] of [['first-stone', 1], ['garden-walk', 2], ['west-arcade', 4], ['long-road', 3]]) {
+    for (const [side, move] of [[0, ''], [0.6, ''], [-0.8, ''], [2, 'walk'], [3, 'walk'], [2.5, 'sprint'], [4, 'sprint']]) {
+      const j = jump137(run, name, n, side, move);
+      const id = `${name} beam ${n}, from ${side} m, ${move || 'standing'}`;
+      assert.equal(j.inside, 0, `${id}: ${j.inside} frames with the hat inside the beam`);
+      assert.ok(j.feet > j.start + 0.3, `${id}: no jump at all`);
+      assert.ok(j.step < 0.3, `${id}: thrown ${j.step} m in one frame`);
+      assert.ok(j.held <= 2, `${id}: hangs under the beam for ${j.held} frames`);
+      assert.ok(j.end < j.under, `${id}: ends on the grass, not on the beam`);
+      if (!move) assert.ok(j.hat > j.under - 0.15 && j.feet < j.start + 1.6, `${id}: the hat reaches the underside and no more: ${j.hat}, ${j.under}`);
+      tried++;
+    }
+  }
+  assert.equal(tried, 28);
+});
+
+test('Story 137 Beams: they stop nobody who walks under them, stands on them, jumps on them or steps off their side', () => {
+  const run = island135();
+  const { dbg } = run;
+  run.stones.strike(0, 0, 1000);
+  run.frame(150);
+  const beam = run.get(`roads.find((r) => r.name === 'garden-walk')`);
+  const mid = { x: (beam.beams[1].from.x + beam.beams[1].to.x) / 2, z: (beam.beams[1].from.z + beam.beams[1].to.z) / 2 };
+  const across = { x: -beam.dir.z, z: beam.dir.x };
+  const go = (from, frames, jump) => {
+    run.calm();
+    dbg.Physics.camYaw = Math.atan2(-across.x, -across.z);
+    dbg.Physics.setTouchMove(0, -1, false);
+    dbg.Physics.setTouchJump(!!jump);
+    for (let i = 0; i < frames; i++) { run.frame(); run.calm(); }
+    dbg.Physics.setTouchMove(0, 0, false);
+    dbg.Physics.setTouchJump(false);
+    return (dbg.P.x - mid.x) * across.x + (dbg.P.z - mid.z) * across.z;
+  };
+  run.put({ x: mid.x + across.x * 3, z: mid.z + across.z * 3 });
+  assert.ok(go(0, 70) < -2, 'walks straight under');
+  run.put(mid);
+  dbg.P.y = beam.top;
+  run.frame(30);
+  assert.ok(Math.abs(dbg.P.y - beam.top) < 0.01 && dbg.P.onGround, 'stands on top');
+  dbg.Physics.setTouchJump(true);
+  let high = 0;
+  for (let i = 0; i < 60; i++) { run.frame(); run.calm(); high = Math.max(high, dbg.P.y); }
+  dbg.Physics.setTouchJump(false);
+  assert.ok(high > beam.top + 1.9, `a full jump on top: ${high - beam.top}`);
+  assert.ok(Math.abs(dbg.P.y - beam.top) < 0.01, 'and back on top');
+  let last = 0;
+  for (let i = 0; i < 90; i++) { // off the side: down to the grass, never thrown
+    const now = go(0, 1);
+    assert.ok(Math.abs(now - last) < 0.35, `frame ${i}: thrown ${now - last} m sideways`);
+    last = now;
+  }
+  assert.ok(last < -1.5 && dbg.P.y < beam.top - 2.5, 'steps off the side to the grass');
+});
+
+test('Story 137 Beams: on slow frames too, no jump from the side slips the hat into a beam', () => {
+  const run = island135();
+  const { dbg } = run;
+  run.stones.strike(0, 0, 1000);
+  run.frame(150);
+  const at = run.get(`(() => { const r = roads.find((q) => q.name === 'garden-walk'), b = r.beams[1];
+    return { x: (b.from.x + b.to.x) / 2, z: (b.from.z + b.to.z) / 2, ux: r.dir.x, uz: r.dir.z, top: r.top }; })()`);
+  const under = at.top - 0.4;
+  for (let mm = -40; mm <= 60; mm += 5) { // the hat so far above the underside, just out of the beam's reach, rising towards it
+    run.calm();
+    run.put({ x: at.x - at.uz * 1.45, z: at.z + at.ux * 1.45 });
+    Object.assign(dbg.P, { y: under - 2.15 + mm / 1000, vx: at.uz * 11.2, vz: -at.ux * 11.2, vy: 6, onGround: false });
+    for (let i = 1; i <= 6; i++) {
+      dbg.Physics.updatePlayer(0.05, 100 + i * 0.05, dbg.player, []);
+      const across = Math.abs(-(dbg.P.x - at.x) * at.uz + (dbg.P.z - at.z) * at.ux);
+      assert.ok(across > 0.9 || dbg.P.y + 2.15 < under + 0.03, `from ${mm} mm: ${dbg.P.y + 2.15 - under} m inside in frame ${i}`);
+    }
+  }
+});
+
+test('Story 137 In view: in every frame the stones are told where the player\'s feet are', () => {
+  const run = island135();
+  const shader = { uniforms: {}, fragmentShader: '' };
+  all137(run, (o) => o.name === 'dead-ruins')[0].material.onBeforeCompile(shader);
+  for (const p of [{ x: 20, z: 150 }, { x: -46, z: 80 }]) {
+    run.calm();
+    run.put(p);
+    run.frame();
+    const { x, y, z } = shader.uniforms.uFeet.value;
+    assert.ok(Math.hypot(x - p.x, y - run.dbg.heightAt(p.x, p.z), z - p.z) < 0.01, `${x}, ${y}, ${z}`);
+  }
+  run.dbg.Physics.firstPerson = true; // through their own eyes there is nobody to show
+  run.frame();
+  assert.ok(shader.uniforms.uFeet.value.y > 1000, 'and nothing opens in first person');
+});
+
+test('Story 137 Beams: a beam that lands round a jumping player lets them fall out of it and never throws them', () => {
+  const run = island135();
+  const { dbg } = run;
+  run.stones.strike(0, 0, 1000);
+  run.frame(150);
+  const at = run.get(`(() => { const r = roads.find((q) => q.name === 'garden-walk'), b = r.beams[1];
+    return { x: (b.from.x + b.to.x) / 2, z: (b.from.z + b.to.z) / 2, ux: r.dir.x, uz: r.dir.z, top: r.top, group: b.group }; })()`);
+  const solid = (on) => run.get(`setColliderGroup('${at.group}', ${on})`);
+  for (const side of [0, 0.3, 0.9]) {
+    for (const wait of [12, 20, 28]) { // on the way up, near the top, on the way down
+      const id = `${side} m from its middle, ${wait} frames into the jump`;
+      solid(false);
+      run.put({ x: at.x - at.uz * side, z: at.z + at.ux * side });
+      run.frame(5);
+      const start = dbg.P.y;
+      dbg.Physics.setTouchJump(true);
+      let step = 0, high = 0;
+      for (let i = 0; i < 70; i++) {
+        if (i === wait) {
+          solid(true);
+          assert.ok(dbg.P.y + 2.15 > at.top - 0.4, `${id}: it lands round them`);
+        }
+        const { x, z } = dbg.P;
+        run.calm();
+        run.frame();
+        step = Math.max(step, Math.hypot(dbg.P.x - x, dbg.P.z - z));
+        high = Math.max(high, dbg.P.y - start);
+      }
+      dbg.Physics.setTouchJump(false);
+      run.frame(30);
+      assert.ok(step < 0.05, `${id}: thrown ${step} m in one frame`);
+      assert.ok(high < 2.3 && Math.abs(dbg.P.y - start) < 0.1, `${id}: back on the grass`);
+    }
+  }
 });
