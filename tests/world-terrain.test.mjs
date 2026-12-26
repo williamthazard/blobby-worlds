@@ -1764,3 +1764,43 @@ test('Story 127 AC31 counts: water has no grass mesh, a rebuild is identical, an
     assert.deepEqual(again.flowers, first.flowers, quality);
   }
 });
+
+test('Paths: trailWeightAt gives the same numbers as checking every segment, and 0 with no paths', () => {
+  const W = loadMath(false);
+  // long pieces that cross many squares, short ones, a zero-length one and negative coordinates
+  const trails = [
+    [[-90, -70], [85, 60], [85, -40]], [[-60, 55], [70, -65]], [[0, 0], [0, 3]], [[20, 20], [20, 20]],
+    [[-33, -5], [-33.5, -41], [12, -41]],
+  ];
+  const smooth = (a, b, v) => {
+    const k = Math.min(1, Math.max(0, (v - a) / (b - a)));
+    return k * k * (3 - 2 * k);
+  };
+  const plain = (x, z) => {
+    let best = Infinity;
+    for (const pts of trails) {
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, az] = pts[i - 1], [bx, bz] = pts[i];
+        const abx = bx - ax, abz = bz - az, len = abx * abx + abz * abz;
+        const k = len > 1e-6 ? Math.min(1, Math.max(0, ((x - ax) * abx + (z - az) * abz) / len)) : 0;
+        const dx = x - (ax + abx * k), dz = z - (az + abz * k);
+        best = Math.min(best, dx * dx + dz * dz);
+      }
+    }
+    return best > 16 ? 0 : smooth(3.8, 1.45, Math.sqrt(best));
+  };
+  W.activatePlace({ generator: 'archipelago-v1', trails });
+  let wrong = 0, inside = 0;
+  // the box is -94..89 by -74..64; this runs past every side and lands on every edge
+  for (let x = -102; x <= 97; x += 0.5) {
+    for (let z = -82; z <= 72; z += 0.5) {
+      const want = plain(x, z);
+      if (want > 0) inside++;
+      if (W.trailWeightAt(x, z) !== want) wrong++;
+    }
+  }
+  assert.equal(wrong, 0);
+  assert.ok(inside > 1000, `only ${inside} points near a path`);
+  W.activatePlace({ generator: 'archipelago-v1' });
+  assert.equal(W.trailWeightAt(0, 0), 0);
+});

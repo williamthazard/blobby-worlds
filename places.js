@@ -219,11 +219,33 @@ const PLACES = [
       generator: 'meadow-isle-v1', // sunlit-ruins.js
       params: { radius: 200, avenue: 180, land: 4.5, hills: 2.5, wobble: 8, sea: 9, flat: 14 },
       spawn: { x: 0, z: 166 },
+      // sunlit-ruins.js replaces this list with the stone roads' when the game starts
       landmarks: [
         { id: 'first-stone', x: -4, z: 150, clear: 3.5 },
       ],
-      // the dirt path along the avenue, from behind arrival to the middle
-      trails: [[[0, 174], [0, 0]]],
+      // dirt paths from the avenue to every stair and every totem on the grass (at most 64 pieces)
+      trails: [
+        [[0, 174], [0, 0]], // the avenue, from behind arrival to the middle
+        [[0, 10], [9, 0], [0, -10], [-9, 0], [0, 10]], // round the obelisk
+        [[0, 158], [-9, 156], [-14.8, 150.6]], // first-stone
+        [[0, 137], [7, 133], [14, 132]], // first-light
+        [[0, 134], [-8, 132.5], [-14, 129]], // colonnade-walk
+        [[0, 106], [20, 100], [39, 98.5]], // garden-walk
+        [[0, 98], [-22, 90], [-41.5, 89.8]], // south-walk
+        [[0, 72], [34, 65], [68, 53], [96, 46], [114, 38], [131.5, 39]], // grove, then cliff-walk
+        [[0, 60], [-28, 52], [-60, 38], [-91.4, 34.4]], // hidden-road
+        [[-60, 38], [-82, 62], [-106, 82], [-124, 88]], // west-shore
+        [[9, 0], [15, 10], [22, 15.2]], // east-arcade
+        [[-9, 0], [-17, -7], [-25, -8]], // west-arcade
+        [[-17, -7], [-40, -22], [-74, -32], [-97, -42], [-109.5, -51.5]], // star-walk
+        [[0, -10], [4, -28], [17, -50]], // high-road
+        [[4, -28], [-5, -40], [-17, -54]], // long-road
+        [[-5, -40], [0, -78], [-3, -114], [4, -156]], // north-point
+        [[-3, -114], [-34, -108], [-68, -118], [-85, -127], [-83, -133.5]], // lost-road
+        [[9, 0], [30, -16], [54, -20], [76, -28]], // middle-field
+        [[76, -28], [98, -23], [118.5, -29]], // shore-road
+        [[76, -28], [90, -62], [90, -98.8]], // moon-road
+      ],
     },
     totems: { total: 16 },
     mechanic: { verb: 'wake-stone', params: { wake_rise_s: 1.0, beam_slide_s: 0.6 }, introAt: 'first-stone' },

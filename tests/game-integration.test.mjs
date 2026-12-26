@@ -3464,9 +3464,16 @@ test('Story 132 AC4: a dirt path runs along the avenue and no tree or rock stand
   const trail = run.get('trailWeightAt');
   for (const z of [166, 90, 10]) assert.equal(trail(0, z), 1, `z ${z}`);
   assert.equal(trail(10, 90), 0);
+  const pieces = run.get('PLACES').find((r) => r.id === 'sunlit-ruins').terrain.trails
+    .flatMap((p) => p.slice(1).map((b, i) => [p[i], b]));
+  const away = (x, z) => pieces.every(([[ax, az], [bx, bz]]) => {
+    const abx = bx - ax, abz = bz - az;
+    const k = Math.min(1, Math.max(0, ((x - ax) * abx + (z - az) * abz) / (abx * abx + abz * abz)));
+    return Math.hypot(x - ax - abx * k, z - az - abz * k) >= 4;
+  });
   for (let x = -200; x <= 200; x += 5) {
     for (let z = -200; z <= 200; z += 5) {
-      if (Math.abs(x) > 5) assert.equal(trail(x, z), 0, `the avenue is the only path: ${x}, ${z}`);
+      if (away(x, z)) assert.equal(trail(x, z), 0, `no path here: ${x}, ${z}`);
     }
   }
 

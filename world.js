@@ -99,16 +99,17 @@ let _anchorZ = 0;
 let _params = ARCHIPELAGO_V1.params;
 // The active place's solid shapes, built at activation. Replaced, never emptied in place.
 let _landmarkShapes = [];
-// Its paths and clearings, built at activation and replaced like the shapes. `segs` holds ax, az, bx, bz
-// per segment; `clearings` holds x, z, clear squared, grass clear squared per landmark.
+// Its paths and clearings, built at activation and replaced like the shapes. `cells` is a grid of 16 m
+// squares over the paths' box, each holding ax, az, bx, bz for every segment that can reach it;
+// `clearings` holds x, z, clear squared, grass clear squared per landmark.
 let _trails = buildTrails();
 let _clearings = [];
 
-// The box is 4 wider than the paths on each side: the weight is 0 from 3.8 out, so far land skips the loop.
+// The box, and each segment's own box, are 4 wider than the line on each side: the weight is 0 from 3.8
+// out, so far land skips the loop and near land only checks the segments listed in its square.
 function buildTrails(list) {
-  const t = { segs: [], minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+  const t = { cells: [], rows: 0, minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
   for (const pts of list || []) {
-    for (let i = 1; i < pts.length; i++) t.segs.push(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
     for (const [x, z] of pts) {
       t.minX = Math.min(t.minX, x - 4);
       t.maxX = Math.max(t.maxX, x + 4);
@@ -116,7 +117,23 @@ function buildTrails(list) {
       t.maxZ = Math.max(t.maxZ, z + 4);
     }
   }
+  t.rows = ((t.maxZ - t.minZ) >> 4) + 1;
+  for (const pts of list || []) {
+    for (let i = 1; i < pts.length; i++) addTrailSegment(t, pts[i - 1], pts[i]);
+  }
   return t;
+}
+
+function addTrailSegment(t, [ax, az], [bx, bz]) {
+  const lastX = (Math.max(ax, bx) + 4 - t.minX) >> 4;
+  const lastZ = (Math.max(az, bz) + 4 - t.minZ) >> 4;
+  for (let cx = (Math.min(ax, bx) - 4 - t.minX) >> 4; cx <= lastX; cx++) {
+    for (let cz = (Math.min(az, bz) - 4 - t.minZ) >> 4; cz <= lastZ; cz++) {
+      const k = cx * t.rows + cz;
+      if (!t.cells[k]) t.cells[k] = [];
+      t.cells[k].push(ax, az, bx, bz);
+    }
+  }
 }
 
 /**
@@ -284,7 +301,8 @@ function surfaceAt(x, z) {
 function trailWeightAt(x, z) {
   const t = _trails;
   if (x < t.minX || x > t.maxX || z < t.minZ || z > t.maxZ) return 0;
-  const s = t.segs;
+  const s = t.cells[((x - t.minX) >> 4) * t.rows + ((z - t.minZ) >> 4)];
+  if (s === undefined) return 0;
   let minD2 = Infinity;
   for (let i = 0; i < s.length; i += 4) {
     const ax = s[i], az = s[i + 1], abx = s[i + 2] - ax, abz = s[i + 3] - az;
