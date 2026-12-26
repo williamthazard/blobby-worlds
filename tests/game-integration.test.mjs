@@ -828,8 +828,14 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const mockCamera = fullWorld ? null : new THREE.PerspectiveCamera();
   const mockRenderer = fullWorld ? null : new THREE.WebGLRenderer();
 
+  // The game's Math with fixed dice: every load deals the same numbers in the same order, so no test passes or fails by luck.
+  let roll = 12345;
+  const fixedMath = Object.create(Math, {
+    random: { value: () => (roll = (Math.imul(roll, 1664525) + 1013904223) >>> 0) / 2 ** 32 },
+  });
+
   const sandbox = {
-    Math,
+    Math: fixedMath,
     Number,
     Array,
     Object,
@@ -972,6 +978,18 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
     getSkyProgress: () => skyProgress,
   };
 }
+
+test('two loads of the game play the same ten seconds: same Gloom, creatures, cocoons and stars in the same places', () => {
+  const play = () => {
+    const { dbg, rafQueue } = loadGameHarness({ hash: '#test' });
+    for (let i = 1; i <= 250; i++) rafQueue[rafQueue.length - 1](1000 + i * 40);
+    const where = ({ mesh, position }) => { const p = (mesh || {}).position || position; return [p.x, p.y, p.z]; };
+    return JSON.stringify({ glooms: dbg.glooms.map(where), wild: dbg.wild.map(where), cocoons: dbg.cocoons.map(where), pickups: dbg.pickups.map(where) });
+  };
+  const first = play();
+  assert.ok(JSON.parse(first).glooms.length && JSON.parse(first).wild.length, 'the ten seconds must hold Gloom and creatures to compare');
+  assert.ok(first === play(), 'a second load must repeat the first exactly');
+});
 
 test('index.html fixes typo, loads scripts in exact order, and includes upgraded HUD & Z-target elements', () => {
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
