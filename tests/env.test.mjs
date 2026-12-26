@@ -1144,3 +1144,17 @@ test('initScene, setQuality, biome motes, underwater rays, and strict zero-GC sc
   const rigDay = Env.initScene(new THREE.Scene(), { THREE, Shaders: makeMockEnv().Shaders });
   assert.equal(rigDay.stars.material.uniforms.uStarAlpha.value, 0, 'uStarAlpha must initialize to 0 when day is active');
 });
+
+test('a game started on Fast has a colour for every mote once it is switched up', () => {
+  for (const mode of ['balanced', 'high']) {
+    const { Env, THREE } = makeMockEnv();
+    Env.setQuality('fast');
+    const { motes } = Env.initScene(new THREE.Scene(), { THREE });
+    assert.equal(motes.count, 24);
+    Env.setQuality(mode);
+    Env.update(0.016, 1.0, { px: 0, py: 4, pz: 0, camX: 0, camY: 6, camZ: 10, waterY: 0 });
+    // three.js draws nothing at all when an instanced mesh has fewer colours than instances
+    assert.ok(motes.instanceColor.count >= motes.count, `${mode}: ${motes.instanceColor.count} colours for ${motes.count} motes`);
+    assert.ok(motes.instanceColor.array[(motes.count - 1) * 3] > 0, `${mode}: the last mote is black`);
+  }
+});

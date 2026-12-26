@@ -1393,7 +1393,6 @@ const Env = (() => {
     mesh.castShadow = false;
     mesh.receiveShadow = false;
     mesh.renderOrder = 3;
-    mesh.count = QUALITY_COUNTS[_qualityMode].motes;
 
     _moteSeeds = [];
     ensureScratch(THREERef);
@@ -1422,6 +1421,8 @@ const Env = (() => {
     }
     if (mesh.instanceMatrix) mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    // after the colours: three.js makes room for `count` of them at the first setColorAt
+    mesh.count = QUALITY_COUNTS[_qualityMode].motes;
     _activeMoteBiome = '';
     _motesDirtyColor = true;
     return mesh;
