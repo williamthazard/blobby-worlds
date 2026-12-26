@@ -3267,6 +3267,17 @@ function updateWild(dt) {
   }
 }
 
+// Whoever is in the way of a rising stone is moved aside, after everybody has moved (Story 136).
+function easeFromStones(dt) {
+  if (!sleepingStones || !sleepingStones.rising) return;
+  sleepingStones.easeAside(P, Physics.PLAYER_RADIUS, dt);
+  player.position.x = P.x; // or they would be drawn a frame late
+  player.position.z = P.z;
+  for (let i = 0; i < glooms.length; i++) sleepingStones.easeAside(glooms[i].mesh.position, (glooms[i].tier && glooms[i].tier.colRadius) || 0.65, dt);
+  for (let i = 0; i < wild.length; i++) sleepingStones.easeAside(wild[i].mesh.position, 0.5, dt); // 0.5: the biggest animal
+  for (let i = 0; i < followers.length; i++) sleepingStones.easeAside(followers[i].mesh.position, 0.5, dt);
+}
+
 function updateFollowers(dt) {
   if (typeof Animals !== 'undefined' && Animals && typeof Animals.updateFollowers === 'function') {
     Animals.updateFollowers(followers, dt, time, _animalCtx);
@@ -4767,6 +4778,7 @@ function loop(now) {
   if (hitStopT > 0) {
     hitStopT = Math.max(0, hitStopT - dt);
     updateCombatVfx(dt);
+    easeFromStones(dt);
     updateChunkCulling(camera);
     renderer.render(scene, camera);
     return;
@@ -4789,6 +4801,7 @@ function loop(now) {
   updateBolts(dt, time);
   updateWild(dt);
   updateFollowers(dt);
+  easeFromStones(dt);
   updateGrassTramplers();
   updateTotem(dt, time);
   updateRegionsAndDiscovery(dt, time);

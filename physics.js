@@ -132,6 +132,7 @@ const Physics = (() => {
   let callbacks = {};
   let placeRules = null; // see setPlaceRules
   let fallTop = -Infinity; // the highest point of the fall under way
+  let swingCarry = false; // a swing, or the coasting after it, is moving the player
   let boundDom = null;
   let globalListenersBound = false;
   let prevSpaceKey = false;
@@ -1250,7 +1251,8 @@ const Physics = (() => {
 
   /**
    * The active place's own kindnesses: a sea current and soft landings (GDD sunlit-ruins.md, Rules 2
-   * and 11, F7). With none, the default, the game behaves as in the hub.
+   * and 11, F7), and swings that stop at an edge (Edge Cases). With none, the default, the game behaves
+   * as in the hub.
    * Example: Physics.setPlaceRules(SunlitRuins.RULES);
    */
   function setPlaceRules(rules) {
@@ -2413,6 +2415,19 @@ const Physics = (() => {
       _colliderBuf.length = 0;
     }
 
+    if (P.meleeT > 0) swingCarry = true;
+    else if (hasMoveInput || P.rollT > 0 || !P.onGround) swingCarry = false;
+    // A swing never carries the player off a raised shape (Story 136); a jump asked for still leaves it,
+    // and a slope is not an edge.
+    if (placeRules && swingCarry && P.onGround && !P.swimming && P.jumpPrepT <= 0 && P.jumpBufT <= 0
+      && P.y - ground > 0.01
+      && P.y - getSupportHeight(P.x, P.z, P.y, hFn(P.x, P.z), _colliderBuf, 0) > placeRules.swing_drop_m) {
+      P.x = fromX;
+      P.z = fromZ;
+      P.vx = 0;
+      P.vz = 0;
+    }
+
     const spd = Math.hypot(P.vx, P.vz);
     const moving = spd > 0.6;
     if (moving && !P.sliding) {
@@ -2863,6 +2878,7 @@ const Physics = (() => {
     P,
     AIR_MAX,
     MAX_WALK_SLOPE_COS,
+    PLAYER_RADIUS,
     keys,
     get lockTarget() { return lockTarget; },
     set lockTarget(v) { lockTarget = v; },

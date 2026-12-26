@@ -2132,3 +2132,155 @@ test('Story 139: with no rules a swim past the edge gets no pull, and rules can 
   w.run(1);
   assert.equal(w.P.x, 300);
 });
+
+// ---- Story 136: a swing never carries the player over an edge ----
+
+const RULES_136 = { ...RULES_139, swing_drop_m: 0.5 };
+const POST_136 = { x: 0, z: 0, r: 0.7, topY: 3.2, standable: true };
+
+// Standing `at` metres from the post's middle, facing +z, where every swing and key below goes.
+function post136({ rules = RULES_136, shapes = [POST_136], ground = () => 0, at = 0.6, top = 3.2, fps = 60 } = {}) {
+  const w = world139({ rules, shapes, ground });
+  w.put(0, top, at);
+  w.P.facing = 0;
+  w.run(0.2, fps);
+  w.trace = [];
+  w.go = (seconds) => w.run(seconds, fps, () => w.trace.push([w.P.x, w.P.y, w.P.z]));
+  w.sprint = () => Object.assign(w.P, { sprintBlend: 1, vz: 11.2 });
+  return w;
+}
+
+for (const fps of [60, 20]) {
+  for (const [name, swings, running] of [['one swing', 1, false], ['three swings in a row', 3, false], ['a running swing', 1, true]]) {
+    test(`Story 136: ${name} at ${fps} fps stays on top, and goes over with no place rules`, () => {
+      const [kept, hub] = [RULES_136, null].map((rules) => {
+        const w = post136({ rules, fps });
+        if (running) w.sprint();
+        for (let i = 0; i < swings; i++) {
+          while (w.P.meleeT > 0.15) w.go(1 / fps);
+          const kind = w.Ph.startMelee();
+          if (running) assert.equal(kind, 'sprint');
+        }
+        w.go(2);
+        return w;
+      });
+      assert.ok(kept.P.y === 3.2 && kept.P.onGround, `ended at y ${kept.P.y}, z ${kept.P.z}`);
+      assert.ok(kept.P.z <= 0.7 + 0.42 * 0.65 + 1e-9, `z ${kept.P.z}`);
+      assert.ok(hub.P.y === 0, `no rules: y ${hub.P.y}`);
+    });
+  }
+}
+
+const sameWithoutRules136 = (name, moves, setup = {}) => {
+  test(`Story 136: ${name} goes just as with no place rules`, () => {
+    const [kept, hub] = [RULES_136, null].map((rules) => {
+      const w = post136({ ...setup, rules });
+      moves(w);
+      return w;
+    });
+    assert.ok(Math.hypot(kept.P.x, kept.P.z) > 1.5, `left the post: ${Math.hypot(kept.P.x, kept.P.z)} m`);
+    assert.deepEqual(kept.trace, hub.trace);
+  });
+};
+
+sameWithoutRules136('walking off', (w) => {
+  w.Ph.keys.KeyW = true;
+  w.go(1.5);
+});
+sameWithoutRules136('coasting off after letting go of the key, with no swing', (w) => {
+  w.Ph.keys.KeyW = true;
+  w.go(0.1);
+  w.Ph.keys.KeyW = false;
+  assert.ok(w.P.y === 3.2, 'let go while still on top');
+  w.go(1.5);
+}, { at: 0.5 });
+sameWithoutRules136('rolling off', (w) => {
+  w.Ph.startRoll(true);
+  w.go(1.5);
+});
+sameWithoutRules136('jumping off', (w) => {
+  w.Ph.keys.KeyW = true;
+  w.Ph.keys.Space = true;
+  w.go(1.5);
+});
+sameWithoutRules136('a jump during a swing', (w) => {
+  w.sprint();
+  w.Ph.startMelee();
+  w.Ph.keys.Space = true;
+  w.go(2);
+}, { at: 0.8 });
+sameWithoutRules136('the jumping slam', (w) => {
+  w.Ph.keys.KeyW = true;
+  w.Ph.keys.Space = true;
+  w.go(0.3);
+  assert.equal(w.Ph.startMelee(), 'plunge');
+  w.go(2);
+});
+sameWithoutRules136('a swing over a drop of 0.4 m', (w) => {
+  w.sprint();
+  w.Ph.startMelee();
+  w.go(2);
+  assert.ok(w.P.y === 2.8, `y ${w.P.y}`);
+}, { shapes: [POST_136, { x: 0, z: 5, r: 4.5, topY: 2.8, standable: true }] });
+sameWithoutRules136('a running swing down a slope at 20 fps', (w) => {
+  w.sprint();
+  w.Ph.startMelee();
+  w.go(2);
+}, { shapes: [], ground: (_x, z) => 10 - 0.8 * z, at: 0, top: 10, fps: 20 });
+
+test('Story 136: a swing on a block 0.48 m high stays on it where the ground beside falls away', () => {
+  const [kept, hub] = [RULES_136, null].map((rules) => {
+    // flat as far as the block holds the player up (0.973 m), so one step out the drop is 0.55 m
+    const w = post136({ rules, shapes: [{ ...POST_136, topY: 0.48 }], ground: (_x, z) => (z <= 0.7 + 0.42 * 0.65 ? 0 : -0.07), top: 0.48 });
+    w.sprint();
+    w.Ph.startMelee();
+    w.go(2);
+    return w;
+  });
+  assert.ok(kept.P.y === 0.48, `ended at y ${kept.P.y}, z ${kept.P.z}`);
+  assert.ok(hub.P.y === -0.07, `no rules: y ${hub.P.y}`);
+});
+
+// A swing that ends well inside the post, with the rules on, leaves nothing behind.
+const swung136 = (w) => {
+  w.Ph.startMelee();
+  w.go(1);
+  assert.ok(w.P.y === 3.2 && w.P.meleeT === 0 && Math.hypot(w.P.x, w.P.z) < 0.7, `swung to z ${w.P.z}`);
+};
+sameWithoutRules136('walking off after a finished swing', (w) => {
+  swung136(w);
+  w.Ph.keys.KeyW = true;
+  w.go(1.5);
+}, { at: -0.6 });
+sameWithoutRules136('rolling off after a finished swing', (w) => {
+  swung136(w);
+  w.Ph.startRoll(true);
+  w.go(1.5);
+}, { at: -0.6 });
+
+// a little higher block takes the jump, and ends soon enough for the coasting to carry over its far edge
+sameWithoutRules136('coasting off a shape jumped to after a finished swing', (w) => {
+  swung136(w);
+  w.P.jumpBufT = 0.12;
+  w.go(0.1);
+  assert.ok(!w.P.onGround && w.P.y > 3.2, `in the air at y ${w.P.y}`);
+  w.P.vz = 8; // given in the air: this mock's smoothstep never launches a running jump
+  while (w.P.vy >= 0 || w.P.y > 3.7) w.go(1 / 60);
+  w.P.vz = 11.2; // and again just before landing, so there is speed left to coast on
+  w.go(3);
+  assert.ok(w.trace.some(([, y, z]) => y === 3.4 && z > 2), 'landed on the block');
+  assert.ok(w.P.y === 0, `coasted off it: y ${w.P.y}`);
+}, { at: -0.6, shapes: [POST_136, { x: 0, z: 1.8, r: 0.62, topY: 3.4, standable: true }] });
+
+test('Story 136: a swing stopped at the edge leaves no speed behind', () => {
+  const w = post136();
+  w.sprint();
+  w.Ph.startMelee();
+  let before = w.P.z;
+  let stopped = null;
+  w.run(1, 60, () => {
+    if (!stopped && w.P.z === before) stopped = [w.P.vx, w.P.vz];
+    before = w.P.z;
+  });
+  assert.deepEqual(stopped, [0, 0]);
+});

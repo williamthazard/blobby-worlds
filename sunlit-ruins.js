@@ -47,9 +47,10 @@ const SunlitRuins = (() => {
     ruin_sink_m: 0.08, // fixed
   };
 
-  // The island's two kindnesses (GDD Rules 2 and 11, F7). Ranges: sea_edge_m 230-280, current_gain
-  // 0.3-1.0, current_max 9-12. Boundaries: current_max above 8.75 (the swim with the breath relic),
-  // sea_edge_m at least radius + wobble + 22.
+  // The island's kindnesses (GDD Rules 2 and 11, F7; Edge Cases for the last two). Ranges: sea_edge_m
+  // 230-280, current_gain 0.3-1.0, current_max 9-12. Boundaries: current_max above 8.75 (the swim with
+  // the breath relic), sea_edge_m at least radius + wobble + 22. swing_drop_m: a swing never carries the
+  // player over a bigger drop. ease_speed: half walking speed, out of the way of a rising stone.
   const RULES = Object.freeze({
     sea_edge_m: 235,
     current_gain: 0.5,
@@ -59,6 +60,8 @@ const SunlitRuins = (() => {
     line_gap_s: 20,
     line_show_s: 3,
     swell_every_s: 4,
+    swing_drop_m: 0.5,
+    ease_speed: 3.5, // m/s
   });
 
   // The foam's lines. `count` is halved on Fast.
@@ -299,7 +302,7 @@ const SunlitRuins = (() => {
     const beams = [];
     for (const road of roads) {
       const own = road.stones.map(({ n, x, z, length, asleep, group }) => ({ road: road.name, n, state: 'asleep',
-        angle: 90, x, z, ux: road.dir.x, uz: road.dir.z, length, asleep, group, struckAt: 0, stoodAt: 0 }));
+        angle: 90, x, z, ux: road.dir.x, uz: road.dir.z, length, top: road.top, asleep, group, struckAt: 0, stoodAt: 0 }));
       stones.push(...own);
       for (const { n, group } of road.beams) {
         beams.push({ road: road.name, n, state: 'down', slide: 0, group, from: own[n - 2] || STANDING, to: own[n - 1] || STANDING });
@@ -345,14 +348,49 @@ const SunlitRuins = (() => {
     return sliding;
   }
 
+  // A point in a stone's own axes: metres along its road from the base (negative toward the stair) and
+  // to one side of it.
+  const alongOf = (s, p) => (p.x - s.x) * s.ux + (p.z - s.z) * s.uz;
+  const sideOf = (s, p) => (p.z - s.z) * s.ux - (p.x - s.x) * s.uz;
+  // How far `along` is past either end of the line a rising stone takes.
+  const pastEnd = (s, along) => along - Math.min(0, Math.max(SIZES.lie_radius_m - s.length, along));
+  const inWay = (s, p, reach) => Math.hypot(pastEnd(s, alongOf(s, p)), sideOf(s, p)) < reach - 1e-6;
+
+  // Moves one body out of one rising stone's way. `was` is where it was a frame ago, `most` the furthest
+  // it may be eased in this frame.
+  function moveAside(s, pos, was, radius, most) {
+    const high = s.top - 0.18; // as resolveColliders: from here up they are on the road
+    const reach = SIZES.lie_radius_m + radius;
+    if (pos.y >= high || !inWay(s, pos, reach)) return;
+    let along = alongOf(s, pos);
+    let side = sideOf(s, pos);
+    const past = pastEnd(s, along);
+    if (inWay(s, was, reach)) {
+      const last = sideOf(s, was);
+      const turn = last > 1e-6 ? 1 : -1; // the exact middle goes away from the beam, which rises on the + side
+      const need = Math.sqrt(reach * reach - past * past);
+      side = turn * Math.max(turn * side, Math.min(need, Math.abs(last) + most));
+    } else {
+      // came from outside: stopped at the edge, as at any solid shape
+      const out = reach / Math.hypot(past, side) - 1;
+      along += past * out;
+      side += side * out;
+    }
+    pos.x = s.x + along * s.ux - side * s.uz;
+    pos.z = s.z + along * s.uz + side * s.ux;
+  }
+
   /**
    * The waking rules for the roads `layOut` returned, with nothing drawn. `times` holds wake_rise_s and
    * beam_slide_s in seconds; `setGroup(group, on)` switches a group of solid shapes. Returns
-   * { stones, beams, strike(x, z, reach), step(dt) }.
+   * { stones, beams, strike(x, z, reach), step(dt), easeAside(pos, radius, dt), rising }.
    * stones: [{road, n, state: 'asleep' | 'rising' | 'awake', angle (degrees: 90 lying, 0 upright)}].
    * beams: [{road, n, state: 'down' | 'sliding' | 'across', slide (0 to 1)}].
    * strike wakes every sleeping stone within `reach` metres of (x, z) on the ground plan; step moves
    * time on by `dt` seconds. Neither makes garbage.
+   * easeAside moves a body ({x, y, z}: P or a mesh position) of that radius out of the way of every rising
+   * stone; call it once per body per frame, after everybody has moved, while `rising` is true.
+   * Example: if (s.rising) s.easeAside(P, 0.42, dt);
    * Example: const s = createStones(layOut(heightAt), { wake_rise_s: 1, beam_slide_s: 0.6 }, setColliderGroup);
    * s.strike(-1, 150, 3.2); s.step(1); // s.stones[0].state === 'awake'
    */
@@ -360,6 +398,8 @@ const SunlitRuins = (() => {
     const { stones, beams } = sleepers(roads);
     let clock = 0; // runs only while something moves; every moment below is read off it
     let busy = false;
+    let waking = false; // a stone is rising
+    const seen = new Map(); // where each body was after its last easeAside
 
     function strike(x, z, reach) {
       for (let i = 0; i < stones.length; i++) {
@@ -370,17 +410,30 @@ const SunlitRuins = (() => {
         s.stoodAt = clock + times.wake_rise_s;
         setGroup(s.asleep, false);
         busy = true;
+        waking = true;
       }
     }
 
     function step(dt) {
       if (!busy) return;
       clock += dt;
-      const rising = riseStones(stones, clock, times.wake_rise_s, setGroup);
-      busy = slideBeams(beams, clock, times.beam_slide_s, setGroup) || rising;
+      waking = riseStones(stones, clock, times.wake_rise_s, setGroup);
+      if (!waking) seen.clear();
+      busy = slideBeams(beams, clock, times.beam_slide_s, setGroup) || waking;
     }
 
-    return { stones, beams, strike, step };
+    function easeAside(pos, radius, dt) {
+      if (!waking) return;
+      let was = seen.get(pos);
+      if (!was) seen.set(pos, was = { x: pos.x, z: pos.z }); // before any stone moves it
+      for (let i = 0; i < stones.length; i++) {
+        if (stones[i].state === 'rising') moveAside(stones[i], pos, was, radius, RULES.ease_speed * dt);
+      }
+      was.x = pos.x;
+      was.z = pos.z;
+    }
+
+    return { stones, beams, strike, step, easeAside, get rising() { return waking; } };
   }
 
   // ---------- drawing: shapes and material (Story 166 replaces only this part) ----------

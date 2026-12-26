@@ -4343,3 +4343,254 @@ test('Story 137 Beams: a beam that lands round a jumping player lets them fall o
     }
   }
 });
+
+// ---- Story 136: waking a stone never hurts anyone ----
+
+// How far a body's middle is from the line stone `s` takes as it rises.
+const off136 = (s, p) => {
+  const back = (s.x - p.x) * s.ux + (s.z - p.z) * s.uz;
+  const a = Math.min(s.length - 0.7, Math.max(0, back));
+  return Math.hypot(p.x - s.x + s.ux * a, p.z - s.z + s.uz * a);
+};
+
+// The island with harm counted and, so that only the easing can move them, nobody else walking by themselves.
+function island136() {
+  const run = island135();
+  const harm = { calls: 0 };
+  run.sandbox.damagePlayer = () => { harm.calls++; };
+  run.sandbox.updateGlooms = run.sandbox.updateWild = run.sandbox.updateFollowers = () => {};
+  run.frame(5);
+  run.calm();
+  run.dbg.wild.length = 0;
+  run.dbg.followers.length = 0;
+  const middle = (s) => ({ x: s.x - s.ux * (s.length / 2), z: s.z - s.uz * (s.length / 2) });
+  const strike = (s) => run.stones.strike(middle(s).x, middle(s).z, 0);
+  return { ...run, harm, middle, strike };
+}
+
+// Each makes one creature and returns its mesh, health and radius.
+const CREATURES_136 = {
+  'a friend': (run) => {
+    run.dbg.addFollower(0, 0, 0);
+    const f = run.dbg.followers.at(-1);
+    return { mesh: f.mesh, hp: () => f.hp, radius: 0.5 };
+  },
+  'a wild animal': (run) => {
+    for (let i = 0; i < 40 && !run.dbg.wild.length; i++) run.dbg.spawnWild();
+    const w = run.dbg.wild[0];
+    return { mesh: w.mesh, hp: () => w.hp, radius: 0.5 };
+  },
+  'a Gloom': (run) => {
+    run.dbg.spawnGloom();
+    const g = run.dbg.glooms.at(-1);
+    g.tier = { ...g.tier, colRadius: undefined };
+    return { mesh: g.mesh, hp: () => g.hp, radius: 0.65 };
+  },
+  'a Gloom of radius 1.25': (run) => {
+    run.dbg.spawnGloom();
+    const g = run.dbg.glooms.at(-1);
+    g.tier = { ...g.tier, colRadius: 1.25 };
+    return { mesh: g.mesh, hp: () => g.hp, radius: 1.25 };
+  },
+};
+
+for (const who of ['the player', ...Object.keys(CREATURES_136)]) {
+  for (const where of ['on a sleeping stone', 'at its base']) {
+    test(`Story 136 AC 10: ${who} ${where} is eased out of the column's way and loses nothing`, () => {
+      const run = island136();
+      const { dbg } = run;
+      const s = run.stone('garden-walk');
+      const at = where === 'at its base' ? { x: s.x, z: s.z } : run.middle(s);
+      const y = dbg.heightAt(at.x, at.z) + (where === 'at its base' ? 0 : 0.9);
+      let pos = dbg.P, radius = 0.42, hp = () => dbg.P.hp;
+      if (who === 'the player') {
+        run.put(at);
+        dbg.P.y = y;
+      } else {
+        const c = CREATURES_136[who](run);
+        c.mesh.position.set(at.x, y, at.z);
+        ({ radius, hp } = c);
+        pos = c.mesh.position;
+        run.put(run.past(s, 8));
+      }
+      const before = hp();
+      run.strike(s);
+      for (let f = 0; f < 90; f++) {
+        const { x, z } = pos;
+        run.frame();
+        const step = Math.hypot(pos.x - x, pos.z - z);
+        assert.ok(step <= 3.5 / 60 + 1e-6, `frame ${f}: stepped ${step}`);
+      }
+      assert.equal(s.state, 'awake');
+      assert.ok(off136(s, pos) >= 0.7 + radius - 1e-6, `${off136(s, pos)} from its line`);
+      assert.ok(hp() === before, `health ${hp()}, was ${before}`);
+      assert.equal(run.harm.calls, 0);
+      if (who === 'the player') assert.ok(dbg.player.position.x === dbg.P.x && dbg.player.position.z === dbg.P.z, 'drawn where they are');
+    });
+  }
+}
+
+test('Story 136 AC 9: from every post and stair top one first swing wakes the next stone and the player stays on top', () => {
+  const run = island136();
+  const { dbg, stones } = run;
+  const roads = run.get('roads');
+  const set = run.get('setColliderGroup');
+  // stones up to `n` awake, the rest asleep, every beam down
+  const reset = (road, n) => {
+    for (const s of stones.stones) {
+      if (s.road !== road.name) continue;
+      const awake = s.n <= n;
+      Object.assign(s, { state: awake ? 'awake' : 'asleep', angle: awake ? 0 : 90 });
+      set(s.group, awake);
+      set(s.asleep, !awake);
+    }
+    for (const b of stones.beams) {
+      if (b.road !== road.name) continue;
+      Object.assign(b, { state: 'down', slide: 0 });
+      set(b.group, false);
+    }
+  };
+  const failed = [];
+  let swings = 0;
+  for (const road of roads) {
+    const { x, z } = road.stair;
+    for (let post = 0; post < road.stones.length; post++) {
+      const front = post ? 0.9 : 1.2;
+      for (const along of [-0.3, 0, front]) {
+        reset(road, post);
+        stones.step(5);
+        const t = 6 * post + along;
+        const at = { x: x + road.dir.x * t, z: z + road.dir.z * t };
+        run.put(at, Math.atan2(road.dir.x, road.dir.z));
+        Object.assign(dbg.P, { y: road.top, meleeT: 0, meleeStep: 0, meleeBufT: 0, comboWindowT: 0, shotComboWindowT: 0, rollT: 0, rollCooldown: 0 });
+        run.frame();
+        run.calm();
+        const next = run.stone(road.name, post + 1);
+        assert.equal(dbg.meleeAttack(), true);
+        const struck = next.state === 'rising';
+        for (let f = 0; f < 60; f++) {
+          run.calm();
+          run.frame();
+        }
+        if (!struck || dbg.P.y !== road.top) failed.push(`${road.name} ${post} ${along}: ${struck ? 'fell' : 'no wake'}`);
+        swings++;
+      }
+    }
+  }
+  assert.equal(swings, 138);
+  assert.equal(failed.join('; '), '');
+  assert.equal(run.harm.calls, 0);
+});
+
+test('Story 136: the player up on the post before a waking stone is not moved', () => {
+  const run = island136();
+  const { dbg } = run;
+  const set = run.get('setColliderGroup');
+  let posts = 0;
+  for (const road of run.get('roads')) {
+    for (let n = 1; n < road.stones.length; n++) {
+      const post = run.stone(road.name, n);
+      Object.assign(post, { state: 'awake', angle: 0 });
+      set(post.group, true);
+      set(post.asleep, false);
+      const at = { x: post.x + post.ux * -0.9, z: post.z + post.uz * -0.9 }; // its edge nearest the next stone
+      run.put(at);
+      dbg.P.y = road.top;
+      run.strike(run.stone(road.name, n + 1));
+      for (let f = 0; f < 65; f++) {
+        run.calm();
+        run.frame();
+      }
+      assert.ok(Math.hypot(dbg.P.x - at.x, dbg.P.z - at.z) < 1e-9 && dbg.P.y === road.top, `${road.name} ${n}: moved`);
+      posts++;
+    }
+  }
+  assert.equal(posts, 32);
+});
+
+test('Story 136: easing goes on while a hit stops the game, and waits while it is paused', () => {
+  const run = island136();
+  const { dbg, doc } = run;
+  const s = run.stone('garden-walk');
+  run.put({ x: s.x, z: s.z });
+  run.strike(s);
+  const moved = () => {
+    const { x, z } = dbg.P;
+    run.frame();
+    return Math.hypot(dbg.P.x - x, dbg.P.z - z);
+  };
+  run.get('hitStopT = 0.1');
+  const held = moved();
+  assert.ok(run.get('hitStopT') > 0, 'stopped');
+  assert.ok(Math.abs(held - 3.5 / 60) < 1e-6, `eased ${held} in the stop`);
+  assert.ok(dbg.player.position.x === dbg.P.x && dbg.player.position.z === dbg.P.z, 'drawn where they are');
+  doc.getElementById('pauseBtn').click();
+  assert.equal(moved(), 0, 'paused');
+  doc.getElementById('resumeBtn').click();
+  assert.ok(Math.abs(moved() - 3.5 / 60) < 1e-6, 'and goes on');
+});
+
+test('Story 136: a Gloom with no tier at the base of a stone is eased clear and the game goes on', () => {
+  const run = island136();
+  const c = CREATURES_136['a Gloom'](run);
+  delete run.dbg.glooms.at(-1).tier; // as the plain Gloom made when enemies.js is missing
+  const s = run.stone('garden-walk');
+  c.mesh.position.set(s.x, run.dbg.heightAt(s.x, s.z), s.z);
+  run.put(run.past(s, 8));
+  run.strike(s);
+  run.frame(90);
+  assert.ok(off136(s, c.mesh.position) >= 0.7 + 0.65 - 1e-6, `${off136(s, c.mesh.position)} from its line`);
+});
+
+test('Story 136: creatures moving by themselves at a waking stone are clear of the column and nobody is hurt by it', () => {
+  const run = island135();
+  const { dbg } = run;
+  const hurt = [];
+  run.sandbox.damagePlayer = (_amount, source = 'gloom') => { if (source !== 'gloom') hurt.push(source); };
+  for (const road of ['first-stone', 'garden-walk', 'long-road']) {
+    const s = run.stone(road);
+    run.calm();
+    dbg.wild.length = 0;
+    dbg.followers.length = 0;
+    run.put({ x: s.x - s.uz * 5, z: s.z + s.ux * 5 });
+    dbg.spawnGloom();
+    dbg.addFollower(0, 0, 0);
+    for (let i = 0; i < 40 && !dbg.wild.length; i++) dbg.spawnWild();
+    const bodies = [['Gloom', dbg.glooms.at(-1)], ['friend', dbg.followers.at(-1)], ['wild animal', dbg.wild[0]]];
+    for (const [, b] of bodies) b.mesh.position.set(s.x, dbg.heightAt(s.x, s.z), s.z);
+    run.stones.strike(s.x - s.ux * (s.length / 2), s.z - s.uz * (s.length / 2), 0);
+    for (let f = 1; s.state !== 'awake' && f < 90; f++) {
+      run.frame();
+      if (f < 36 || s.state !== 'rising') continue; // 0.6 s: by then even the biggest has been eased clear
+      for (const [who, b] of bodies) {
+        assert.ok(off136(s, b.mesh.position) >= 0.7 + 0.5 - 1e-6, `${road}, rising, frame ${f}: ${who} ${off136(s, b.mesh.position)} from its line`);
+      }
+    }
+    assert.ok(s.state === 'awake', `${road}: ${s.state}`);
+    for (let f = 0; f <= 15; f++) {
+      if (f) run.frame();
+      for (const [who, b] of bodies) {
+        const off = Math.hypot(b.mesh.position.x - s.x, b.mesh.position.z - s.z);
+        assert.ok(off >= 0.7 + 0.34 - 1e-6, `${road}, frame ${f}: ${who} ${off} from the column`);
+      }
+    }
+  }
+  assert.equal(hurt.join(), '');
+});
+
+test('Story 136: in the hub a swing on a high shape carries the player over its edge as before', () => {
+  const run = boot132('');
+  run.play();
+  run.frame(5);
+  const { dbg } = run;
+  const rock = [...dbg.getNearbyColliders(0, 0, 200, [])]
+    .find((c) => c.standable && !c.pad && c.r < 2 && c.topY - dbg.heightAt(c.x, c.z) > 0.8);
+  assert.ok(rock, 'a high shape to stand on');
+  dbg.glooms.length = 0;
+  dbg.cocoons.length = 0;
+  Object.assign(dbg.P, { x: rock.x, z: rock.z + rock.r, y: rock.topY, vx: 0, vy: 0, vz: 0, onGround: true, facing: 0, sprintBlend: 1 });
+  dbg.P.vz = 11.2;
+  assert.equal(dbg.meleeAttack(), true);
+  run.frame(60);
+  assert.ok(dbg.P.y < rock.topY - 0.5, `still at ${dbg.P.y}`);
+});

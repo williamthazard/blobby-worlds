@@ -1356,6 +1356,220 @@ test('Keeping the player in view: every stone opens round the player, wherever t
   assert.ok(uniforms.uFeet.value.y > 1000, 'with nobody to show, nothing is above their feet and nothing opens');
 });
 
+// ---------- Story 136: waking a stone never hurts anyone ----------
+
+const EASE = game.SunlitRuins.RULES.ease_speed;
+const RADII = [0.42, 0.5, 0.65, 1.25];
+
+// Stone i of road r, struck. A body is placed by `along` (from the base, negative toward the stair) and
+// `side`, on the grass unless `y` is given. off() is how far its middle is from the stone's line.
+function struck136(r = LONG, i = 1) {
+  wake(null);
+  const w = rules();
+  tap(w, r, i);
+  const length = lengthOf(r, i);
+  const body = (along, side, y) => {
+    const p = r.at(6 * i + along, side);
+    return { x: p.x, y: y ?? H(p), z: p.z };
+  };
+  const along = (p) => r.along(p) - 6 * i;
+  const side = (p) => (p.z - r.z) * r.ux - (p.x - r.x) * r.uz;
+  const off = (p) => Math.hypot(along(p) - Math.min(0, Math.max(0.7 - length, along(p))), side(p));
+  const frame = (bodies, dt = 1 / 60) => {
+    w.step(dt);
+    for (const [p, radius] of bodies) w.easeAside(p, radius, dt);
+  };
+  return { w, r, i, length, body, along, side, off, frame };
+}
+
+test('Story 136: the two numbers ship, and a stone says whether it is rising', () => {
+  const R = game.SunlitRuins.RULES;
+  assert.deepEqual([R.swing_drop_m, R.ease_speed], [0.5, 3.5]);
+  const w = rules();
+  assert.equal(w.rising, false);
+  tap(w, LONG, 1);
+  assert.equal(w.rising, true);
+  run(w, 61);
+  assert.equal(w.rising, false);
+});
+
+for (const [radius, within] of [[0.42, 0.34], [1.25, 0.6]]) {
+  test(`Story 136: a body of radius ${radius} in the exact middle goes to the same side every time, clear in ${within} s and never faster than ease_speed`, () => {
+    let checked = 0;
+    for (const r of ROADS) {
+      const s = struck136(r, 1);
+      const p = s.body(-s.length / 2, 0);
+      let clearAt = Infinity;
+      for (let f = 1; f <= 60; f++) {
+        const was = { ...p };
+        s.frame([[p, radius]]);
+        const step = Math.hypot(p.x - was.x, p.z - was.z);
+        assert.ok(step <= EASE / 60 + 1e-9, `${r.name}: stepped ${step}`);
+        if (clearAt === Infinity && s.off(p) >= 0.7 + radius - 1e-6) clearAt = f / 60;
+      }
+      assert.ok(clearAt <= within, `${r.name}: clear after ${clearAt} s`);
+      assert.ok(s.side(p) < 0, `${r.name}: side ${s.side(p)}, not away from the beam`);
+      assert.ok(Math.abs(s.along(p) + s.length / 2) < 1e-9, `${r.name}: moved along the road`);
+      checked++;
+    }
+    assert.equal(checked, 14);
+  });
+}
+
+test('Story 136: a body off the middle goes to the nearer side, and one walking against it still gets out', () => {
+  for (const side of [-0.3, 0.3]) {
+    const s = struck136();
+    const p = s.body(-2, side);
+    for (let f = 0; f < 55; f++) { // still rising at the end
+      s.frame([[p, 0.42]]);
+      // 7 m/s back toward the middle, before the next frame's easing
+      const back = -Math.sign(side) * 7 / 60;
+      p.x -= s.r.uz * back;
+      p.z += s.r.ux * back;
+    }
+    assert.ok(s.side(p) * Math.sign(side) >= 1.12 - 7 / 60 - 1e-6, `side ${s.side(p)}`);
+  }
+});
+
+for (const fps of [60, 20]) {
+  for (const speed of [7, 11.2]) {
+    for (const [name, from, head] of [['from the side', [-2, 1.4], [0, -1]], ['head-on past the base', [1.4, 0], [-1, 0]]]) {
+      test(`Story 136: going at ${speed} m/s ${name} into a rising stone at ${fps} fps stops at its edge`, () => {
+        const s = struck136();
+        const p = s.body(...from);
+        s.w.easeAside(p, 0.42, 1 / fps); // seen outside as the stone is struck
+        let least = Infinity;
+        for (let f = 0; f < fps * 0.9; f++) {
+          const d = speed / fps;
+          p.x += (s.r.ux * head[0] - s.r.uz * head[1]) * d;
+          p.z += (s.r.uz * head[0] + s.r.ux * head[1]) * d;
+          s.frame([[p, 0.42]], 1 / fps);
+          least = Math.min(least, s.off(p));
+        }
+        assert.ok(least >= 1.12 - 1e-6, `got to ${least}`);
+        assert.ok(Math.abs(s.off(p) - 1.12) < 1e-6, `ended ${s.off(p)} from the line`);
+      });
+    }
+  }
+}
+
+test('Story 136: feet up on the road are never moved, and nothing moves when no stone is rising', () => {
+  const s = struck136();
+  for (const y of [LONG.top, LONG.top - 0.18, LONG.top + 2]) {
+    const p = s.body(-1, 0.1, y);
+    const was = { ...p };
+    for (let f = 0; f < 30; f++) s.frame([[p, 0.42]]);
+    assert.deepEqual(p, was);
+  }
+  const still = rules();
+  const p = { ...LONG.at(5, 0), y: 0 };
+  const was = { ...p };
+  still.easeAside(p, 0.42, 1 / 60);
+  assert.deepEqual(p, was);
+});
+
+test('Story 136: a body falling in from the road above is eased, not shoved', () => {
+  const s = struck136();
+  const p = s.body(-1, 0.1, LONG.top + 0.5);
+  s.frame([[p, 0.42]]);
+  p.y = H(p);
+  const was = { ...p };
+  s.frame([[p, 0.42]]);
+  const step = Math.hypot(p.x - was.x, p.z - was.z);
+  assert.ok(step > 0 && step <= EASE / 60 + 1e-9, `stepped ${step}`);
+});
+
+test('Story 136: two bodies at one base both get clear', () => {
+  const s = struck136();
+  const player = s.body(0, -0.1);
+  const gloom = s.body(0, 0.1);
+  for (let f = 0; f < 50; f++) s.frame([[player, 0.42], [gloom, 1.25]]);
+  assert.ok(s.off(player) >= 1.12 - 1e-6 && s.side(player) < 0, `player ${s.side(player)}`);
+  assert.ok(s.off(gloom) >= 1.95 - 1e-6 && s.side(gloom) > 0, `gloom ${s.side(gloom)}`);
+});
+
+test('Story 136: a body in the way of two stones struck together is eased no faster than by one', () => {
+  const cliff = road135('cliff-walk'); // its stone 5 lies right against the base of stone 4
+  const s = struck136(cliff, 4);
+  tap(s.w, cliff, 5);
+  const p = s.body(0.7, 0.1); // between the two, in the way of both
+  for (let f = 0; f < 55; f++) {
+    const was = { ...p };
+    s.frame([[p, 0.42]]);
+    const step = Math.hypot(p.x - was.x, p.z - was.z);
+    assert.ok(step <= EASE / 60 + 1e-9, `frame ${f}: stepped ${step}`);
+  }
+  assert.ok(s.off(p) >= 1.12 - 1e-6, `${s.off(p)} from its line`);
+});
+
+test('Story 136: easing goes the same metres a second at 20 frames a second as at 60', () => {
+  const [fast, slow] = [60, 20].map((fps) => {
+    const s = struck136();
+    const p = s.body(-s.length / 2, 0);
+    for (let f = 1; f <= fps; f++) {
+      const was = { ...p };
+      s.frame([[p, 1.25]], 1 / fps);
+      if (f === 1) near(Math.hypot(p.x - was.x, p.z - was.z), EASE / fps, `step at ${fps} fps`);
+      if (s.off(p) >= 1.95 - 1e-6) return f / fps;
+    }
+    return Infinity;
+  });
+  assert.ok(Math.abs(fast - slow) <= 1 / 20 + 1e-9, `clear after ${fast} s and ${slow} s`);
+});
+
+test('Story 136: a stone that is not rising moves nobody, asleep or awake', () => {
+  const s = struck136(LONG, 1);
+  run(s.w, 70);
+  tap(s.w, LONG, 3);
+  assert.equal(s.w.rising, true);
+  const where = (k) => s.body(6 * (k - 1) - lengthOf(LONG, k) / 2, 0.1);
+  for (const [k, state] of [[1, 'awake'], [2, 'asleep']]) {
+    assert.equal(stoneOf(s.w, LONG, k).state, state);
+    const p = where(k);
+    const was = { ...p };
+    for (let f = 0; f < 30; f++) s.frame([[p, 0.42]]);
+    assert.deepEqual(p, was, `the ${state} stone moved it`);
+  }
+});
+
+test('Story 136: somebody seen while one stone rose is still eased by the next, not put at its edge', () => {
+  const s = struck136(LONG, 1);
+  const p = s.body(-2, 5);
+  for (let f = 0; f < 70; f++) s.frame([[p, 0.42]]);
+  assert.equal(stoneOf(s.w, LONG, 1).state, 'awake');
+  Object.assign(p, s.body(6, 0.1)); // walked to the base of stone 2
+  tap(s.w, LONG, 2);
+  const was = { ...p };
+  s.frame([[p, 0.42]]);
+  const step = Math.hypot(p.x - was.x, p.z - was.z);
+  assert.ok(step > 0 && step <= EASE / 60 + 1e-9, `stepped ${step}`);
+});
+
+test('Story 136: on all 46 stones, on both sides, where a body ends up touches no other solid shape', () => {
+  const near = [];
+  let checked = 0;
+  for (const r of ROADS) {
+    for (let i = 1; i <= r.n; i++) {
+      for (const radius of RADII) {
+        for (const sign of [-1, 1]) {
+          const s = struck136(r, i);
+          for (const along of [-(s.length - 0.7), -s.length / 2, 0]) {
+            const p = s.body(along, sign * 0.01);
+            for (let f = 0; f < 40; f++) s.w.easeAside(p, radius, 1 / 60);
+            assert.ok(s.off(p) >= 0.7 + radius - 1e-6, `${r.name} ${i}: still ${s.off(p)} off`);
+            game.getNearbyColliders(p.x, p.z, radius, near);
+            const hit = near.find((c) => !c.pad && c.group !== `${r.name}/asleep-${i}` && c.group !== `${r.name}/stone-${i}`
+              && H(p) < c.topY - 0.18 && Math.hypot(p.x - c.x, p.z - c.z) < radius + c.r);
+            assert.ok(!hit, `${r.name} ${i}, radius ${radius}, side ${sign}, ${along}: in ${hit?.group || hit?.id}`);
+            checked++;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(checked, 46 * 4 * 2 * 3);
+});
+
 test('Beams: each of the 295 floor discs has its underside 0.4 m down, with room to walk under in the hat (2.15 m)', (t) => {
   const discs = shapesOf(MERGED.terrain.landmarks).filter((c) => c.pad);
   assert.equal(discs.length, 295);
