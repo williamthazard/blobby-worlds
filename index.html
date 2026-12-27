@@ -204,7 +204,7 @@
   /* Atmospheric Zelda-style Region Title Banner */
   #regionBanner {
     position: fixed;
-    top: max(92px, calc(var(--safe-top) + 86px));
+    top: calc(max(96px, var(--safe-top) + 92px) + 4.5rem); /* under a message (#toast) of two lines */
     left: 50%;
     transform: translate(-50%, -10px);
     z-index: 6;
@@ -1007,7 +1007,13 @@
       font-size: 12px;
       padding: 5px 10px;
     }
-    #regionBanner { top: max(70px, calc(var(--safe-top) + 64px)); }
+    #regionBanner { /* on one line, or it would reach the hero */
+      top: calc(max(70px, var(--safe-top) + 64px) + 3.9rem);
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      inline-size: max-content;
+    }
     #toast { top: max(70px, calc(var(--safe-top) + 64px)); padding: 7px 14px; }
     #overlay h1 { margin-bottom: 2px; }
     #overlay h2 { margin-bottom: 8px; }

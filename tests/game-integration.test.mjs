@@ -3674,6 +3674,24 @@ test("on an upright phone messages and a place's name hang below the top bar, ho
   assert.match(rules[1][2], /top:\s*calc\(100% \+ \d+px \+ 4rem\);/, 'under a message of two lines');
 });
 
+test("on every other screen a place's name sits under a message of two lines, not on it", () => {
+  const css = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const top = (text, id) => { // { px: where it starts, notch: the same under a notch, rem: how far below that }
+    const body = text.slice(text.indexOf(`${id} {`), text.indexOf('}', text.indexOf(`${id} {`)));
+    const m = /top:\s*(?:calc\()?max\((\d+)px, (?:calc\()?var\(--safe-top\) \+ (\d+)px\)+(?: \+ ([\d.]+)rem\))?;/.exec(body);
+    assert.ok(m, `${id}: ${body}`);
+    return { px: +m[1], notch: +m[2], rem: +(m[3] || 0) };
+  };
+  const short = css.slice(css.indexOf('@media (max-height: 540px)'));
+  for (const [screen, text, twoLines] of [['wide', css, 66], ['sideways phone', short, 58]]) { // heights measured in Chrome at the usual text size
+    const message = top(text, '#toast');
+    const name = top(text, '#regionBanner');
+    assert.deepEqual([name.px, name.notch], [message.px, message.notch], `${screen}: both start from the same line`);
+    assert.ok(name.rem * 16 > twoLines, `${screen}: ${name.rem * 16}px down, a message takes ${twoLines}px`);
+  }
+  assert.match(short.slice(short.indexOf('#regionBanner {')).split('}')[0], /display:\s*flex;[\s\S]*inline-size:\s*max-content;/, 'on one line there, clear of the hero');
+});
+
 test('losing all hearts at the ruins corner says "back to safety", and everywhere else names the Star Sanctuary', () => {
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /<p id="deathLine">Wish guides you back to the Star Sanctuary&hellip;<\/p>/);
