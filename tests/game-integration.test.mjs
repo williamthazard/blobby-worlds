@@ -657,6 +657,7 @@ function makeMockDocument({ withCanvas = false } = {}) {
         for (const entry of list) entry.fn(evObj);
       },
       getListeners: (ev) => listeners[ev] || [],
+      after: (child) => { elements.set(child.id, child); },
       getBoundingClientRect: () => el._rect || { left: 20, top: 400, width: 120, height: 120 },
       click: (extra) => {
         for (const entry of (listeners.click || [])) entry.fn({ target: el, ...extra });
@@ -906,6 +907,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
         createCloudMaterial: () => new THREE.ShaderMaterial({ uniforms: {} }),
       },
       WATER_Y: 0,
+      AT_RUINS_CORNER: hash === '#ruins' || hash === '#ruins-today', // world.js works this out
       DAY_SKY_MAX_LIT: 8,
       heightAt: () => 2.0,
       terrainNormalAt: (_x, _z, out) => {
@@ -2943,12 +2945,16 @@ test('quality changes from the button and the step-down wait for a crossing to e
 const testWalk = () => ({ points: [[40, 40], [60, 40], [60, 60], [40, 60]], dist: 8, pitch: 0.2 });
 
 /** The game at a test address with a page that can make and keep elements; Begin already pressed. */
-function loadTimed({ hash = '#timing', walk = null, begin = true, beforeRun } = {}) {
+function loadTimed({ hash = '#timing', walk = null, begin = true, fullWorld = false, userAgent = '', beforeRun } = {}) {
   const page = { made: 0, writes: 0, blurs: 0 };
   const h = loadGameHarness({
     hash,
+    fullWorld,
+    userAgent,
     beforeRun: (sandbox, doc) => {
-      doc.createElement = () => {
+      const makeCanvas = doc.createElement; // the full world draws its textures on these
+      doc.createElement = (tag) => {
+        if (tag === 'canvas' && makeCanvas) return makeCanvas(tag);
         const el = doc.getElementById(`made${page.made++}`);
         let text = '';
         Object.defineProperty(el, 'textContent', { get: () => text, set: (v) => { page.writes++; text = String(v); } });
@@ -3062,7 +3068,7 @@ test('Story 161: the first line names both qualities when the game lowered it on
 
 test('Story 161: the first line names the address the game was opened at, even when it is edited later', () => {
   const h = loadTimed();
-  h.sandbox.location.hash = '#ruins'; // typing a new ending does not reload the page
+  h.sandbox.location.hash = '#ruins'; // no hashchange is sent here, so the page has not reloaded yet
   h.btn().click();
   h.finish();
   assert.equal(h.result().split('\n')[0], '#timing · High');
@@ -3316,4 +3322,263 @@ test('Story 161: #timing reads and writes nothing kept on the device', () => {
   h.btn().click();
   h.finish();
   assert.equal(used.join(), '');
+});
+
+// ---------- Story 162: the ruins corner's test addresses ----------
+const CORNER = ['#ruins', '#ruins-today'];
+const inGame = (h, code) => vm.runInContext(code, h.sandbox); // reads what the game's own code sees
+const skyBtn = (h) => h.doc.elements.get('testSkyBtn');
+/** For beforeRun: notes in `used` every touch of what the device keeps, from the first script on. */
+const trapStorage = (used) => (sandbox, doc) => {
+  Object.defineProperty(doc, 'cookie', { get: () => { used.push('cookie read'); return ''; }, set: () => { used.push('cookie write'); } });
+  for (const name of ['localStorage', 'sessionStorage', 'indexedDB', 'caches']) {
+    sandbox[name] = new Proxy({}, {
+      get: (_t, key) => { used.push(`${name}.${String(key)}`); return () => null; },
+      set: (_t, key) => { used.push(`${name}.${String(key)}`); return true; },
+    });
+    sandbox.window[name] = sandbox[name];
+  }
+};
+
+test('Story 162: only the two exact endings are the ruins corner, and no address at all is not', () => {
+  const worldCode = fs.readFileSync(new URL('../world.js', import.meta.url), 'utf8');
+  const atCorner = (place) => vm.runInNewContext(`${worldCode}\nAT_RUINS_CORNER`, { __WORLD_MATH_ONLY__: true, console, ...place });
+  for (const hash of CORNER) assert.equal(atCorner({ location: { hash } }), true, hash);
+  for (const hash of ['', '#', '#test', '#timing', '#RUINS', '#Ruins-today', '#ruin', '#ruins-', '#ruins-todayx', '#xruins']) {
+    assert.equal(atCorner({ location: { hash } }), false, `'${hash}'`);
+  }
+  assert.equal(atCorner({}), false, 'the Node tests have no location');
+});
+
+test('Story 162: at both addresses he starts on the path facing the arch, under the name Sunlit Ruins', () => {
+  for (const hash of CORNER) {
+    const h = loadTimed({ hash });
+    const { P, Physics, player } = h.dbg;
+    assert.ok(apart(h.spot(), [57, -8.6]) <= 0.5, `${hash}: at ${h.spot()}`);
+    assert.ok(apart([player.position.x, player.position.z], [57, -8.6]) <= 0.5, `${hash}: the model too`);
+    const toArch = Math.atan2(50 - P.x, -6 - P.z);
+    for (const [who, yaw] of [['hero', P.facing], ['camera', Physics.camYaw]]) {
+      assert.ok(Math.abs(Math.atan2(Math.sin(yaw - toArch), Math.cos(yaw - toArch))) < 5 * Math.PI / 180, `${hash}: ${who} ${yaw}`);
+    }
+    assert.equal(Physics.camDist, 10.5);
+    assert.equal(Physics.camPitch, 0.05);
+    assert.equal(h.doc.getElementById('regionPill').textContent, 'Sunlit Ruins', hash);
+  }
+});
+
+test('Story 162: after losing all hearts he wakes at the corner again', () => {
+  for (const hash of CORNER) {
+    const h = loadTimed({ hash });
+    h.dbg.P.x = 10;
+    h.dbg.P.z = 20;
+    h.dbg.damagePlayer(99, 'test');
+    h.dbg.respawnPlayer();
+    assert.ok(apart(h.spot(), [57, -8.6]) < 1e-9, `${hash}: woke at ${h.spot()}`);
+  }
+});
+
+test('Story 162: an ordinary computer gets everything the Chromebook start chooses', () => {
+  for (const hash of CORNER) {
+    const used = [];
+    const h = loadTimed({ hash, fullWorld: true, begin: false, beforeRun: trapStorage(used) });
+    assert.equal(used.join(), '', `${hash}: no script reads what the device keeps while the page loads`);
+    assert.equal(inGame(h, 'lowEndBoot'), true, hash);
+    assert.equal(h.dbg.getQuality(), 'fast', hash);
+    assert.equal(h.dbg.renderer.opts.antialias, false, hash);
+    assert.equal(h.doc.getElementById('qualityBtn').hidden, true, `${hash}: no way to leave Fast`);
+    for (let i = 0; i < 9; i++) skyBtn(h).click();
+    assert.equal(h.dbg.getQuality(), 'fast', `${hash}: the sky button raises nothing`);
+  }
+});
+
+test('Story 162: Gloom are counted from the hilltop, by the game and by the enemies', () => {
+  for (const hash of CORNER) {
+    const h = loadTimed({ hash });
+    const usual = loadTimed({ hash: '#timing' });
+    for (const g of [h, usual]) {
+      g.dbg.P.x = 57;
+      g.dbg.P.z = -8.6;
+    }
+    assert.equal(inGame(h, '[home.x, home.z].join()'), '0,2.5', `${hash}: game.js counts from here`);
+    assert.equal(inGame(h, '[_enemyCtx.getSanctuary().x, _enemyCtx.getSanctuary().z].join()'), '0,2.5', `${hash}: enemies.js counts from here`);
+    assert.equal(inGame(h, 'gloomTargetCount()'), inGame(usual, 'gloomTargetCount()'), hash);
+  }
+});
+
+test('Story 162: the sky button steps from 0 to 8 lit and back to 0, adds no star picture and changes no count', () => {
+  for (const hash of CORNER) {
+    let pictures = 0;
+    const h = loadTimed({ hash });
+    h.sandbox.addConstellation = () => { pictures++; };
+    const counts = () => inGame(h, '[stars, lit, totem.x, totem.z, totem.need].join()');
+    const before = counts();
+    assert.equal(skyBtn(h).textContent, 'Test sky: 0 of 8');
+    assert.equal(h.getSkyProgress(), 0, 'the page opens at 0');
+    for (const step of [1, 2, 3, 4, 5, 6, 7, 8, 0]) {
+      skyBtn(h).click();
+      h.frames(5);
+      assert.equal(h.getSkyProgress(), step, `${hash}: step ${step}`);
+      assert.equal(skyBtn(h).textContent, `Test sky: ${step} of 8`);
+      assert.equal(counts(), before, `${hash}: counts at step ${step}`);
+    }
+    assert.equal(h.page.blurs, 9, 'the button keeps no focus');
+    assert.equal(pictures, 0);
+  }
+});
+
+test('Story 162: the sky button does nothing while a measurement runs, and works again after it', () => {
+  const h = loadTimed({ hash: '#ruins' });
+  h.btn().click();
+  skyBtn(h).click();
+  assert.equal(h.getSkyProgress(), 0);
+  assert.equal(skyBtn(h).textContent, 'Test sky: 0 of 8');
+  h.finish();
+  skyBtn(h).click();
+  assert.equal(h.getSkyProgress(), 1);
+});
+
+test('Story 162: at 8 lit the light does not move in five minutes, while in the normal game it does', () => {
+  const lightAfterFiveMinutes = (hash) => {
+    const h = loadTimed({ hash, fullWorld: true, begin: false });
+    const sun = h.scene.children.find((o) => o.isDirectionalLight);
+    const run = (seconds) => inGame(h, `for (let t = 0; t < ${seconds}; t += 0.05) updateEnvironment(10, 0, 0, t, 0.05, '');`);
+    const light = () => [sun.position.x, sun.position.y, sun.position.z, sun.intensity].map((v) => v.toFixed(3)).join();
+    h.dbg.setSkyProgress(8);
+    run(0.05);
+    const before = light();
+    run(300);
+    return { before, after: light() };
+  };
+  const { before, after } = lightAfterFiveMinutes('#ruins-today'); // one full world per case: each takes seconds
+  assert.equal(after, before);
+  const normal = lightAfterFiveMinutes('');
+  assert.notEqual(normal.after, normal.before);
+});
+
+test('Story 162: the examples compiled before Begin hold one piece of water, taken away with the rest', () => {
+  const h = loadTimed({ hash: '#ruins', fullWorld: true, begin: false });
+  const water = () => {
+    const found = [];
+    h.scene.traverse((o) => { if (o.geometry && o.geometry.attributes && o.geometry.attributes.aBedHeight) found.push(o); });
+    return found;
+  };
+  const before = water().length;
+  const remove = inGame(h, 'buildWarmProps(0, 0, 0)');
+  const added = water();
+  assert.equal(added.length, before + 1);
+  const example = added[added.length - 1];
+  inGame(h, 'for (let i = 0; i < 9; i++) updateChunks(0, 90)'); // the sea: a real piece to compare with
+  const real = water().find((o) => !added.includes(o));
+  assert.ok(real && example.material === real.material, "drawn with the water's own material");
+  let freed = 0;
+  example.geometry.dispose = () => { freed++; };
+  remove();
+  assert.ok(!water().includes(example), 'removed');
+  assert.equal(freed, 1, 'its geometry is freed');
+});
+
+test('Story 162: standing on the first totem with 5 or 50 stars lights nothing and says nothing', () => {
+  const stand = (hash, stars) => {
+    const h = loadTimed({ hash });
+    inGame(h, `stars = ${stars}; P.x = totem.x; P.z = totem.z; P.y = totem.y === undefined ? P.y : totem.y;`);
+    const before = inGame(h, '[stars, lit, totem.need].join()');
+    h.frames(20);
+    return { before, after: inGame(h, '[stars, lit, totem && totem.need].join()'), toast: h.doc.getElementById('toast').textContent };
+  };
+  for (const stars of [5, 50]) {
+    for (const hash of CORNER) {
+      const corner = stand(hash, stars);
+      assert.equal(corner.after, corner.before, `${hash}, ${stars} stars`);
+      assert.doesNotMatch(corner.toast, /totem/i);
+    }
+  }
+  // the same stand elsewhere does react, so the above is not an empty check
+  assert.match(stand('#timing', 0).toast, /totem craves/);
+  const lit = stand('#timing', 50);
+  assert.notEqual(lit.after, lit.before);
+});
+
+test('Story 162: at the corner Wish never asks for a totem, which cannot be lit there', () => {
+  const wishes = (hash) => {
+    const h = loadTimed({ hash });
+    const seen = [];
+    for (let i = 0; i < 10; i++) {
+      seen.push(inGame(h, 'quest.type'));
+      inGame(h, 'for (let stage = questStage; questStage === stage;) questEvent(quest.type)');
+    }
+    return seen;
+  };
+  for (const hash of CORNER) assert.ok(!wishes(hash).includes('totem'), hash);
+  assert.ok(wishes('#timing').includes('totem'), 'elsewhere it does');
+});
+
+test('Story 162: storage is not touched at any test address, through play, pause and waking', () => {
+  for (const hash of ['#timing', ...CORNER]) {
+    const used = [];
+    const h = loadTimed({ hash, beforeRun: trapStorage(used) });
+    pressKey(h.win, 'KeyW', 'w');
+    h.frames(20);
+    releaseKey(h.win, 'KeyW');
+    h.dbg.setPaused(true);
+    h.frames(3);
+    h.dbg.setPaused(false);
+    h.dbg.damagePlayer(99, 'test');
+    h.frames(200);
+    assert.equal(h.dbg.P.dead, false, `${hash}: he woke`);
+    if (skyBtn(h)) skyBtn(h).click();
+    assert.equal(used.join(), '', hash);
+    inGame(h, "localStorage.setItem('probe', '1')");
+    assert.equal(used.join(), 'localStorage.setItem', 'the trap notices a touch');
+  }
+});
+
+test('Story 162: both addresses walk the same loop with the same camera, clear of the totem and the landmark', () => {
+  const h = loadTimed({ hash: '#ruins', begin: false });
+  const walk = h.dbg.timingWalks['#ruins'];
+  assert.ok(walk === h.dbg.timingWalks['#ruins-today'], 'one walk for both');
+  assert.equal(walk.dist, 9);
+  assert.equal(walk.pitch, 0.05);
+  assert.equal(walk.points.length, 13);
+  assert.ok(apart(walk.points[0], h.spot()) < 1e-9, 'it starts where he does');
+  let length = 0;
+  walk.points.forEach((a, i) => {
+    const b = walk.points[(i + 1) % walk.points.length];
+    length += apart(a, b);
+    for (let k = 0; k <= 50; k++) {
+      const p = [a[0] + (b[0] - a[0]) * k / 50, a[1] + (b[1] - a[1]) * k / 50];
+      assert.ok(p[0] >= 31 && p[0] <= 79 && p[1] >= -29 && p[1] <= 19, `outside at ${p}`);
+      assert.ok(apart(p, [70, -10]) > 3.6 && apart(p, [46, -6]) > 3, `too close at ${p}`);
+    }
+  });
+  assert.ok(Math.abs(length - 82.5) < 0.1, `${length} m`);
+});
+
+test('Story 162: going to or from a test address reloads the page once, other endings do not', () => {
+  const reloads = (from, to) => {
+    const h = loadTimed({ hash: from, begin: false });
+    let n = 0;
+    h.sandbox.location.reload = () => { n++; };
+    h.sandbox.location.hash = to;
+    h.win.dispatchEvent({ type: 'hashchange' });
+    return n;
+  };
+  for (const [from, to] of [['', '#ruins'], ['', '#ruins-today'], ['', '#timing'], ['#ruins', '#ruins-today'], ['#ruins-today', ''], ['#timing', '#test'], ['#test', '#ruins']]) {
+    assert.equal(reloads(from, to), 1, `'${from}' to '${to}'`);
+  }
+  for (const [from, to] of [['', '#test'], ['#test', ''], ['', '#RUINS'], ['#x', '#ruins-todayx']]) {
+    assert.equal(reloads(from, to), 0, `'${from}' to '${to}'`);
+  }
+});
+
+test('Story 162: without the two endings the game starts on the hilltop in High, with no sky button', () => {
+  for (const [hash, fullWorld] of [['', true], ['#ruins-todayx', false], ['#test', false], ['#RUINS', false]]) {
+    const h = loadTimed({ hash, fullWorld, begin: false });
+    assert.equal(skyBtn(h), undefined, `'${hash}'`);
+    assert.equal(h.doc.getElementById('regionPill').textContent, 'Star Sanctuary', `'${hash}'`);
+    assert.ok(!h.doc.getElementById('qualityBtn').hidden, `'${hash}': the Quality button shows`);
+    assert.equal(h.dbg.getQuality(), 'high', `'${hash}'`);
+    assert.ok(apart(h.spot(), [0, 2.5]) < 1e-9, `'${hash}': at ${h.spot()}`);
+  }
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /#ruins\b|#timing\b/); // no link and no text names them (#timingBtn is only a style)
 });

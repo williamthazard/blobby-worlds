@@ -23,6 +23,8 @@ const WATER_Y = 0;
 const CHUNK = 32;
 let VIEW_RADIUS = 3; // streamed chunk radius: 3 (7x7) on High/Balanced, 1 (3x3) on Fast
 const DAY_SKY_MAX_LIT = 8;
+// The ruins corner's two test addresses (story 162); read once, because the scene is built from it.
+const AT_RUINS_CORNER = typeof location !== 'undefined' && (location.hash === '#ruins' || location.hash === '#ruins-today');
 
 const HALF_CHUNK = CHUNK * 0.5;
 const CHUNK_STRIDE = 65536;
@@ -511,9 +513,9 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
           if (loseCtx && typeof loseCtx.loseContext === 'function') loseCtx.loseContext();
         }
       }
-      return { isCros, softwareGPU, lowEnd: isCros || softwareGPU };
+      return { isCros, softwareGPU, lowEnd: AT_RUINS_CORNER || isCros || softwareGPU };
     } catch (_) {
-      return { isCros: false, softwareGPU: false, lowEnd: false };
+      return { isCros: false, softwareGPU: false, lowEnd: AT_RUINS_CORNER };
     }
   }
   const lowEndDevice = detectLowEndDevice();
@@ -2278,6 +2280,15 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
       disposeChunk(chunk); // never leave half a set of examples standing at the spawn
       throw err;
     }
+    // Water too: a start with no water near would compile its shader in the middle of play.
+    const wGeo = new THREE.PlaneGeometry(1, 1);
+    wGeo.rotateX(-Math.PI / 2);
+    wGeo.setAttribute('aBedHeight', new THREE.BufferAttribute(new Float32Array(wGeo.attributes.position.count), 1));
+    const water = new THREE.Mesh(wGeo, waterMat);
+    water.position.set(x, y, z);
+    scene.add(water);
+    chunk.meshes.push(water);
+    chunk.uniqueGeos.push(wGeo);
     return () => disposeChunk(chunk);
   };
 
@@ -2686,6 +2697,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     waterY: WATER_Y,
     regionId: '',
     underwater: false,
+    cycleTime: AT_RUINS_CORNER ? 0 : undefined, // a number holds the day still
   };
 
   let skyProgress = 0;

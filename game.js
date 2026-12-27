@@ -752,9 +752,11 @@ if (typeof Regions !== 'undefined' && Regions && typeof Regions.getElevationMod 
   }
   home = home || { x: 0, z: 0, h: heightAt(0, 0) };
 }
-P.x = home.x;
-P.y = home.h;
-P.z = home.z;
+// The ruins corner's start and wake spot (story 162). home stays: Gloom are counted from it.
+const RUINS_START = { x: 57, z: -8.6 };
+P.x = AT_RUINS_CORNER ? RUINS_START.x : home.x;
+P.z = AT_RUINS_CORNER ? RUINS_START.z : home.z;
+P.y = AT_RUINS_CORNER ? heightAt(P.x, P.z) : home.h;
 player.position.set(P.x, P.y, P.z);
 
 const wish = { mesh: Models.makeWish(), t: 0, species: WISH_SPECIES, phys: null };
@@ -1751,9 +1753,10 @@ function respawnPlayer() {
   P.vx = 0;
   P.vy = 0;
   P.vz = 0;
-  P.x = sanctuary.x;
-  P.z = sanctuary.z;
-  P.y = heightAt(sanctuary.x, sanctuary.z);
+  const wake = AT_RUINS_CORNER ? RUINS_START : sanctuary;
+  P.x = wake.x;
+  P.z = wake.z;
+  P.y = heightAt(wake.x, wake.z);
   player.position.set(P.x, P.y, P.z);
 
   const lost = Math.min(3, stars);
@@ -3486,7 +3489,8 @@ function updateTotem(dt, nowTime) {
   totemHintT -= dt;
   const d = Math.hypot(totem.x - P.x, totem.z - P.z);
   const dy = Math.abs((totem.y !== undefined ? totem.y : P.y) - P.y);
-  if (d < 3.0 && (!totem.underwater || dy < 4.5)) {
+  // At the ruins corner only the sky button moves the sky.
+  if (!AT_RUINS_CORNER && d < 3.0 && (!totem.underwater || dy < 4.5)) {
     if (stars >= totem.need) {
       lightTotem();
     } else if (totemHintT <= 0) {
@@ -3656,6 +3660,8 @@ const regionBannerTitleEl = document.getElementById('regionBannerTitle');
 const regionBannerSubEl = document.getElementById('regionBannerSub');
 const secretCountEl = document.getElementById('secretCount');
 const relicBadgeEl = document.getElementById('relicBadge');
+// The pill otherwise changes only on walking into another place.
+if (regionPillEl && currentRegion) regionPillEl.textContent = currentRegion.name;
 
 function showRegionBanner(reg) {
   if (!reg) return;
@@ -3856,7 +3862,7 @@ let questStage = 0;
 let quest = null;
 
 function makeQuest() {
-  const pattern = lit >= DAY_SKY_MAX_LIT
+  const pattern = lit >= DAY_SKY_MAX_LIT || AT_RUINS_CORNER // no totem can be lit at the corner
     ? ['stars', 'rescue', 'befriend', 'bop']
     : ['stars', 'rescue', 'befriend', 'bop', 'totem'];
   const kind = pattern[questStage % pattern.length];
@@ -4418,6 +4424,12 @@ Physics.init(renderer.domElement, {
   },
 });
 
+// At the ruins corner he and the camera face the arch from the first picture.
+if (AT_RUINS_CORNER) {
+  P.facing = Math.atan2(50 - RUINS_START.x, -6 - RUINS_START.z);
+  Physics.setCamera(P.facing, Physics.camPitch, Physics.camDist);
+}
+
 renderHeartsUI();
 
 let lastTime = performance.now();
@@ -4484,9 +4496,16 @@ const TIMING_SEC = 30; // play time, so a slow computer walks as far as a fast o
 const FRAME_ON_TIME_MS = 34; // Quality profiles F1
 const WALK_SPOT_SPEED = 5.5; // m/s: slower than his 7.0 walk, so he keeps up with the spot
 const WALK_CAM_SMOOTH_M = 5.5; // the camera looks from this far behind the spot to this far ahead
-// The addresses that offer Measure. A walk is { points: [[x, z], ...] as a loop, dist, pitch } for the camera.
+// A walk is { points: [[x, z], ...] as a loop, dist, pitch } for the camera.
 // It never turns straight back (the camera would flip round) and has no point twice in a row.
-const TIMING_WALKS = { '#timing': null, '#ruins': null, '#ruins-today': null };
+const RUINS_WALK = {
+  points: [[RUINS_START.x, RUINS_START.z], [55.4, -10.4], [50, -6], [40.2, 6.3], [40.3, 9.7], [46.4, 12.9],
+    [52.6, 7.7], [55.5, 4.3], [58.9, 3.5], [66.7, 4.3], [69.9, -0.2], [66.5, -6.5], [61, -9.7]],
+  dist: 9, // at the usual 10.5 the camera is pushed in by a column or a tree
+  pitch: 0.05,
+};
+// The addresses that offer Measure, each with its walk; at #timing you play yourself.
+const TIMING_WALKS = { '#timing': null, '#ruins': RUINS_WALK, '#ruins-today': RUINS_WALK };
 const timingAddress = location.hash; // as opened: editing it later does not change what is on screen
 
 /**
@@ -4637,6 +4656,33 @@ if (timingAddress in TIMING_WALKS) {
   timingPanel.setAttribute('role', 'status');
   bar.appendChild(timingBtn);
   bar.appendChild(timingPanel);
+}
+
+// A test address changes what was built at load, so going to or from one needs a fresh page.
+if (typeof addEventListener === 'function') {
+  addEventListener('hashchange', () => {
+    if (timingAddress in TIMING_WALKS || location.hash in TIMING_WALKS) location.reload();
+  });
+}
+
+// The ruins corner's sky button, in the Quality button's place: these addresses stay on Fast.
+if (AT_RUINS_CORNER && qualityBtn) {
+  let step = 0;
+  const skyText = () => `Test sky: ${step} of ${DAY_SKY_MAX_LIT}`;
+  const skyBtn = document.createElement('button');
+  skyBtn.id = 'testSkyBtn';
+  skyBtn.type = 'button';
+  skyBtn.className = 'hudBtn';
+  skyBtn.textContent = skyText();
+  skyBtn.addEventListener('click', () => {
+    skyBtn.blur(); // or Space and Enter press it again
+    if (timing) return;
+    step = (step + 1) % (DAY_SKY_MAX_LIT + 1);
+    setSkyProgress(step);
+    skyBtn.textContent = skyText();
+  });
+  qualityBtn.hidden = true;
+  qualityBtn.after(skyBtn);
 }
 
 // ---------- Boot warm (Game flow Rule 2, Booting; story 010) ----------
