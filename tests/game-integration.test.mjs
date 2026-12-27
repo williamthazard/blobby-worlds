@@ -3564,44 +3564,43 @@ test('Story 162: without the two endings the game starts on the hilltop in High,
 });
 
 // ---------- On-screen fixes: the stick under the thumb, Wish's words, where he wakes ----------
-/** The game with touch controls on, and what the stick shows: [unused, active, left, top]. */
+/** The game with touch controls on, and what the stick shows: [seen, left, top]. */
 function loadTouch() {
   const h = loadTimed();
   h.doc.body.classList.toggle('touch-ui', true);
   h.base = h.doc.getElementById('touchJoyBase');
-  h.base.classList.add('unused'); // as index.html has it
-  h.stick = () => [h.base.classList.contains('unused'), h.base.classList.contains('active'), h.base.style.left, h.base.style.top];
+  h.stick = () => [h.base.classList.contains('active'), h.base.style.left, h.base.style.top];
   return h;
 }
 
 test('the stick appears under the thumb, follows a long drag, and goes when the thumb lifts', () => {
   const h = loadTouch();
-  assert.equal(h.base.classList.contains('unused'), true, 'its corner shows a beginner where to push');
+  assert.equal(h.stick()[0], false, 'nothing is drawn before the first touch');
   touchWorld(h, 'touchstart', [[1, 300, 500]]);
-  assert.deepEqual(h.stick(), [false, true, '240.0px', '440.0px'], 'centred on the thumb');
+  assert.deepEqual(h.stick(), [true, '240.0px', '440.0px'], 'centred on the thumb');
   touchWorld(h, 'touchmove', [[1, 300, 470]]);
   h.frames(10);
-  assert.deepEqual(h.stick().slice(2), ['240.0px', '440.0px'], 'a short push leaves it in place');
+  assert.deepEqual(h.stick().slice(1), ['240.0px', '440.0px'], 'a short push leaves it in place');
   assert.ok(Math.hypot(h.dbg.P.vx, h.dbg.P.vz) > 5, 'and he runs');
   touchWorld(h, 'touchmove', [[1, 300, 400]]);
-  assert.deepEqual(h.stick().slice(2), ['240.0px', '390.4px'], 'a long drag pulls it along');
+  assert.deepEqual(h.stick().slice(1), ['240.0px', '390.4px'], 'a long drag pulls it along');
   h.frames(10);
   assert.equal(h.dbg.P.sprinting, true);
   touchWorld(h, 'touchend', [], [[1, 300, 400]]);
-  assert.deepEqual(h.stick().slice(0, 2), [false, false], 'gone, and not back in its corner');
+  assert.equal(h.stick()[0], false, 'gone');
   h.frames(40);
   assert.ok(Math.hypot(h.dbg.P.vx, h.dbg.P.vz) < 0.1, 'he stops');
   touchWorld(h, 'touchstart', [[2, 100, 650]]);
-  assert.deepEqual(h.stick(), [false, true, '40.0px', '590.0px'], 'the next thumb gets it at its own place');
+  assert.deepEqual(h.stick(), [true, '40.0px', '590.0px'], 'the next thumb gets it at its own place');
   touchWorld(h, 'touchcancel', [], [[2, 100, 650]]);
-  assert.equal(h.stick()[1], false, 'a cancelled touch lets go too');
+  assert.equal(h.stick()[0], false, 'a cancelled touch lets go too');
 });
 
 test('only the lower left of a touch screen is the stick; anywhere else a finger turns the camera', () => {
   const drag = (h, x, y) => { // from there 40 px to the right
     const yaw = h.dbg.Physics.camYaw;
     touchWorld(h, 'touchstart', [[1, x, y]]);
-    const stick = h.stick()[1];
+    const stick = h.stick()[0];
     touchWorld(h, 'touchmove', [[1, x + 40, y]]);
     touchWorld(h, 'touchend', [], [[1, x + 40, y]]);
     return { stick, turned: h.dbg.Physics.camYaw !== yaw };
@@ -3624,7 +3623,7 @@ test('with one thumb on the stick, another finger turns the camera wherever it l
     assert.notEqual(h.dbg.Physics.camYaw, before[0], `${x},${y}: turned`);
     assert.equal(h.dbg.Physics.camDist, before[1], 'not a pinch');
     touchWorld(h, 'touchend', [[1, 300, 460]], [[2, x + 40, y]]);
-    assert.equal(h.stick()[1], true);
+    assert.equal(h.stick()[0], true);
     h.frames(10);
     assert.ok(Math.hypot(h.dbg.P.vx, h.dbg.P.vz) > 5, 'he still runs');
   }
@@ -3636,21 +3635,22 @@ test('two fingers outside the stick still zoom', () => {
   touchWorld(h, 'touchstart', [[1, 500, 150], [2, 700, 150]]);
   touchWorld(h, 'touchmove', [[1, 450, 150], [2, 750, 150]]);
   assert.ok(h.dbg.Physics.camDist < before - 1);
-  assert.equal(h.stick()[1], false);
+  assert.equal(h.stick()[0], false);
 });
 
-test('the page hides the stick except under a thumb or before its first use, and lets touches through it', () => {
+test('the page draws the stick only under a thumb, and lets touches through it', () => {
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const css = html.replace(/\/\*[\s\S]*?\*\//g, '');
   const rule = (name) => css.slice(css.indexOf(`${name} {`), css.indexOf('}', css.indexOf(`${name} {`)));
   assert.match(rule('#touchJoyBase'), /opacity:\s*0;/);
   assert.match(rule('#touchJoyBase'), /pointer-events:\s*none;/);
-  for (const state of ['unused', 'active']) assert.match(rule(`#touchJoyBase.${state}`), /opacity:\s*1;/, state);
-  assert.match(html, /<div id="touchJoyBase" class="unused"/);
+  const seen = [...css.matchAll(/([^{}]*#touchJoyBase[^{}]*)\{([^{}]*)\}/g)].filter(([, , body]) => /opacity:\s*(?!0;)\S/.test(body)).map(([, names]) => names.trim());
+  assert.deepEqual(seen, ['#touchJoyBase.active'], 'the only state that shows it');
+  assert.match(html, /<div id="touchJoyBase" role/, 'and it does not start in that state');
 });
 
 // ---------- Wish's words stay clear of the hero ----------
-test("Wish's words sit along the bottom at every screen size, and an upright phone's stick and buttons leave them two lines", () => {
+test("Wish's words sit along the bottom at every screen size, and an upright phone's buttons leave them two lines", () => {
   const css = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''); // without comments
   const phone = css.slice(css.indexOf('@media (max-width: 640px)'), css.indexOf('@media (max-width: 480px)'));
   const rules = (text, id) => [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, names]) => names.trim().endsWith(id)).map(([, , body]) => body);
@@ -3659,7 +3659,19 @@ test("Wish's words sit along the bottom at every screen size, and an upright pho
   for (const px of bottoms(css, '#questBar')) assert.ok(px <= 32, `${px}px up: higher than the lock-on bar needs, so toward the hero`);
   for (const body of rules(css, '#questBar')) assert.doesNotMatch(body, /left:\s*50%/, 'half the width makes twice the lines');
   const top = bottoms(phone, '#questBar')[0] + 48; // two lines at the phone's text size
-  for (const id of ['#touchJoyBase', '#touchActions']) assert.ok(bottoms(phone, id)[0] >= top, `${id} stands on the words`);
+  assert.ok(bottoms(phone, '#touchActions')[0] >= top, 'the buttons stand on the words');
+});
+
+test("on an upright phone messages and a place's name hang below the top bar, however many lines its buttons take", () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const bar = html.slice(html.indexOf('<header id="topHudBar">'), html.indexOf('</header>'));
+  for (const id of ['toast', 'regionBanner']) assert.ok(bar.includes(`<div id="${id}"`), `${id} is inside the bar, so 100% is the bar's height`);
+  const upright = html.slice(html.indexOf('@media (max-width: 767px) and (orientation: portrait)'));
+  const rules = [...upright.slice(0, upright.indexOf('\n  }\n')).matchAll(/([^{}]+)\{([^{}]*)\}/g)].slice(0, 2);
+  assert.match(rules[0][1], /#topHudBar #toast, #topHudBar #regionBanner/);
+  assert.match(rules[0][2], /position:\s*absolute;\s*top:\s*calc\(100% \+ \d+px\);/);
+  assert.match(rules[1][1], /#topHudBar #regionBanner/);
+  assert.match(rules[1][2], /top:\s*calc\(100% \+ \d+px \+ 4rem\);/, 'under a message of two lines');
 });
 
 test('losing all hearts at the ruins corner says "back to safety", and everywhere else names the Star Sanctuary', () => {

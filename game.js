@@ -4227,7 +4227,6 @@ if (touchJoyBase && touchJoyKnob && touchJoyBase.classList) {
     joyCx = t.clientX;
     joyCy = t.clientY;
     placeJoy();
-    touchJoyBase.classList.remove('unused'); // shown in its corner only until it is first used
     touchJoyBase.classList.add('active');
     updateJoyFromPoint(t.clientX, t.clientY);
     return true;
