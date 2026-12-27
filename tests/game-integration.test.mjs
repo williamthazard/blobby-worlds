@@ -763,7 +763,7 @@ function makeMockDocument({ withCanvas = false } = {}) {
   return doc;
 }
 
-function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRenderer = '' } = {}) {
+function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRenderer = '', beforeRun } = {}) {
   const THREE = makeMockThree();
   const doc = makeMockDocument({ withCanvas: fullWorld, gpuRenderer });
   doc._gpuRenderer = gpuRenderer;
@@ -949,6 +949,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
 
   sandbox.navigator = { userAgent };
   sandbox.globalThis = sandbox;
+  if (beforeRun) beforeRun(sandbox, doc);
 
   const chunksToRun = fullWorld
     ? [
@@ -2935,4 +2936,384 @@ test('quality changes from the button and the step-down wait for a crossing to e
   assert.equal(btn.textContent, 'Quality: High');
   assert.equal(dbg.stepQualityDown(), 'balanced');
   assert.equal(btn.textContent, 'Quality: Balanced');
+});
+
+// ---------- Story 161: Measure ----------
+// A made-up walk on the mock's flat ground, well away from the landmarks' colliders (the corner's own is story 162).
+const testWalk = () => ({ points: [[40, 40], [60, 40], [60, 60], [40, 60]], dist: 8, pitch: 0.2 });
+
+/** The game at a test address with a page that can make and keep elements; Begin already pressed. */
+function loadTimed({ hash = '#timing', walk = null, begin = true, beforeRun } = {}) {
+  const page = { made: 0, writes: 0, blurs: 0 };
+  const h = loadGameHarness({
+    hash,
+    beforeRun: (sandbox, doc) => {
+      doc.createElement = () => {
+        const el = doc.getElementById(`made${page.made++}`);
+        let text = '';
+        Object.defineProperty(el, 'textContent', { get: () => text, set: (v) => { page.writes++; text = String(v); } });
+        el.blur = () => { page.blurs++; };
+        el.setAttribute = (k, v) => { el[k] = v; };
+        return el;
+      };
+      doc.getElementById('topControls').appendChild = (child) => { doc.elements.set(child.id, child); };
+      if (beforeRun) beforeRun(sandbox, doc);
+    },
+  });
+  if (walk) h.dbg.timingWalks[hash] = walk;
+  h.dbg.renderer.info = { render: { calls: 10, triangles: 100 } };
+  h.page = page;
+  h.now = 1000;
+  h.frame = (ms = 50) => { h.now += ms; h.rafQueue[h.rafQueue.length - 1](h.now); };
+  h.frames = (n, ms) => { for (let i = 0; i < n; i++) h.frame(ms); };
+  h.btn = () => h.doc.elements.get('timingBtn');
+  h.result = () => h.doc.elements.get('timingPanel').textContent;
+  /** Runs frames until the panel shows; returns how many it took. */
+  h.finish = (ms = 50) => {
+    let n = 0;
+    while (!h.result() && n < 5000) { h.frame(ms); n++; }
+    assert.ok(h.result(), 'the measurement must end');
+    return n;
+  };
+  h.spot = () => [h.dbg.P.x, h.dbg.P.z];
+  if (begin) {
+    h.doc.getElementById('playBtn').click();
+    h.frames(3);
+  }
+  return h;
+}
+
+/** Walks the made-up loop to the end, lets him settle, and returns where he stands. */
+function walkToTheEnd(h, ms = 50) {
+  h.btn().click();
+  h.finish(ms);
+  h.frames(40);
+  return h.spot();
+}
+const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const touchAt = (x, y) => ({ type: 'touchstart', touches: [{ identifier: 7, clientX: x, clientY: y }], changedTouches: [{ identifier: 7, clientX: x, clientY: y }], preventDefault() {}, stopPropagation() {} });
+const releaseKey = (win, code) => win.dispatchEvent({ type: 'keyup', code, preventDefault() {} });
+
+test('Story 161: 855 of 900 frames on time gives 95, and 34 ms is the last time that counts as on time', () => {
+  const { dbg } = loadGameHarness();
+  const read = (times) => {
+    const tally = dbg.makeFrameTally();
+    for (const ms of times) dbg.addFrameToTally(tally, ms, 0, 0);
+    return dbg.readFrameTally(tally);
+  };
+  assert.equal(read([...Array(855).fill(20), ...Array(45).fill(60)]).share, 95);
+  assert.equal(read([33.3]).share, 100);
+  assert.equal(read([34]).share, 100);
+  assert.equal(read([34.1]).share, 0);
+  assert.equal(read([50]).share, 0);
+  const short = read([10, 20, 60]);
+  assert.equal(short.average, 30);
+  assert.equal(short.slowest, 60);
+});
+
+test('Story 161: a share of 94.96 reads 94.9, and no frames at all give no share', () => {
+  const { dbg } = loadGameHarness();
+  const tally = dbg.makeFrameTally();
+  assert.equal(dbg.readFrameTally(tally).share, null);
+  assert.equal(dbg.readFrameTally(tally).average, null);
+  for (let i = 0; i < 10000; i++) dbg.addFrameToTally(tally, i < 9496 ? 20 : 60, 0, 0);
+  assert.equal(dbg.readFrameTally(tally).share, 94.9);
+});
+
+test('Story 161: Measure at #timing shows 30 s of play with the worst picture counts, and keeps it until pressed again', () => {
+  const h = loadTimed();
+  h.btn().click();
+  assert.equal(h.btn().textContent, 'Measuring…');
+  h.dbg.renderer.info.render = { calls: 300, triangles: 45000 };
+  h.frame(100); // one late frame; the game moves 0.05 s in it
+  h.dbg.renderer.info.render = { calls: 10, triangles: 100 };
+  const n = 1 + h.finish(30);
+  assert.equal(n, 1000, '0.05 s and then 999 frames of 0.03 s');
+  assert.equal(h.result(), [
+    '#timing · High',
+    'On time: 99.9% of frames',
+    'Frame: average 30.1 ms, slowest 100.0 ms',
+    'Most in one picture: 300 draw calls, 45,000 triangles',
+  ].join('\n'));
+  assert.equal(h.btn().textContent, 'Measure');
+  const shown = h.result();
+  h.frames(20);
+  assert.equal(h.result(), shown, 'the panel stays');
+  h.btn().click();
+  assert.equal(h.result(), '', 'the next press takes it away');
+});
+
+test('Story 161: 30 s are 30 s of play, so frames of 100 ms take as many as frames of 50 ms', () => {
+  for (const ms of [50, 100]) {
+    const h = loadTimed();
+    h.btn().click();
+    assert.equal(h.finish(ms), 600, `${ms} ms frames`);
+  }
+});
+
+test('Story 161: the first line names both qualities when the game lowered it on the way', () => {
+  const h = loadTimed();
+  h.btn().click();
+  h.frames(10);
+  h.dbg.setQuality('balanced');
+  h.finish();
+  assert.equal(h.result().split('\n')[0], '#timing · High → Balanced');
+});
+
+test('Story 161: the first line names the address the game was opened at, even when it is edited later', () => {
+  const h = loadTimed();
+  h.sandbox.location.hash = '#ruins'; // typing a new ending does not reload the page
+  h.btn().click();
+  h.finish();
+  assert.equal(h.result().split('\n')[0], '#timing · High');
+});
+
+test('Story 161: a press during a measurement, while paused, before Begin or with no hearts does nothing', () => {
+  const early = loadTimed({ begin: false });
+  early.btn().click();
+  assert.equal(early.btn().textContent, 'Measure', 'before Begin');
+  assert.equal(early.page.blurs, 1, 'the button keeps no focus');
+
+  const paused = loadTimed();
+  paused.dbg.setPaused(true);
+  paused.btn().click();
+  assert.equal(paused.btn().textContent, 'Measure', 'while paused');
+
+  const dead = loadTimed();
+  dead.dbg.damagePlayer(99, 'test');
+  dead.btn().click();
+  assert.equal(dead.btn().textContent, 'Measure', 'with no hearts');
+
+  const twice = loadTimed();
+  twice.btn().click();
+  twice.frames(300);
+  twice.btn().click();
+  assert.equal(twice.btn().textContent, 'Measuring…');
+  assert.equal(twice.finish(), 300, 'the second press did not start again');
+  assert.equal(twice.page.blurs, 2);
+});
+
+test('Story 161: time paused or in a hidden tab is left out, with the long gap before the next picture', () => {
+  const h = loadTimed();
+  h.btn().click();
+  h.frames(100);
+  h.dbg.setPaused(true);
+  h.frames(50, 500);
+  h.dbg.setPaused(false);
+  h.frame(60000);
+  h.frames(99);
+  h.doc.hidden = true;
+  h.doc.dispatchEvent({ type: 'visibilitychange' });
+  h.doc.hidden = false;
+  h.dbg.setPaused(false);
+  h.frame(90000); // the first picture after a hidden tab, which drew nothing meanwhile
+  assert.equal(h.finish(), 399);
+  assert.match(h.result(), /average 50\.0 ms, slowest 50\.0 ms/);
+});
+
+test('Story 161: the walk passes the same points in order and ends at the same spot at 60, 20 and 10 pictures a second', () => {
+  const ends = [];
+  for (const ms of [1000 / 60, 50, 100]) {
+    const walk = testWalk();
+    const h = loadTimed({ walk });
+    h.btn().click();
+    assert.ok(apart(h.spot(), walk.points[0]) < 1e-9, 'he goes to the start');
+    const visits = [];
+    while (!h.result()) {
+      h.frame(ms);
+      const at = walk.points.findIndex((p) => apart(h.spot(), p) < 3);
+      if (at >= 0 && at !== visits[visits.length - 1]) visits.push(at);
+    }
+    assert.equal(visits.join(), '0,1,2,3,0,1,2,3,0', `order at ${ms} ms`);
+    h.frames(40);
+    ends.push(h.spot());
+  }
+  assert.ok(apart(ends[0], ends[1]) <= 0.5 && apart(ends[0], ends[2]) <= 0.5 && apart(ends[1], ends[2]) <= 0.5, JSON.stringify(ends));
+});
+
+test('Story 161: the 30 s begin only when the ground around the start is built', () => {
+  const walk = testWalk();
+  const h = loadTimed({ walk });
+  let pieces = 10;
+  h.sandbox.updateChunks = () => pieces-- > 0;
+  h.btn().click();
+  h.frames(10);
+  assert.ok(apart(h.spot(), walk.points[0]) < 0.01, 'he stands at the start while the ground is built');
+  assert.equal(h.finish(), 601, 'one picture that finds nothing missing, then 600');
+});
+
+test('Story 161: a walk started in the middle of a roll or a jump ends at the same spot', () => {
+  const clean = walkToTheEnd(loadTimed({ walk: testWalk() }));
+  for (const [code, busy] of [['KeyC', (P) => P.rollT > 0], ['Space', (P) => !P.onGround]]) {
+    const h = loadTimed({ walk: testWalk() });
+    pressKey(h.win, 'KeyW', 'w');
+    h.frames(3);
+    pressKey(h.win, code, code);
+    h.frames(3);
+    assert.ok(busy(h.dbg.P), `${code} is under way`);
+    h.btn().click();
+    assert.ok(h.dbg.P.onGround && h.dbg.P.rollT === 0 && h.dbg.P.vy === 0, `${code} is not carried over`);
+    h.finish();
+    h.frames(40);
+    assert.ok(apart(h.spot(), clean) <= 0.5, `${code}: ${apart(h.spot(), clean)} m apart`);
+  }
+});
+
+test('Story 161: keys, mouse, wheel, touch stick and touch buttons move neither him nor the camera on a walk', () => {
+  const run = (meddle) => {
+    const walk = testWalk();
+    const h = loadTimed({ walk });
+    if (meddle) pressKey(h.win, 'KeyA', 'a'); // held before the walk
+    h.btn().click();
+    h.frames(100);
+    const { P, Physics, bolts, glooms } = h.dbg;
+    glooms[0].mesh.position.set(P.x + Math.sin(Physics.camYaw) * 5, P.y + 0.5, P.z + Math.cos(Physics.camYaw) * 5); // something to lock on to
+    if (meddle) {
+      // Compared at once: the walk sets the camera again at the next picture, which would hide a leak.
+      const view = () => [Physics.camYaw, Physics.camPitch, Physics.camDist, !!Physics.lockTarget].join();
+      const before = view();
+      for (const code of ['KeyA', 'KeyS', 'KeyE', 'Space', 'KeyC', 'KeyF', 'KeyV', 'Tab']) pressKey(h.win, code, code);
+      assert.equal(view(), before, 'keys');
+      h.win.dispatchEvent({ type: 'wheel', deltaY: 500 });
+      assert.equal(view(), before, 'wheel');
+      h.doc.pointerLockElement = h.dbg.renderer.domElement;
+      h.win.dispatchEvent({ type: 'mousemove', movementX: 150, movementY: 90 });
+      assert.equal(view(), before, 'mouse');
+      h.doc.getElementById('touchJoyBase').dispatchEvent(touchAt(130, 460));
+    }
+    for (const id of ['touchJump', 'touchRoll', 'touchStrike', 'touchStar', 'touchLock']) {
+      if (meddle) h.doc.getElementById(id).dispatchEvent(touchAt(0, 0));
+      h.frame(); // one at a time: pressed together, one move hides another
+      assert.ok(P.onGround && !P.jumpPrepT && !P.rollT && !P.meleeT && !P.castT && !bolts.length && !Physics.lockTarget, id);
+    }
+    h.frames(100);
+    return { h, seen: JSON.stringify([P.x, P.z, P.jumpPrepT, P.rollT, P.meleeT, bolts.length, Physics.firstPerson, Physics.camYaw, Physics.camPitch, Physics.camDist]) };
+  };
+  const quiet = run(false);
+  const busy = run(true);
+  assert.equal(busy.seen, quiet.seen);
+  assert.equal(busy.h.dbg.Physics.camDist, 8);
+  assert.equal(busy.h.dbg.Physics.camPitch, 0.2);
+});
+
+test('Story 161: a walk leaves first person and lock-on, and the hero can be seen', () => {
+  const h = loadTimed({ walk: testWalk() });
+  pressKey(h.win, 'KeyV', 'v');
+  h.dbg.Physics.lockTarget = { kind: 'gloom', mesh: { parent: {}, position: { x: 0, y: 2, z: 0 } } };
+  assert.equal(h.dbg.player.visible, false);
+  h.btn().click();
+  assert.equal(h.dbg.Physics.firstPerson, false);
+  assert.ok(h.dbg.Physics.lockTarget === null, 'lock-on is left');
+  assert.equal(h.dbg.player.visible, true);
+});
+
+test('Story 161: the camera looks along the route from behind him, the same on a slow and a fast computer', () => {
+  const yaws = [1000 / 60, 100].map((ms) => {
+    const h = loadTimed({ walk: testWalk() });
+    h.btn().click();
+    h.frames(Math.round(9 / Math.min(ms / 1000, 0.05)), ms); // 9 s of play: 49.5 m, on the third side
+    return h.dbg.Physics.camYaw;
+  });
+  assert.ok(Math.abs(yaws[0] - yaws[1]) < 0.02, `yaws ${yaws}`);
+  assert.ok(Math.abs(yaws[0] - -Math.PI / 2) < 0.02, `looks towards -x, got ${yaws[0]}`);
+});
+
+test('Story 161: the first picture measured is the same wherever Measure was pressed', () => {
+  // The camera glides after him in play; gliding in from afar would count pictures of other places.
+  const firstView = (x, z) => {
+    const h = loadTimed({ walk: testWalk() });
+    h.dbg.P.x = x;
+    h.dbg.P.z = z;
+    h.frames(40);
+    h.btn().click();
+    h.frame();
+    const { x: cx, y: cy, z: cz } = h.dbg.camera.position;
+    return [cx, cy, cz];
+  };
+  const near = firstView(40, 40);
+  const far = firstView(-120, 90);
+  assert.ok(near.every((v, i) => Math.abs(v - far[i]) < 0.01), `${near} and ${far}`);
+});
+
+test('Story 161: after the walk he stands still and the keys steer him again', () => {
+  const h = loadTimed({ walk: testWalk() });
+  const end = walkToTheEnd(h);
+  h.frames(20);
+  assert.ok(apart(h.spot(), end) < 0.01, 'he stands still');
+  pressKey(h.win, 'KeyW', 'w');
+  h.frames(20);
+  releaseKey(h.win, 'KeyW');
+  assert.ok(apart(h.spot(), end) > 1, 'W moves him');
+});
+
+test('Story 161: at #timing there is no walk and the person plays as usual', () => {
+  const h = loadTimed();
+  h.btn().click();
+  const from = h.spot();
+  pressKey(h.win, 'KeyW', 'w');
+  h.frames(20);
+  assert.ok(apart(h.spot(), from) > 1);
+  assert.equal(h.dbg.damagePlayer(1, 'fall'), true);
+});
+
+test('Story 161: nothing hurts him on a walk, and afterwards it does again', () => {
+  const h = loadTimed({ walk: testWalk() });
+  h.btn().click();
+  for (const source of ['gloom', 'fall', 'drown']) assert.equal(h.dbg.damagePlayer(2, source, 5, 5), false, source);
+  assert.equal(h.dbg.P.hp, h.dbg.P.maxHp);
+  h.finish();
+  assert.equal(h.dbg.damagePlayer(2, 'fall'), true);
+});
+
+test('Story 161: pausing in the middle of a walk works, and he carries on to the same end', () => {
+  const clean = walkToTheEnd(loadTimed({ walk: testWalk() }));
+  const h = loadTimed({ walk: testWalk() });
+  h.btn().click();
+  h.frames(200);
+  h.dbg.setPaused(true);
+  const stopped = h.spot();
+  h.frames(100);
+  assert.ok(apart(h.spot(), stopped) === 0, 'paused');
+  h.dbg.setPaused(false);
+  h.finish();
+  h.frames(40);
+  assert.ok(apart(h.spot(), clean) <= 0.5);
+});
+
+test('Story 161: a walk makes no element and changes no text while it runs', () => {
+  const h = loadTimed({ walk: testWalk() });
+  h.btn().click();
+  const { made, writes } = h.page;
+  h.frames(599);
+  assert.equal(h.page.made, made);
+  assert.equal(h.page.writes, writes);
+});
+
+test('Story 161: at any other address there is no button and nothing is measured', () => {
+  for (const hash of ['', '#test', '#Timing', '#timing2']) {
+    const h = loadTimed({ hash, begin: false });
+    assert.equal(h.doc.elements.has('timingBtn'), false, `${hash}: no button`);
+    assert.equal(h.doc.elements.has('timingPanel'), false, `${hash}: no panel`);
+  }
+  for (const hash of ['#timing', '#ruins', '#ruins-today']) {
+    assert.equal(loadTimed({ hash, begin: false }).btn().textContent, 'Measure', hash);
+  }
+});
+
+test('Story 161: #timing reads and writes nothing kept on the device', () => {
+  const used = [];
+  const h = loadTimed({
+    beforeRun: (sandbox) => {
+      for (const name of ['localStorage', 'sessionStorage']) {
+        sandbox[name] = new Proxy({}, {
+          get: (_t, key) => { used.push(`${name}.${String(key)}`); return () => null; },
+          set: (_t, key) => { used.push(`${name}.${String(key)}`); return true; },
+        });
+        sandbox.window[name] = sandbox[name];
+      }
+    },
+  });
+  h.btn().click();
+  h.finish();
+  assert.equal(used.join(), '');
 });

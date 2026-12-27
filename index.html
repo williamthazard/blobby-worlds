@@ -654,6 +654,23 @@
   }
   #toast.show { opacity: 1; }
 
+  /* The Measure button's result (test addresses only): a row of its own under the buttons, so it covers nothing */
+  #timingPanel {
+    flex: 0 0 100%;
+    box-sizing: border-box;
+    padding: 6px 10px;
+    border-radius: 14px;
+    background: rgba(14, 20, 40, 0.84);
+    border: 1px solid rgba(255, 217, 59, 0.45);
+    font-size: 12px;
+    line-height: 1.35;
+    text-align: right;
+    white-space: pre-line;
+    pointer-events: none;
+  }
+  #timingPanel:empty { display: none; }
+  #timingBtn { font-size: max(12px, clamp(0.72rem, 0.68rem + 0.22vw, 0.85rem)); } /* its neighbours go down to 11px on phones */
+
   /* Mobile / Touch Virtual Controls (auto-shown on coarse pointers & toggleable in Controls) */
   #touchControls {
     position: fixed;

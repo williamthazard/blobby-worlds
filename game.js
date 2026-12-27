@@ -1699,6 +1699,7 @@ function healPlayer(amount) {
 }
 
 function damagePlayer(amount, source = 'gloom', knockX = 0, knockZ = 0) {
+  if (isWalking()) return false; // a measured walk must reach its end (story 161)
   if (P.dead || amount <= 0) return false;
   if (source === 'gloom' && (P.invulnT > 0 || P.hurtInvulnT > 0)) return false;
 
@@ -4029,6 +4030,7 @@ function setPaused(next) {
     if (Flow.status.paused) Sound.pause(); else Sound.resume();
   }
   if (Flow.status.paused) {
+    if (timing) timing.skip = true; // the gap across a pause is no slow frame
     releasePointer();
     // Focus Resume so Space/Enter cannot re-trigger the Pause button that was just clicked.
     if (resumeBtnEl && resumeBtnEl.focus) resumeBtnEl.focus({ preventScroll: true });
@@ -4370,22 +4372,23 @@ function bindTouchBtn(id, onDown, onUp) {
   }
 }
 
-bindTouchBtn('touchStrike', () => { if (!P.dead) meleeAttack(); });
-bindTouchBtn('touchStar', () => { if (!P.dead) shoot(); });
+const touchActs = () => !P.dead && !isWalking();
+bindTouchBtn('touchStrike', () => { if (touchActs()) meleeAttack(); });
+bindTouchBtn('touchStar', () => { if (touchActs()) shoot(); });
 bindTouchBtn(
   'touchJump',
-  () => { if (!P.dead && typeof Physics.setTouchJump === 'function') Physics.setTouchJump(true); },
+  () => { if (touchActs() && typeof Physics.setTouchJump === 'function') Physics.setTouchJump(true); },
   () => { if (typeof Physics.setTouchJump === 'function') Physics.setTouchJump(false); }
 );
-bindTouchBtn('touchRoll', () => { if (!P.dead) Physics.startRoll(true); });
-bindTouchBtn('touchLock', () => { if (!P.dead) Physics.toggleLockOn(); });
+bindTouchBtn('touchRoll', () => { if (touchActs()) Physics.startRoll(true); });
+bindTouchBtn('touchLock', () => { if (touchActs()) Physics.toggleLockOn(); });
 
 // Made on the first V press, not at boot: three.js draws object ids from Math.random, so creating it
 // at boot would shift the world's random spawns.
 let firstPersonLightStandIn = null;
 
 Physics.init(renderer.domElement, {
-  isStarted: () => Flow.status.phase === 'Playing' && !Flow.status.paused,
+  isStarted: () => Flow.status.phase === 'Playing' && !Flow.status.paused && !isWalking(),
   onShoot: shoot,
   onMelee: () => {
     // swallow only the click that really captured the mouse; a refused lock must not eat strikes
@@ -4474,6 +4477,166 @@ function stepQualityDown() {
     toast(`Dropping to ${QUALITY_LABELS[applied] || applied} to keep the game smooth`, 3000);
   });
   return applied;
+}
+
+// ---------- Measure: how smooth 30 s of play is (story 161; test addresses only) ----------
+const TIMING_SEC = 30; // play time, so a slow computer walks as far as a fast one
+const FRAME_ON_TIME_MS = 34; // Quality profiles F1
+const WALK_SPOT_SPEED = 5.5; // m/s: slower than his 7.0 walk, so he keeps up with the spot
+const WALK_CAM_SMOOTH_M = 5.5; // the camera looks from this far behind the spot to this far ahead
+// The addresses that offer Measure. A walk is { points: [[x, z], ...] as a loop, dist, pitch } for the camera.
+// It never turns straight back (the camera would flip round) and has no point twice in a row.
+const TIMING_WALKS = { '#timing': null, '#ruins': null, '#ruins-today': null };
+const timingAddress = location.hash; // as opened: editing it later does not change what is on screen
+
+/**
+ * Running sums for a measurement; nothing grows with its length.
+ * Example: const tally = makeFrameTally(); addFrameToTally(tally, 16.7, 90, 40000);
+ */
+function makeFrameTally() {
+  return { frames: 0, onTime: 0, totalMs: 0, slowestMs: 0, calls: 0, triangles: 0 };
+}
+
+/**
+ * Adds one frame: its time in ms and the draw calls and triangles of its picture.
+ * Example: addFrameToTally(tally, 33.3, 120, 52000);
+ */
+function addFrameToTally(tally, ms, calls, triangles) {
+  tally.frames++;
+  if (ms <= FRAME_ON_TIME_MS) tally.onTime++;
+  tally.totalMs += ms;
+  tally.slowestMs = Math.max(tally.slowestMs, ms);
+  tally.calls = Math.max(tally.calls, calls);
+  tally.triangles = Math.max(tally.triangles, triangles);
+}
+
+/**
+ * The results. share is percent on time, one decimal, rounded down; it and average are null without frames.
+ * Example: const { share, average, slowest, calls, triangles } = readFrameTally(tally);
+ */
+function readFrameTally(tally) {
+  const { frames, onTime, totalMs, slowestMs, calls, triangles } = tally;
+  return {
+    share: frames ? Math.floor(1000 * onTime / frames) / 10 : null, // whole numbers first: 94.96 stays 94.9
+    average: frames ? totalMs / frames : null,
+    slowest: slowestMs,
+    calls,
+    triangles,
+  };
+}
+
+let timing = null; // the measurement under way
+let timingBtn = null;
+let timingPanel = null;
+const walkBehind = { x: 0, z: 0 };
+const walkAhead = { x: 0, z: 0 };
+
+function isWalking() {
+  return !!(timing && timing.walk);
+}
+
+function spotOnLoop(points, metres, out) {
+  const n = points.length;
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    total += Math.hypot(points[(i + 1) % n][0] - points[i][0], points[(i + 1) % n][1] - points[i][1]);
+  }
+  let left = ((metres % total) + total) % total;
+  for (let i = 0; i < n; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (left <= len || i === n - 1) {
+      out.x = a[0] + (b[0] - a[0]) * (left / len);
+      out.z = a[1] + (b[1] - a[1]) * (left / len);
+      break;
+    }
+    left -= len;
+  }
+  return out;
+}
+
+/** Turns the camera along the route and pushes the stick at the spot moving round it. */
+function steerWalk(walk, playedSec) {
+  const at = WALK_SPOT_SPEED * playedSec;
+  spotOnLoop(walk.points, at - WALK_CAM_SMOOTH_M, walkBehind);
+  spotOnLoop(walk.points, at + WALK_CAM_SMOOTH_M, walkAhead);
+  const yaw = Math.atan2(walkAhead.x - walkBehind.x, walkAhead.z - walkBehind.z);
+  Physics.setCamera(yaw, walk.pitch, walk.dist);
+  const spot = spotOnLoop(walk.points, at, walkAhead);
+  const dx = spot.x - P.x;
+  const dz = spot.z - P.z;
+  const ease = Math.max(1, Math.hypot(dx, dz)); // full stick beyond 1 m, easing off inside it
+  const wx = dx / ease;
+  const wz = dz / ease;
+  const s = Math.sin(yaw);
+  const c = Math.cos(yaw);
+  // the stick is relative to the camera: this undoes physics.js computeMoveInput
+  Physics.setTouchMove(-c * wx + s * wz, -(s * wx + c * wz), false);
+}
+
+function startTiming() {
+  if (timing || Flow.status.paused || Flow.status.phase !== 'Playing' || P.dead) return;
+  const walk = TIMING_WALKS[timingAddress];
+  timing = { walk, waiting: !!walk, skip: false, playedSec: 0, quality: getQuality(), tally: makeFrameTally() };
+  timingBtn.textContent = 'Measuring…';
+  timingPanel.textContent = '';
+  if (walk) {
+    steerWalk(walk, 0); // turns the camera first: placeHero puts it behind him
+    Physics.placeHero(walk.points[0][0], walk.points[0][1]);
+    P.facing = Physics.camYaw;
+  }
+}
+
+/** One picture of a measurement, before the hero moves: the last picture's time and counts go in. */
+function stepTiming(frameSec, dt) {
+  if (!timing.waiting) {
+    if (!timing.skip) {
+      const drawn = renderer.info.render;
+      addFrameToTally(timing.tally, frameSec * 1000, drawn.calls, drawn.triangles);
+    }
+    timing.playedSec += dt;
+    if (timing.playedSec >= TIMING_SEC - 1e-9) { // 600 steps of 0.05 add up to just under 30
+      finishTiming();
+      return;
+    }
+  }
+  timing.skip = false;
+  if (timing.walk) steerWalk(timing.walk, timing.playedSec);
+}
+
+function finishTiming() {
+  const { share, average, slowest, calls, triangles } = readFrameTally(timing.tally);
+  const name = (q) => QUALITY_LABELS[q].replace('Quality: ', '');
+  const now = getQuality();
+  const quality = now === timing.quality ? name(now) : `${name(timing.quality)} → ${name(now)}`;
+  timingPanel.textContent = [
+    `${timingAddress} · ${quality}`,
+    `On time: ${share.toFixed(1)}% of frames`,
+    `Frame: average ${average.toFixed(1)} ms, slowest ${slowest.toFixed(1)} ms`,
+    `Most in one picture: ${calls.toLocaleString('en-US')} draw calls, ${triangles.toLocaleString('en-US')} triangles`,
+  ].join('\n');
+  timingBtn.textContent = 'Measure';
+  if (timing.walk) Physics.setTouchMove(0, 0, false);
+  timing = null;
+}
+
+if (timingAddress in TIMING_WALKS) {
+  const bar = document.getElementById('topControls');
+  timingBtn = document.createElement('button');
+  timingBtn.id = 'timingBtn';
+  timingBtn.type = 'button';
+  timingBtn.className = 'hudBtn';
+  timingBtn.textContent = 'Measure';
+  timingBtn.addEventListener('click', () => {
+    timingBtn.blur(); // or Space and Enter press it again
+    startTiming();
+  });
+  timingPanel = document.createElement('div');
+  timingPanel.id = 'timingPanel';
+  timingPanel.setAttribute('role', 'status');
+  bar.appendChild(timingBtn);
+  bar.appendChild(timingPanel);
 }
 
 // ---------- Boot warm (Game flow Rule 2, Booting; story 010) ----------
@@ -4611,6 +4774,7 @@ function loop(now) {
   const dt = Math.min(frameSec, 0.05);
   lastTime = now; // keeps ticking while paused, so resume has no dt jump
   if (Flow.status.paused) return; // nothing moves or renders; watchdog never sees the pause
+  if (timing) stepTiming(frameSec, dt); // here the counts are the last picture's, wherever it was drawn
   // Uncapped time: dt tops out at 0.05s (20 FPS), above the watchdog's threshold
   if (Flow.status.phase === 'Playing') perfWatchdog.tick(frameSec);
   if (Flow.status.phase !== 'Playing') {
@@ -4651,7 +4815,8 @@ function loop(now) {
   updateFootprints(dt, time);
   updateCombatVfx(dt);
   updateLockHUD();
-  updateChunks(P.x, P.z);
+  const building = updateChunks(P.x, P.z);
+  if (timing && !building) timing.waiting = false; // the 30 s start on built ground
   const fallbackReg = (!currentRegion || !currentRegion.id) && typeof Regions !== 'undefined' && Regions && typeof Regions.regionAt === 'function'
     ? Regions.regionAt(P.x, P.z)
     : null;
@@ -4794,6 +4959,10 @@ const debugHandle = {
   isPaused: () => Flow.status.paused,
   setPaused,
   aquaticCritters,
+  timingWalks: TIMING_WALKS,
+  makeFrameTally,
+  addFrameToTally,
+  readFrameTally,
   worldLandmarks: typeof worldLandmarks !== 'undefined' ? worldLandmarks : null,
 };
 if (typeof window !== 'undefined') window.__GAME_DEBUG__ = debugHandle;

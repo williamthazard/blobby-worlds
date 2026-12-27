@@ -624,6 +624,45 @@ const Physics = (() => {
     return true;
   }
 
+  /**
+   * Sets where the third-person camera looks (radians), its tilt and its distance.
+   * Example: Physics.setCamera(Math.PI / 2, 0.05, 10.5);
+   */
+  function setCamera(yaw, pitch, dist) {
+    camYaw = yaw;
+    camPitch = pitch;
+    camDist = dist;
+  }
+
+  /**
+   * Stands the hero on the ground at (x, z) with nothing carried over: no held input, first person,
+   * lock-on, speed or move under way. The camera is behind him at once, without gliding over.
+   * Example: Physics.placeHero(12, -4);
+   */
+  function placeHero(x, z) {
+    onBlur();
+    clearLockOn();
+    if (firstPerson) {
+      firstPerson = false;
+      if (typeof callbacks.onPlayerVisible === 'function') callbacks.onPlayerVisible(true);
+    }
+    const hFn = typeof heightAt === 'function' ? heightAt : defaultHeightZero;
+    P.x = x;
+    P.z = z;
+    P.y = hFn(x, z);
+    P.vx = P.vy = P.vz = 0;
+    P.onGround = true;
+    P.swimming = P.sliding = P.plunging = P.sprinting = P.wasInWater = false;
+    P.rollT = P.rollCooldown = P.rollBufT = 0;
+    P.jumpPrepT = P.jumpBufT = P.coyoteT = P.jumpStretch = P.squash = P.landT = 0;
+    P.meleeT = P.meleeStep = P.meleeBufT = P.comboWindowT = P.spinCancelWindowT = 0;
+    P.plungeWindupT = P.plungeLandT = 0;
+    P.castT = P.castFaceT = P.shotComboStep = P.shotComboWindowT = 0;
+    P.sprintBlend = P.slidePoseB = P.drownAcc = 0;
+    P.air = AIR_MAX;
+    updateCamera(1, hFn); // a whole second in one step takes it all the way
+  }
+
   function validateLockTarget() {
     if (!lockTarget) return null;
     if (!lockTarget.mesh || !lockTarget.mesh.position || lockTarget.mesh.parent === null) {
@@ -2797,6 +2836,8 @@ const Physics = (() => {
     get camPitch() { return camPitch; },
     get camDist() { return camDist; },
     init,
+    setCamera,
+    placeHero,
     setTouchMove,
     setTouchJump,
     clearInput: onBlur, // Pause: drops held keys, mouse-drag and touch sticks
