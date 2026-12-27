@@ -1668,6 +1668,7 @@ function updateCombatVfx(dt) {
 
 const heartsHudEl = document.getElementById('heartsHud');
 const deathOverlayEl = document.getElementById('deathOverlay');
+if (AT_RUINS_CORNER) document.getElementById('deathLine').textContent = 'Wish guides you back to safety…';
 const aimReticleEl = document.getElementById('aimReticle');
 let aimPulseTimer = null;
 
@@ -1804,7 +1805,7 @@ function respawnPlayer() {
   toast(
     followers.length > 0
       ? 'Wish guided you back to safety — your friends rallied to your side!'
-      : 'Wish guided you back to the Star Sanctuary.',
+      : AT_RUINS_CORNER ? 'Wish guided you back to safety.' : 'Wish guided you back to the Star Sanctuary.',
     3000
   );
 }
@@ -4169,54 +4170,71 @@ function evalTouchJoy(dx, dy, maxR, wasSprinting, out = _joyOut) {
   return out;
 }
 
+// The stick has no fixed place: it appears under the thumb, low on the left, and goes when the thumb lifts.
+const STICK_ZONE = { width: 0.45, height: 0.6 }; // shares of the screen, from its lower left corner
 const touchJoyBase = document.getElementById('touchJoyBase');
 const touchJoyKnob = document.getElementById('touchJoyKnob');
-if (touchJoyBase && touchJoyKnob && typeof touchJoyBase.addEventListener === 'function') {
+/** Physics asks this about every new finger on the world; true when the stick takes it, so it turns no camera. */
+let takeStickTouch = () => false;
+if (touchJoyBase && touchJoyKnob && touchJoyBase.classList) {
   let joyTouchId = null;
-  let joyPid = null;
   let joyCx = 0;
   let joyCy = 0;
+  let joyHalf = 60;
   let joyMaxR = 50;
   let joySprinting = false;
   let lastJoyTouchEv = null;
-  let lastJoyPtrEv = null;
+
+  const placeJoy = () => {
+    touchJoyBase.style.left = `${(joyCx - joyHalf).toFixed(1)}px`;
+    touchJoyBase.style.top = `${(joyCy - joyHalf).toFixed(1)}px`;
+    touchJoyBase.style.bottom = 'auto';
+  };
 
   const updateJoyFromPoint = (clientX, clientY) => {
+    const dx = clientX - joyCx;
+    const dy = clientY - joyCy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > joyMaxR) { // the ring follows a long drag, so turning back answers at once
+      joyCx += dx * (1 - joyMaxR / dist);
+      joyCy += dy * (1 - joyMaxR / dist);
+      placeJoy();
+    }
     const res = evalTouchJoy(clientX - joyCx, clientY - joyCy, joyMaxR, joySprinting, _joyOut);
     joySprinting = res.sprinting;
     touchJoyKnob.style.transform = `translate3d(${res.ox.toFixed(1)}px, ${res.oy.toFixed(1)}px, 0)`;
-    if (touchJoyBase.classList) touchJoyBase.classList.toggle('sprinting', joySprinting);
-    if (typeof Physics.setTouchMove === 'function') {
-      Physics.setTouchMove(res.nx, res.ny, joySprinting);
-    }
+    touchJoyBase.classList.toggle('sprinting', joySprinting);
+    Physics.setTouchMove(res.nx, res.ny, joySprinting);
   };
 
   const resetJoy = () => {
+    if (joyTouchId === null) return;
     joyTouchId = null;
-    joyPid = null;
     joySprinting = false;
     touchJoyKnob.style.transform = 'translate3d(0px, 0px, 0)';
-    if (touchJoyBase.classList) {
-      touchJoyBase.classList.remove('active');
-      touchJoyBase.classList.remove('sprinting');
-    }
-    if (typeof Physics.setTouchMove === 'function') Physics.setTouchMove(0, 0, false);
+    touchJoyBase.classList.remove('active');
+    touchJoyBase.classList.remove('sprinting');
+    Physics.setTouchMove(0, 0, false);
   };
 
-  const measureJoyRect = () => {
-    const rect = typeof touchJoyBase.getBoundingClientRect === 'function'
-      ? touchJoyBase.getBoundingClientRect()
-      : { left: 0, top: 0, width: 120, height: 120 };
-    const rectW = rect && rect.width > 0 ? rect.width : 120;
-    const rectH = rect && rect.height > 0 ? rect.height : rectW;
-    joyCx = (rect ? rect.left : 0) + rectW * 0.5;
-    joyCy = (rect ? rect.top : 0) + rectH * 0.5;
-    joyMaxR = Math.max(36, rectW * 0.42);
+  takeStickTouch = (t, touches) => {
+    if (joyTouchId !== null && findTouchById(touches, joyTouchId)) return t.identifier === joyTouchId;
+    if (!document.body.classList.contains('touch-ui')) return false;
+    if (t.clientX > innerWidth * STICK_ZONE.width || t.clientY < innerHeight * (1 - STICK_ZONE.height)) return false;
+    joyTouchId = t.identifier;
+    joyHalf = (touchJoyBase.offsetWidth || 120) / 2;
+    joyMaxR = Math.max(36, joyHalf * 0.84);
+    joyCx = t.clientX;
+    joyCy = t.clientY;
+    placeJoy();
+    touchJoyBase.classList.remove('unused'); // shown in its corner only until it is first used
+    touchJoyBase.classList.add('active');
+    updateJoyFromPoint(t.clientX, t.clientY);
+    return true;
   };
 
   const onJoyTouchMove = e => {
-    if (!e || e === lastJoyTouchEv) return;
-    if (joyTouchId === null) return;
+    if (!e || e === lastJoyTouchEv || joyTouchId === null) return;
     const t = findTouchById(e.touches, joyTouchId) || findTouchById(e.changedTouches, joyTouchId);
     if (!t) return;
     lastJoyTouchEv = e;
@@ -4225,82 +4243,15 @@ if (touchJoyBase && touchJoyKnob && typeof touchJoyBase.addEventListener === 'fu
   };
 
   const onJoyTouchEnd = e => {
-    if (e && e === lastJoyTouchEv) return;
     if (joyTouchId === null) return;
-    if (e && e.changedTouches) {
-      if (!findTouchById(e.changedTouches, joyTouchId)) return;
-    } else if (e && e.touches && findTouchById(e.touches, joyTouchId)) {
-      return;
-    }
-    lastJoyTouchEv = e || null;
+    if (e && e.changedTouches && !findTouchById(e.changedTouches, joyTouchId)) return;
     resetJoy();
   };
-
-  touchJoyBase.addEventListener('touchstart', e => {
-    if (Flow.status.phase !== 'Playing') return;
-    if (typeof e.preventDefault === 'function') e.preventDefault();
-    if (typeof e.stopPropagation === 'function') e.stopPropagation();
-    if (joyTouchId !== null && (!e.touches || findTouchById(e.touches, joyTouchId))) return;
-    const t = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]);
-    if (!t) return;
-    measureJoyRect();
-    joyTouchId = t.identifier;
-    joyPid = null;
-    if (touchJoyBase.classList) touchJoyBase.classList.add('active');
-    updateJoyFromPoint(t.clientX, t.clientY);
-  }, { passive: false });
-  touchJoyBase.addEventListener('touchmove', onJoyTouchMove, { passive: false });
-  touchJoyBase.addEventListener('touchend', onJoyTouchEnd, { passive: false });
-  touchJoyBase.addEventListener('touchcancel', onJoyTouchEnd, { passive: false });
-  touchJoyBase.addEventListener('dblclick', e => {
-    if (e && typeof e.preventDefault === 'function') e.preventDefault();
-    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
-  });
 
   if (winTarget && typeof winTarget.addEventListener === 'function') {
     winTarget.addEventListener('touchmove', onJoyTouchMove, { passive: false });
     winTarget.addEventListener('touchend', onJoyTouchEnd, { passive: false });
     winTarget.addEventListener('touchcancel', onJoyTouchEnd, { passive: false });
-  }
-
-  // Non-touch pointer fallback for desktop mouse/pen testing (never conflicts with touch*)
-  const onJoyPointerMove = e => {
-    if (!e || e === lastJoyPtrEv || e.pointerType === 'touch') return;
-    if (joyPid === null) return;
-    if (e.pointerId !== undefined && e.pointerId !== joyPid) return;
-    lastJoyPtrEv = e;
-    if (typeof e.preventDefault === 'function') e.preventDefault();
-    updateJoyFromPoint(e.clientX, e.clientY);
-  };
-
-  const onJoyPointerUp = e => {
-    if (e && (e === lastJoyPtrEv || e.pointerType === 'touch')) return;
-    if (joyPid === null) return;
-    if (e && e.pointerId !== undefined && e.pointerId !== joyPid) return;
-    lastJoyPtrEv = e || null;
-    resetJoy();
-  };
-
-  touchJoyBase.addEventListener('pointerdown', e => {
-    if (Flow.status.phase !== 'Playing' || e.pointerType === 'touch') return;
-    if (joyTouchId !== null) return;
-    if (typeof e.preventDefault === 'function') e.preventDefault();
-    if (typeof e.stopPropagation === 'function') e.stopPropagation();
-    measureJoyRect();
-    joyPid = e.pointerId !== undefined ? e.pointerId : 0;
-    if (touchJoyBase.classList) touchJoyBase.classList.add('active');
-    updateJoyFromPoint(e.clientX, e.clientY);
-  });
-  touchJoyBase.addEventListener('pointermove', onJoyPointerMove);
-  touchJoyBase.addEventListener('pointerup', onJoyPointerUp);
-  touchJoyBase.addEventListener('pointercancel', onJoyPointerUp);
-  touchJoyBase.addEventListener('lostpointercapture', e => {
-    if (joyPid !== null) onJoyPointerUp(e);
-  });
-  if (winTarget && typeof winTarget.addEventListener === 'function') {
-    winTarget.addEventListener('pointermove', onJoyPointerMove);
-    winTarget.addEventListener('pointerup', onJoyPointerUp);
-    winTarget.addEventListener('pointercancel', onJoyPointerUp);
     winTarget.addEventListener('blur', resetJoy);
   }
 }
@@ -4395,6 +4346,7 @@ let firstPersonLightStandIn = null;
 
 Physics.init(renderer.domElement, {
   isStarted: () => Flow.status.phase === 'Playing' && !Flow.status.paused && !isWalking(),
+  onStickTouch: (t, touches) => takeStickTouch(t, touches),
   onShoot: shoot,
   onMelee: () => {
     // swallow only the click that really captured the mouse; a refused lock must not eat strikes

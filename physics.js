@@ -1143,6 +1143,8 @@ const Physics = (() => {
       } else if (t.identifier === canvasTouches[1].id) {
         canvasTouches[1].x = t.clientX;
         canvasTouches[1].y = t.clientY;
+      } else if (typeof callbacks.onStickTouch === 'function' && callbacks.onStickTouch(t, e.touches)) {
+        continue; // this finger is the stick's
       } else if (canvasTouches[0].id === null) {
         canvasTouches[0].id = t.identifier;
         canvasTouches[0].x = t.clientX;

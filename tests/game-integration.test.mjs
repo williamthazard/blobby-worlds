@@ -2161,8 +2161,20 @@ test('index.html locks mobile zoom via viewport & touch-action rules while keepi
   }
 });
 
+/** Sends a touch on the world as a browser does, to the canvas and then the window. down: the fingers on the screen, each [id, x, y]. */
+function touchWorld(h, type, down, changed = down) {
+  const list = (fingers) => fingers.map(([identifier, clientX, clientY]) => ({ identifier, clientX, clientY }));
+  const canvas = h.dbg.renderer.domElement;
+  const e = { type, target: canvas, touches: list(down), changedTouches: list(changed), prevented: false, preventDefault() { e.prevented = true; } };
+  for (const fn of canvas.listeners[type] || []) fn(e);
+  h.win.dispatchEvent(e);
+  return e;
+}
+
 test('Mobile touch joystick & action buttons prevent zoom, survive 360 turns & multi-touch, and apply console speed curve', () => {
-  const { dbg, doc, win, rafQueue } = loadGameHarness({ hash: '#test' });
+  const h = loadGameHarness({ hash: '#test' });
+  const { dbg, doc, win, rafQueue } = h;
+  doc.body.classList.toggle('touch-ui', true);
   assert.equal(typeof dbg.evalTouchJoy, 'function', 'game.js must expose evalTouchJoy helper on debugHandle');
 
   // 1. Verify console-grade joystick speed curve & sprint hysteresis
@@ -2205,10 +2217,6 @@ test('Mobile touch joystick & action buttons prevent zoom, survive 360 turns & m
   const touchControlsEl = doc.getElementById('touchControls');
   const strikeBtn = doc.getElementById('touchStrike');
 
-  const joyTouchStartListeners = joyBase.getListeners('touchstart');
-  assert.ok(joyTouchStartListeners.length > 0, '#touchJoyBase must register direct touchstart listener');
-  assert.equal(joyTouchStartListeners[0].opts && joyTouchStartListeners[0].opts.passive, false, 'joystick touchstart must be { passive: false }');
-
   const winTouchMoveListeners = win.getListeners('touchmove');
   assert.ok(winTouchMoveListeners.some(l => l.opts && l.opts.passive === false), 'window must register { passive: false } touchmove listener for joystick');
 
@@ -2230,16 +2238,8 @@ test('Mobile touch joystick & action buttons prevent zoom, survive 360 turns & m
   touchControlsEl.dispatchEvent({ type: 'dblclick', preventDefault() { tcDblPrevented = true; }, stopPropagation() {} });
   assert.equal(tcDblPrevented, true, '#touchControls dblclick must call preventDefault');
 
-  // Start joystick touch (center of rect {left:20, top:400, width:120, height:120} is (80, 460), joyMaxR = 50.4)
-  let joyStartPrevented = false;
-  joyBase.dispatchEvent({
-    type: 'touchstart',
-    touches: [{ identifier: 10, clientX: 80, clientY: 460 }],
-    changedTouches: [{ identifier: 10, clientX: 80, clientY: 460 }],
-    preventDefault() { joyStartPrevented = true; },
-    stopPropagation() {},
-  });
-  assert.equal(joyStartPrevented, true);
+  // The thumb lands at (80, 460), so the stick is centred there (joyMaxR = 50.4)
+  assert.equal(touchWorld(h, 'touchstart', [[10, 80, 460]]).prevented, true);
   assert.equal(joyBase.classList.contains('active'), true);
 
   // Move joystick to comfortable run ring (clientY: 432 -> dy=-28, rawMag=0.556 -> full 1.0 run, sprinting=false)
@@ -2355,32 +2355,6 @@ test('Mobile touch joystick & action buttons prevent zoom, survive 360 turns & m
   });
   assert.equal(joyBase.classList.contains('active'), false);
   assert.equal(joyKnob.style.transform, 'translate3d(0px, 0px, 0)');
-
-  // Pointer events with pointerType === 'touch' must be ignored so they never conflict with touch* handlers
-  joyBase.dispatchEvent({
-    type: 'pointerdown',
-    pointerType: 'touch',
-    pointerId: 55,
-    clientX: 80,
-    clientY: 380,
-    preventDefault() {},
-    stopPropagation() {},
-  });
-  assert.equal(joyBase.classList.contains('active'), false, 'pointerdown with pointerType==="touch" must be ignored');
-
-  // Desktop mouse pointerdown still works for non-touch testing!
-  joyBase.dispatchEvent({
-    type: 'pointerdown',
-    pointerType: 'mouse',
-    pointerId: 1,
-    clientX: 80,
-    clientY: 380,
-    preventDefault() {},
-    stopPropagation() {},
-  });
-  assert.equal(joyBase.classList.contains('active'), true, 'pointerdown with pointerType==="mouse" must still work');
-  win.dispatchEvent({ type: 'pointerup', pointerType: 'mouse', pointerId: 1 });
-  assert.equal(joyBase.classList.contains('active'), false);
 });
 
 test('Natural offscreen creature spawning keeps enemies & wild critters out of front camera cone when started', () => {
@@ -3185,7 +3159,13 @@ test('Story 161: keys, mouse, wheel, touch stick and touch buttons move neither 
       h.doc.pointerLockElement = h.dbg.renderer.domElement;
       h.win.dispatchEvent({ type: 'mousemove', movementX: 150, movementY: 90 });
       assert.equal(view(), before, 'mouse');
-      h.doc.getElementById('touchJoyBase').dispatchEvent(touchAt(130, 460));
+      h.doc.body.classList.toggle('touch-ui', true);
+      touchWorld(h, 'touchstart', [[7, 130, 460]]);
+      touchWorld(h, 'touchmove', [[7, 130, 420]]);
+      touchWorld(h, 'touchstart', [[7, 130, 420], [8, 900, 200]], [[8, 900, 200]]);
+      touchWorld(h, 'touchmove', [[7, 130, 420], [8, 960, 230]]);
+      assert.equal(view(), before, 'touch');
+      assert.ok(!h.doc.getElementById('touchJoyBase').classList.contains('active'), 'no stick appears');
     }
     for (const id of ['touchJump', 'touchRoll', 'touchStrike', 'touchStar', 'touchLock']) {
       if (meddle) h.doc.getElementById(id).dispatchEvent(touchAt(0, 0));
@@ -3581,4 +3561,116 @@ test('Story 162: without the two endings the game starts on the hilltop in High,
   }
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /#ruins\b|#timing\b/); // no link and no text names them (#timingBtn is only a style)
+});
+
+// ---------- On-screen fixes: the stick under the thumb, Wish's words, where he wakes ----------
+/** The game with touch controls on, and what the stick shows: [unused, active, left, top]. */
+function loadTouch() {
+  const h = loadTimed();
+  h.doc.body.classList.toggle('touch-ui', true);
+  h.base = h.doc.getElementById('touchJoyBase');
+  h.base.classList.add('unused'); // as index.html has it
+  h.stick = () => [h.base.classList.contains('unused'), h.base.classList.contains('active'), h.base.style.left, h.base.style.top];
+  return h;
+}
+
+test('the stick appears under the thumb, follows a long drag, and goes when the thumb lifts', () => {
+  const h = loadTouch();
+  assert.equal(h.base.classList.contains('unused'), true, 'its corner shows a beginner where to push');
+  touchWorld(h, 'touchstart', [[1, 300, 500]]);
+  assert.deepEqual(h.stick(), [false, true, '240.0px', '440.0px'], 'centred on the thumb');
+  touchWorld(h, 'touchmove', [[1, 300, 470]]);
+  h.frames(10);
+  assert.deepEqual(h.stick().slice(2), ['240.0px', '440.0px'], 'a short push leaves it in place');
+  assert.ok(Math.hypot(h.dbg.P.vx, h.dbg.P.vz) > 5, 'and he runs');
+  touchWorld(h, 'touchmove', [[1, 300, 400]]);
+  assert.deepEqual(h.stick().slice(2), ['240.0px', '390.4px'], 'a long drag pulls it along');
+  h.frames(10);
+  assert.equal(h.dbg.P.sprinting, true);
+  touchWorld(h, 'touchend', [], [[1, 300, 400]]);
+  assert.deepEqual(h.stick().slice(0, 2), [false, false], 'gone, and not back in its corner');
+  h.frames(40);
+  assert.ok(Math.hypot(h.dbg.P.vx, h.dbg.P.vz) < 0.1, 'he stops');
+  touchWorld(h, 'touchstart', [[2, 100, 650]]);
+  assert.deepEqual(h.stick(), [false, true, '40.0px', '590.0px'], 'the next thumb gets it at its own place');
+  touchWorld(h, 'touchcancel', [], [[2, 100, 650]]);
+  assert.equal(h.stick()[1], false, 'a cancelled touch lets go too');
+});
+
+test('only the lower left of a touch screen is the stick; anywhere else a finger turns the camera', () => {
+  const drag = (h, x, y) => { // from there 40 px to the right
+    const yaw = h.dbg.Physics.camYaw;
+    touchWorld(h, 'touchstart', [[1, x, y]]);
+    const stick = h.stick()[1];
+    touchWorld(h, 'touchmove', [[1, x + 40, y]]);
+    touchWorld(h, 'touchend', [], [[1, x + 40, y]]);
+    return { stick, turned: h.dbg.Physics.camYaw !== yaw };
+  };
+  const h = loadTouch(); // the page is 1280 x 720: 45% of the width, 60% of the height
+  for (const [x, y] of [[0, 719], [576, 288], [80, 460]]) assert.deepEqual(drag(h, x, y), { stick: true, turned: false }, `${x},${y}`);
+  for (const [x, y] of [[577, 460], [80, 287], [900, 600]]) assert.deepEqual(drag(h, x, y), { stick: false, turned: true }, `${x},${y}`);
+  h.doc.body.classList.toggle('touch-ui', false);
+  assert.deepEqual(drag(h, 80, 460), { stick: false, turned: true }, 'touch controls off');
+});
+
+test('with one thumb on the stick, another finger turns the camera wherever it lands, and lifting it stops nothing', () => {
+  for (const [x, y] of [[900, 300], [200, 600]]) {
+    const h = loadTouch();
+    touchWorld(h, 'touchstart', [[1, 300, 500]]);
+    touchWorld(h, 'touchmove', [[1, 300, 460]]);
+    const before = [h.dbg.Physics.camYaw, h.dbg.Physics.camDist];
+    touchWorld(h, 'touchstart', [[1, 300, 460], [2, x, y]], [[2, x, y]]);
+    touchWorld(h, 'touchmove', [[1, 300, 460], [2, x + 40, y]], [[2, x + 40, y]]);
+    assert.notEqual(h.dbg.Physics.camYaw, before[0], `${x},${y}: turned`);
+    assert.equal(h.dbg.Physics.camDist, before[1], 'not a pinch');
+    touchWorld(h, 'touchend', [[1, 300, 460]], [[2, x + 40, y]]);
+    assert.equal(h.stick()[1], true);
+    h.frames(10);
+    assert.ok(Math.hypot(h.dbg.P.vx, h.dbg.P.vz) > 5, 'he still runs');
+  }
+});
+
+test('two fingers outside the stick still zoom', () => {
+  const h = loadTouch();
+  const before = h.dbg.Physics.camDist;
+  touchWorld(h, 'touchstart', [[1, 500, 150], [2, 700, 150]]);
+  touchWorld(h, 'touchmove', [[1, 450, 150], [2, 750, 150]]);
+  assert.ok(h.dbg.Physics.camDist < before - 1);
+  assert.equal(h.stick()[1], false);
+});
+
+test('the page hides the stick except under a thumb or before its first use, and lets touches through it', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const css = html.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = (name) => css.slice(css.indexOf(`${name} {`), css.indexOf('}', css.indexOf(`${name} {`)));
+  assert.match(rule('#touchJoyBase'), /opacity:\s*0;/);
+  assert.match(rule('#touchJoyBase'), /pointer-events:\s*none;/);
+  for (const state of ['unused', 'active']) assert.match(rule(`#touchJoyBase.${state}`), /opacity:\s*1;/, state);
+  assert.match(html, /<div id="touchJoyBase" class="unused"/);
+});
+
+// ---------- Wish's words stay clear of the hero ----------
+test("Wish's words sit along the bottom at every screen size, and an upright phone's stick and buttons leave them two lines", () => {
+  const css = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''); // without comments
+  const phone = css.slice(css.indexOf('@media (max-width: 640px)'), css.indexOf('@media (max-width: 480px)'));
+  const rules = (text, id) => [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, names]) => names.trim().endsWith(id)).map(([, , body]) => body);
+  const bottoms = (text, id) => rules(text, id).map((body) => /bottom:\s*max\((\d+)px/.exec(body)).filter(Boolean).map((m) => +m[1]);
+  assert.ok(bottoms(css, '#questBar').length >= 4, 'mouse, lock-on, upright phone and sideways phone');
+  for (const px of bottoms(css, '#questBar')) assert.ok(px <= 32, `${px}px up: higher than the lock-on bar needs, so toward the hero`);
+  for (const body of rules(css, '#questBar')) assert.doesNotMatch(body, /left:\s*50%/, 'half the width makes twice the lines');
+  const top = bottoms(phone, '#questBar')[0] + 48; // two lines at the phone's text size
+  for (const id of ['#touchJoyBase', '#touchActions']) assert.ok(bottoms(phone, id)[0] >= top, `${id} stands on the words`);
+});
+
+test('losing all hearts at the ruins corner says "back to safety", and everywhere else names the Star Sanctuary', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<p id="deathLine">Wish guides you back to the Star Sanctuary&hellip;<\/p>/);
+  for (const [hash, line, message] of [['#ruins', 'Wish guides you back to safety…', 'Wish guided you back to safety.'], ['#ruins-today', 'Wish guides you back to safety…', 'Wish guided you back to safety.'],
+    ['#timing', '', 'Wish guided you back to the Star Sanctuary.']]) {
+    const h = loadTimed({ hash });
+    assert.equal(h.doc.getElementById('deathLine').textContent || '', line, `${hash}: the page's own words are left alone unless he wakes elsewhere`);
+    h.dbg.damagePlayer(99, 'test');
+    h.dbg.respawnPlayer();
+    assert.equal(h.doc.getElementById('toast').textContent, message, hash);
+  }
 });
