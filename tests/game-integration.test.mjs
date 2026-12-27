@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { readGlb } from './helpers/glb.mjs';
 
 function makeMockThree() {
   class Vector2 {
@@ -955,7 +956,9 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
 
   const chunksToRun = fullWorld
     ? [
-      audioCode, texturesCode, shadersCode, envCode, regionsCode, worldCode,
+      audioCode, texturesCode, shadersCode, envCode,
+      fs.readFileSync(new URL('../ruins-corner.js', import.meta.url), 'utf8'),
+      regionsCode, worldCode,
       modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
     ]
     : [
@@ -1030,6 +1033,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'textures.js',
     'shaders.js',
     'env.js',
+    'ruins-corner.js', // story 163
     'regions.js',
     'worlddef.js',
     'hub.js',
@@ -3702,5 +3706,360 @@ test('losing all hearts at the ruins corner says "back to safety", and everywher
     h.dbg.damagePlayer(99, 'test');
     h.dbg.respawnPlayer();
     assert.equal(h.doc.getElementById('toast').textContent, message, hash);
+  }
+});
+
+// ---------- Story 163: the ruins corner's new stone and ground, swapped in behind the title ----------
+const SQ = { x0: 31, x1: 79, z0: -29, z1: 19 };
+const inSquare = (x, z) => x >= SQ.x0 && x <= SQ.x1 && z >= SQ.z0 && z <= SQ.z1;
+
+/** A stand-in for what GLTFLoader hands over, made from the shipped file, so the tests follow the real one. */
+function shippedScene(THREE, key) {
+  const file = readGlb(new URL(`../assets/sd/${key}.glb`, import.meta.url));
+  const scene = new THREE.Group();
+  Object.assign(scene.userData, file.extras);
+  for (const m of file.meshes) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(m.position), 3));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ name: m.material.name, map: { of: key } }));
+    mesh.name = m.name;
+    mesh.isMesh = true;
+    mesh.castShadow = mesh.receiveShadow = true; // so the game has to switch them off
+    scene.add(mesh);
+  }
+  return scene;
+}
+
+/**
+ * The full game, still on its title, with a fake loader for the corner's files (today's other models fail at once, as without a loader).
+ * answer(key) is 'now', 'error', 'broken' or 'hold' (deliver later with h.deliver()).
+ */
+function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo = [] } = {}) {
+  const asked = [];
+  const held = [];
+  const lines = [];
+  let THREE;
+  const h = loadTimed({
+    hash,
+    fullWorld: true,
+    begin: false,
+    beforeRun: (sandbox, doc) => {
+      THREE = sandbox.THREE;
+      const say = (...a) => lines.push(a.map(String).join(' '));
+      sandbox.console = { log() {}, warn: say, error: say };
+      sandbox.atob = atob;
+      if (protocol) sandbox.location.protocol = protocol;
+      const reply = (key, ok, no) => {
+        const how = answer(key);
+        const send = () => {
+          const scene = how === 'broken' ? new THREE.Group() : shippedScene(THREE, key);
+          if (scene.userData.clear) scene.userData.clear = [...scene.userData.clear, ...clearToo];
+          ok({ scene });
+        };
+        if (how === 'error') no(new Error('404'));
+        else if (how === 'hold') held.push(send);
+        else send();
+      };
+      THREE.GLTFLoader = class {
+        load(url, ok, _progress, no) {
+          if (!url.includes('/sd/')) return no(new Error('no such file here'));
+          asked.push(url);
+          reply(url.match(/(\w+)\.glb$/)[1], ok, no);
+        }
+        parse(_buffer, path, ok, no) { reply(this.key, ok, no); }
+      };
+      // A double-clicked page: each file is a script that fills window.__ENV_GLB_B64__.
+      doc.head.appendChild = (sc) => {
+        if (!sc.src.includes('/sd/')) return sc.onerror();
+        asked.push(sc.src);
+        const key = sc.src.match(/(\w+)\.glb\.js$/)[1];
+        (sandbox.window.__ENV_GLB_B64__ ||= {})[key] = 'AAAA';
+        const parse = THREE.GLTFLoader.prototype.parse;
+        THREE.GLTFLoader.prototype.parse = function (b, p, ok, no) { this.key = key; return parse.call(this, b, p, ok, no); };
+        sc.onload();
+        THREE.GLTFLoader.prototype.parse = parse;
+      };
+    },
+  });
+  // The loader has its requests by now; taken away, so the creatures made at the boot ask it for nothing.
+  delete h.sandbox.THREE.GLTFLoader;
+  h.dbg.renderer.info.programs = [];
+  h.asked = asked;
+  /** What the console got, without the hero rig's own note that this stand-in page has no model for him. */
+  h.said = () => lines.filter((line) => !line.startsWith('[CharacterRig]'));
+  h.deliver = () => held.splice(0).forEach((send) => send());
+  h.booting = () => h.doc.getElementById('overlay').classList.contains('booting');
+  h.doc.getElementById('overlay').classList.add('booting');
+  /** Title frames until Begin is offered (or `most` of them). */
+  // On this stand-in page the creatures' models never settle by themselves, so they are settled by hand.
+  h.boot = (most = 600) => {
+    for (let i = 0; i < most && h.booting(); i++) {
+      h.scene.traverse((o) => { const u = o.userData; const r = u && (u.glbRig || u.enemyRig || u.animalRig); if (r) r.ready = true; });
+      h.frame();
+    }
+  };
+  h.begin = () => { h.doc.getElementById('playBtn').click(); h.frames(3); };
+  return h;
+}
+
+const objects = (h) => { const out = []; h.scene.traverse((o) => out.push(o)); return out; };
+const lightCount = (h) => objects(h).filter((o) => /Light$/.test(o.constructor.name)).length;
+const newMeshes = (h) => objects(h).filter((o) => o.isMesh);
+const groundChunks = (h) => objects(h).filter((o) => o.geometry && o.geometry.kind === 'plane' && o.geometry.attributes.color);
+const builtColliders = (h) => inGame(h, 'getNearbyColliders(55, -5, 45, [])').filter((c) => inSquare(c.x, c.z));
+/** Today's ruins still standing: their model holders, lintel and obelisk stones. */
+const oldStones = (h) => h.dbg.worldLandmarks.group.children.filter((c) => {
+  const { x, z } = c.position;
+  if (!inSquare(x, z)) return false;
+  return /^ruin_/.test(c.userData.propKey || '') || (x === 63 && z === -16.5) || (x === 70 && z === -10 && c.geometry && c.geometry.kind === 'cylinder');
+});
+
+/** Every triangle of today's ground, in world metres. */
+function groundTriangles(h) {
+  const out = [];
+  for (const m of groundChunks(h)) {
+    const p = m.geometry.attributes.position;
+    const index = m.geometry.index.array;
+    for (let t = 0; t < index.length; t += 3) {
+      out.push([0, 1, 2].map((k) => [p.getX(index[t + k]) + m.position.x, p.getZ(index[t + k]) + m.position.z]));
+    }
+  }
+  return out;
+}
+
+/** Today's ground: nothing inside the square, nothing missing around it, and its edge exactly on the square's. */
+function assertCut(h, when) {
+  const triangles = groundTriangles(h);
+  const covered = (x, z) => triangles.some((t) => {
+    const side = [0, 1, 2].map((k) => (t[(k + 1) % 3][0] - t[k][0]) * (z - t[k][1]) - (t[(k + 1) % 3][1] - t[k][1]) * (x - t[k][0]));
+    return side.every((s) => s >= -1e-6) || side.every((s) => s <= 1e-6);
+  });
+  for (const t of triangles) {
+    const x = (t[0][0] + t[1][0] + t[2][0]) / 3;
+    const z = (t[0][1] + t[1][1] + t[2][1]) / 3;
+    assert.ok(!(x > SQ.x0 && x < SQ.x1 && z > SQ.z0 && z < SQ.z1), `${when}: ground drawn at ${x}, ${z}`);
+  }
+  for (let along = 0.03; along < 48; along += 3.1) {
+    for (const off of [0.02, 0.5, 1.3, 6]) {
+      for (const [x, z] of [[SQ.x0 - off, SQ.z0 + along], [SQ.x1 + off, SQ.z0 + along], [SQ.x0 + along, SQ.z0 - off], [SQ.x0 + along, SQ.z1 + off]]) {
+        assert.ok(covered(x, z), `${when}: hole at ${x}, ${z}`);
+      }
+    }
+  }
+  const corners = new Set(triangles.flat().map((p) => p.join()));
+  for (const corner of ['31,-29', '31,19', '79,-29', '79,19']) assert.ok(corners.has(corner), `${when}: no corner of the ground at ${corner}`);
+}
+
+test('Story 163: at #ruins the boot waits for both files, swaps the whole corner before the warm-up, and leaves no light or shadow changed', () => {
+  // Arrange: both files are asked for and held back
+  const h = loadCorner({ answer: () => 'hold' });
+  let compiledNew = null;
+  h.dbg.renderer.compile = () => { if (compiledNew === null) compiledNew = newMeshes(h).length; };
+  assert.deepEqual(h.asked, ['./assets/sd/ruins_stone.glb', './assets/sd/ruins_ground.glb']);
+  h.boot(40);
+  assert.ok(h.booting(), 'the boot waits for the corner');
+  assert.equal(compiledNew, null, 'and nothing is compiled yet');
+  assert.ok(oldStones(h).length >= 13, 'today’s corner is built meanwhile');
+  const lights = lightCount(h);
+
+  // Act
+  h.deliver();
+  h.boot();
+
+  // Assert
+  assert.ok(!h.booting());
+  const meshes = newMeshes(h);
+  assert.ok(meshes.length >= 2 && compiledNew === meshes.length, 'swapped before the first shader was made ready');
+  for (const m of meshes) assert.ok(m.castShadow === false && m.receiveShadow === false, `${m.name} takes part in live shadows`);
+  const ground = meshes.find((m) => m.name === 'ground');
+  assert.equal(ground.material.map.of, 'ruins_ground', 'the file’s picture');
+  assert.equal(ground.material.vertexColors, false);
+  assert.equal(ground.material.customProgramCacheKey(), 'terrain_pbr_v2_lite', 'today’s ground material');
+  assert.equal(meshes.find((m) => m.name !== 'ground').material.name, 'RuinsStone', 'the stone keeps the file’s material');
+  assert.equal(oldStones(h).length, 0, 'removed, not hidden');
+
+  const landmarkSolids = inGame(h, 'Regions.getNearbyColliders(55, -5, 45, [])').filter((c) => inSquare(c.x, c.z));
+  const want = readGlb(new URL('../assets/sd/ruins_stone.glb', import.meta.url)).extras.solids;
+  assert.equal(JSON.stringify(landmarkSolids.map((c) => [c.x, c.z, c.r, c.topY, c.standable ? 1 : 0])), JSON.stringify(want));
+
+  const gold = h.dbg.worldLandmarks.animated.filter((a) => a.mesh.position.x === 70 && a.mesh.position.z === -10);
+  assert.equal(gold.length, 5, 'two collars, the crystal and two rings');
+  for (const a of gold) assert.ok(a.mesh.parent === h.dbg.worldLandmarks.group, 'still in the scene');
+  const turns = () => gold.filter((a) => a.kind !== 'pulse').map((a) => a.mesh.rotation.y);
+  const before = turns();
+  h.begin();
+  h.frames(10);
+  turns().forEach((angle, i) => assert.notEqual(angle, before[i], 'it still turns'));
+  assert.equal(lightCount(h), lights);
+  assert.deepEqual(h.said(), []);
+
+  // the ground, also after he has walked 100 m away and back
+  assertCut(h, 'at the swap');
+  inGame(h, 'for (let i = 0; i < 40; i++) updateChunks(155, 95)');
+  assert.ok(groundChunks(h).every((m) => m.position.x > 79), 'the corner’s chunks were thrown away');
+  inGame(h, 'for (let i = 0; i < 40; i++) updateChunks(57, -8.6)');
+  assertCut(h, 'walked away and back');
+});
+
+test('Story 163: only the plants in the new stone’s way are gone, the ground keeps its height, and story 162’s walk runs at both addresses', () => {
+  const clear = readGlb(new URL('../assets/sd/ruins_stone.glb', import.meta.url)).extras.clear;
+  const cleared = (x, z) => clear.some((c) => Math.hypot(x - c[0], z - c[1]) <= c[2]);
+  const look = (hash, clearToo) => {
+    const h = loadCorner({ hash, clearToo });
+    h.boot();
+    inGame(h, 'for (let i = 0; i < 40; i++) updateChunks(57, -8.6)');
+    const plants = []; // [x, z, the whole matrix] of everything planted: grass, flowers, ferns, bushes, trees, rocks
+    for (const m of objects(h).filter((o) => o.isInstancedMesh)) {
+      for (let i = 0; i < m.count; i++) {
+        const e = m.instanceMatrix.array.subarray(i * 16, i * 16 + 16);
+        plants.push([e[12], e[14], e.join()]); // outside the square too: nothing there may change either
+      }
+    }
+    const heights = inGame(h, `(() => { const a = []; for (let x = 31; x <= 79; x += 0.25) for (let z = -29; z <= 19; z += 0.25) a.push(heightAt(x, z)); return a.join(); })()`);
+    // Array.from: a list made inside the game is not strictly equal to one made here
+    const chunkSolids = Array.from(builtColliders(h)).filter((c) => !inGame(h, 'Regions.getNearbyColliders(55, -5, 45, [])').includes(c))
+      .filter((c) => c.x !== 46 || c.z !== -6) // the first totem is no plant: it stays
+      .map((c) => [c.x, c.z, c.r, c.topY]);
+    // the walk, watched every frame
+    h.begin();
+    let caught = 0;
+    let nearest = Infinity;
+    h.dbg.P.hurtInvulnT = 0;
+    const hp = h.dbg.P.hp;
+    h.btn().click();
+    for (let n = 0; !h.result() && n < 5000; n++) {
+      h.frame();
+      const { P } = h.dbg;
+      const cam = h.dbg.camera.position;
+      nearest = Math.min(nearest, Math.hypot(cam.x - P.x, cam.z - P.z) / Math.cos(0.05));
+      for (const c of builtColliders(h)) if (c.topY > P.y + 0.18 && Math.hypot(c.x - P.x, c.z - P.z) < c.r + 0.4) caught++;
+    }
+    assert.ok(h.result(), `${hash}: the walk ends`);
+    h.frames(40);
+    assert.equal(caught, 0, `${hash}: he caught on something`);
+    assert.equal(h.dbg.P.hp, hp, `${hash}: hearts`);
+    assert.ok(nearest >= 8.5, `${hash}: the camera came to ${nearest}`);
+    return { h, plants, heights, chunkSolids, spot: h.spot() };
+  };
+  const today = look('#ruins-today');
+  // One more circle, over a solid plant or rock of today's, so a solid shape is surely in the way whatever the file says.
+  const extra = today.chunkSolids.find((c) => !cleared(c[0], c[1]));
+  // And a wide one over open meadow, so grass and flowers are surely in the way too.
+  const more = [[extra[0], extra[1], 0.3], [55, -5, 15]];
+  clear.push(...more);
+  const now = look('#ruins', more);
+
+  assert.deepEqual(today.h.asked, [], 'nothing is fetched at another address');
+  assert.equal(newMeshes(today.h).length, 0);
+  assert.ok(walkWest(today.h) < 30, `he walks out of the square freely, to ${today.h.dbg.P.x}`);
+  assert.ok(oldStones(today.h).length >= 13, 'today’s ruins stand');
+  assert.ok(groundTriangles(today.h).some((t) => t.every((p) => p[0] > 40 && p[0] < 70 && p[1] > -20 && p[1] < 10)), 'and today’s ground is whole');
+  assert.ok(now.heights === today.heights, 'heightAt differs between the addresses');
+
+  const keep = (list) => list.filter((p) => !cleared(p[0], p[1])).map(String).sort();
+  assert.ok(today.plants.length > keep(today.plants).length, 'something stands in the way today');
+  assert.deepEqual(now.plants.map(String).sort(), keep(today.plants));
+  assert.ok(today.chunkSolids.length > keep(today.chunkSolids).length, 'a solid plant or rock stands in the way today');
+  assert.deepEqual(now.chunkSolids.map(String).sort(), keep(today.chunkSolids));
+  assert.ok(apart(now.spot, today.spot) <= 0.5, `the walks end at ${now.spot} and ${today.spot}`);
+});
+
+/** Walks west from 1 m inside the square's edge at x = 31; returns where he is after 30 frames. */
+function walkWest(h) {
+  h.dbg.Physics.placeHero(32, -5);
+  h.dbg.Physics.setCamera(-Math.PI / 2, 0.05, 10);
+  h.dbg.P.facing = -Math.PI / 2;
+  pressKey(h.win, 'KeyW', 'w');
+  h.frames(30);
+  releaseKey(h.win, 'KeyW');
+  return h.dbg.P.x;
+}
+
+/** Walks, rolls, jumps, slams and is thrown at each side and corner from 2 m inside; returns how far past the square he got. */
+function pushAtEveryEdge(h) {
+  const { P, Physics } = h.dbg;
+  const got = [];
+  const free = (x, z, dx, dz) => [0, 0.5, 1, 1.5, 2, 2.5, 3].every((d) => !builtColliders(h).some((c) => Math.hypot(c.x - x - dx * d, c.z - z - dz * d) < c.r + 0.6));
+  for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+    let x = dx < 0 ? 33 : dx > 0 ? 77 : 55;
+    let z = dz < 0 ? -27 : dz > 0 ? 17 : -5;
+    while (!free(x, z, dx, dz)) { if (dx) z -= 0.7; else x -= 0.7; assert.ok(z > -27 && x > 33, 'a clear run to the edge'); }
+    const past = () => Math.max(dx < 0 ? SQ.x0 - P.x : dx > 0 ? P.x - SQ.x1 : -Infinity, dz < 0 ? SQ.z0 - P.z : dz > 0 ? P.z - SQ.z1 : -Infinity);
+    for (const how of ['walk', 'roll', 'jump', 'slam', 'thrown']) {
+      Physics.placeHero(x, z);
+      P.facing = Math.atan2(dx, dz);
+      Physics.setCamera(P.facing, 0.05, 10);
+      pressKey(h.win, 'KeyW', 'w');
+      let furthest = -Infinity;
+      for (let n = 0; n < 40; n++) {
+        if (how === 'roll' && n === 1) pressKey(h.win, 'KeyC', 'c');
+        if (how === 'jump' && n === 1) pressKey(h.win, 'Space', ' ');
+        if (how === 'slam' && n === 1) { P.plunging = true; P.onGround = false; P.y += 2; P.vx = dx * 14; P.vz = dz * 14; }
+        if (how === 'thrown' && n === 1) { P.vx = dx * 40; P.vz = dz * 40; P.vy = 6; P.onGround = false; }
+        h.frame();
+        P.hp = P.maxHp;
+        furthest = Math.max(furthest, past());
+      }
+      releaseKey(h.win, 'KeyW'); releaseKey(h.win, 'KeyC'); releaseKey(h.win, 'Space');
+      got.push([`${how} ${dx},${dz}`, furthest]);
+    }
+  }
+  return got;
+}
+
+test('Story 163: a double-clicked #ruins page reads the .glb.js copies, and nothing takes him out of the square there', () => {
+  const h = loadCorner({ protocol: 'file:' });
+  h.boot();
+  assert.deepEqual(h.asked, ['./assets/sd/ruins_stone.glb.js', './assets/sd/ruins_ground.glb.js']);
+  assert.equal(oldStones(h).length, 0);
+  h.begin();
+  for (const [what, past] of pushAtEveryEdge(h)) assert.ok(past <= 1e-9 && past > -0.05, `${what}: ${past} past the edge (it must reach it and stop)`);
+});
+
+test('Story 163: a model file with damaged contents is turned down before anything is swapped', () => {
+  const source = fs.readFileSync(new URL('../ruins-corner.js', import.meta.url), 'utf8');
+  const scene = (userData, material) => ({ userData, traverse(see) { see({ isMesh: true, material }); } });
+  const whole = { ruins_stone: scene({ solids: [[50, -6, 1, 2, 1]], clear: [[50, -6, 1]] }, {}), ruins_ground: scene({}, { map: {} }) };
+  const damaged = {
+    'a solid that is no list': { ruins_stone: scene({ solids: [null], clear: [] }, {}) },
+    'a clear circle that is no list': { ruins_stone: scene({ solids: [], clear: [7] }, {}) },
+    'no list of solids': { ruins_stone: scene({ clear: [] }, {}) },
+    'a ground without its picture': { ruins_ground: scene({}, {}) },
+    'nothing at all': { ruins_stone: null },
+  };
+  for (const [name, files] of Object.entries({ whole: {}, ...damaged })) {
+    const lines = [];
+    const context = vm.createContext({
+      location: { hash: '#ruins' },
+      console: { error: (line) => lines.push(line) },
+      Env: { loadGltf: (key, _dir, _deps, ok) => ok({ scene: { ...whole, ...files }[key] }) },
+    });
+    vm.runInContext(`${source}; RuinsCorner.load({});`, context);
+    assert.equal(vm.runInContext('RuinsCorner.pending()', context), name === 'whole', name);
+    assert.equal(lines.length, name === 'whole' ? 0 : 1, `${name}: ${lines.join(' | ')}`);
+  }
+});
+
+test('Story 163: a missing, broken or late file leaves all of today’s corner, one console line, and the game open', () => {
+  const cases = {
+    missing: (key) => (key === 'ruins_stone' ? 'now' : 'error'),
+    broken: (key) => (key === 'ruins_stone' ? 'broken' : 'now'),
+    late: () => 'hold',
+  };
+  for (const [name, answer] of Object.entries(cases)) {
+    const h = loadCorner({ answer });
+    const lights = lightCount(h);
+    h.boot();
+    assert.ok(!h.booting(), `${name}: the game opens`);
+    h.deliver(); // too late by now: never swap during play
+    h.begin();
+    h.frames(20);
+    assert.equal(h.said().length, 1, `${name}: ${h.said().join(' | ')}`);
+    assert.match(h.said()[0], /^Ruins corner: .*today's corner stays/, name);
+    assert.equal(newMeshes(h).length, 0, name);
+    assert.ok(oldStones(h).length >= 13, name);
+    assert.equal(lightCount(h), lights, name);
+    assert.ok(groundTriangles(h).some((t) => t.every((p) => p[0] > 40 && p[0] < 70 && p[1] > -20 && p[1] < 10)), `${name}: ground cut`);
+    assert.ok(walkWest(h) < 30, `${name}: no edge, he walked to ${h.dbg.P.x}`);
   }
 });

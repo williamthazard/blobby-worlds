@@ -2397,6 +2397,13 @@ const Physics = (() => {
       _colliderBuf.length = 0;
     }
 
+    // Held inside a square where one is given (the ruins corner's edge), as at a wall.
+    const box = typeof callbacks.getBounds === 'function' ? callbacks.getBounds() : null;
+    if (box) {
+      P.x = Math.min(box.x1, Math.max(box.x0, P.x));
+      P.z = Math.min(box.z1, Math.max(box.z0, P.z));
+    }
+
     const spd = Math.hypot(P.vx, P.vz);
     const moving = spd > 0.6;
     if (moving && !P.sliding) {

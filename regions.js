@@ -872,6 +872,8 @@ const Regions = (() => {
     }
 
     // 2. SUNLIT RUINS (68, -10): Carved Colonnade Avenue, Entrance Arch & 14u Sun-Dial Obelisk
+    const ruinsFrom = group.children.length;
+    const ruinSolidsFrom = _landmarkColliders.length;
     const hGateRuins = heightAt(50, -6);
     mountSwappableProp(
       'ruin_arch',
@@ -902,14 +904,18 @@ const Regions = (() => {
     // Ruined stone lintel spanning intact column pair
     const hLintel = Math.min(heightAt(60, -15), heightAt(66, -18)) + 5.4;
     addShadowMesh(gBox, mossyStone, 63, hLintel, -16.5, 0, 0.46, 0, 7.6, 0.65, 1.15);
+    const todaysRuins = group.children.slice(ruinsFrom); // and the obelisk's three stones below
 
     // Towering 14u Sun-Dial Obelisk skyline landmark at (70, -10) — floating rings orbit cleanly ABOVE stone tip (hOb + 14.15)!
     const hOb = heightAt(70, -10);
-    addShadowMesh(new THREE.CylinderGeometry(3.4, 3.9, 0.9, 12), ruinStone, 70, hOb + 0.4, -10);
+    todaysRuins.push(addShadowMesh(new THREE.CylinderGeometry(3.4, 3.9, 0.9, 12), ruinStone, 70, hOb + 0.4, -10));
     addCollider(70, -10, 3.6, hOb + 0.85, true);
-    addShadowMesh(new THREE.CylinderGeometry(2.3, 2.7, 0.55, 8), mossyStone, 70, hOb + 1.05, -10);
-    addShadowMesh(new THREE.CylinderGeometry(0.55, 1.35, 13.5, 6), ruinStone, 70, hOb + 7.4, -10);
+    todaysRuins.push(
+      addShadowMesh(new THREE.CylinderGeometry(2.3, 2.7, 0.55, 8), mossyStone, 70, hOb + 1.05, -10),
+      addShadowMesh(new THREE.CylinderGeometry(0.55, 1.35, 13.5, 6), ruinStone, 70, hOb + 7.4, -10)
+    );
     addCollider(70, -10, 1.35, hOb + 14.2, false);
+    const todaysRuinSolids = _landmarkColliders.slice(ruinSolidsFrom);
     addStarRuneCollar(group, 70, hOb + 2.15, -10, 1.38, runeGoldMat, 1.9, 0.5);
     addStarRuneCollar(group, 70, hOb + 13.1, -10, 0.76, runeGoldMat, 2.2, 1.7);
     const obCrystal = addShadowMesh(gOrb, crystalGold, 70, hOb + 16.65, -10, 0, 0, 0, 0.78, 1.15, 0.78);
@@ -1436,7 +1442,15 @@ const Regions = (() => {
     }
 
     scene.add(group);
-    return { group, relicObj, secretObjs, animated };
+
+    /** Takes today's arch, columns, lintel and obelisk stones out for good (story 163); `solids` = [[x, z, radius, top, stand]] replace theirs. */
+    const swapCornerRuins = (solids) => {
+      // Removed, not hidden: a model of theirs that arrives late lands in a holder no longer in the scene.
+      for (const o of todaysRuins) group.remove(o);
+      for (const c of todaysRuinSolids) _landmarkColliders.splice(_landmarkColliders.indexOf(c), 1);
+      for (const [x, z, r, top, stand] of solids) addCollider(x, z, r, top, stand);
+    };
+    return { group, relicObj, secretObjs, animated, swapCornerRuins };
   }
 
   function animateLandmarks(built, dt, nowTime) {

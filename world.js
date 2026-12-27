@@ -454,6 +454,7 @@ let getSkyProgress = () => 0;
 let updateEnvironment = () => {};
 let addConstellation = () => {};
 let buildWarmProps = () => () => {};
+let rebuildChunks = () => {};
 // True once Env.preloadAll has settled every prop GLB (loaded or failed); the boot warm waits on it.
 let propsLoaded = false;
 let worldLandmarks = null;
@@ -1830,6 +1831,9 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     const flowerCap = Math.min(qSet.flowerCap, FLOWER_CAP_HIGH);
     const flowerTries = flowerCap * 3;
 
+    // Left out under the ruins corner's new stone; every other blade and flower keeps its place.
+    const cleared = typeof RuinsCorner !== 'undefined' ? RuinsCorner.clears : () => false;
+
     // Stratified jittered grid covers 100% of meadows seamlessly without bald spots or wasted retries
     let gCount = 0;
 
@@ -1853,6 +1857,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
 
         terrainNormalAt(x, z, _tmpNorm);
         if (_tmpNorm.y <= 0.72) continue;
+        if (cleared(x, z)) continue;
 
         dummy.position.set(x, h - 0.03, z);
         dummy.rotation.set(0, hash2(x * 2.3, z * 2.3) * Math.PI * 2, 0);
@@ -1890,8 +1895,9 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
 
     // Second pass: meadow & forest wildflowers
     let fCount = 0;
+    let fLeftOut = 0; // still counted against the cap, or a later try would add a flower that isn't there today
 
-    for (let i = 0; i < flowerTries && fCount < flowerCap; i++) {
+    for (let i = 0; i < flowerTries && fCount + fLeftOut < flowerCap; i++) {
       const rx = hash2(ox + i * 2.13 + 71, oz - i * 1.49) - 0.5;
       const rz = hash2(ox - i * 1.63, oz + i * 2.41 - 37) - 0.5;
       const x = ox + rx * (CHUNK - 2.0);
@@ -1907,6 +1913,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
 
       terrainNormalAt(x, z, _tmpNorm);
       if (_tmpNorm.y <= 0.84) continue;
+      if (cleared(x, z)) { fLeftOut++; continue; }
 
       dummy.position.set(x, h - 0.02, z);
       dummy.rotation.set(0, hash2(x * 3.7, z * 3.7) * Math.PI * 2, 0);
@@ -1993,6 +2000,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
       }
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    if (typeof RuinsCorner !== 'undefined') RuinsCorner.cutGround(geo, ox, oz, step, heightAt, terrainColor);
 
     const terrain = new THREE.Mesh(geo, terrainMat);
     terrain.position.set(ox, 0, oz);
@@ -2143,10 +2151,20 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
       }
     }
 
+    if (typeof RuinsCorner !== 'undefined') RuinsCorner.clearPlants(byType, colliders);
     buildChunkProps(byType, chunk, meshes);
     buildChunkGrass(chunk);
     chunks.set(chunkKey(cx, cz), chunk);
   }
+
+  /** Throws every built chunk away and builds it again, after the ruins corner was swapped in. */
+  rebuildChunks = () => {
+    for (const [key, chunk] of [...chunks]) {
+      disposeChunk(chunk);
+      chunks.delete(key);
+      buildChunk(chunk.cx, chunk.cz);
+    }
+  };
 
   function newPropsByType() {
     return {
@@ -2833,6 +2851,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
         Shaders: typeof Shaders !== 'undefined' ? Shaders : null,
         Textures: typeof Textures !== 'undefined' ? Textures : null,
       }, () => { propsLoaded = true; });
+      if (typeof RuinsCorner !== 'undefined') RuinsCorner.load({ THREE });
     } else {
       propsLoaded = true;
     }

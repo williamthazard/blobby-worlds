@@ -4345,6 +4345,7 @@ let firstPersonLightStandIn = null;
 
 Physics.init(renderer.domElement, {
   isStarted: () => Flow.status.phase === 'Playing' && !Flow.status.paused && !isWalking(),
+  getBounds: () => (typeof RuinsCorner !== 'undefined' ? RuinsCorner.bounds() : null),
   onStickTouch: (t, touches) => takeStickTouch(t, touches),
   onShoot: shoot,
   onMelee: () => {
@@ -4723,8 +4724,14 @@ function stepBootWarm(frameSec) {
   try {
     if (w.phase === 'load') {
       if (!w.creatures) w.creatures = makeWarmCreatures();
+      // The ruins corner is swapped in here or never, so its new materials are compiled with the rest.
+      const corner = typeof RuinsCorner !== 'undefined' ? RuinsCorner : null;
+      if (corner && corner.pending()) {
+        corner.trySwap({ scene, landmarks: worldLandmarks, textures: Textures, rebuildChunks });
+      }
       const settled = propsLoaded && chunksIdle && !modelsLoading();
-      if (!settled && w.elapsed < BOOT_LOAD_TIMEOUT_S) return;
+      if ((!settled || (corner && corner.pending())) && w.elapsed < BOOT_LOAD_TIMEOUT_S) return;
+      if (corner) corner.giveUp(`the files were not there after ${BOOT_LOAD_TIMEOUT_S} s`);
       if (!settled) console.error(`Boot warm: models still loading after ${BOOT_LOAD_TIMEOUT_S} s; warming what is built`);
       setupFirstSky();
       w.removeProps = buildWarmProps(P.x, P.y, P.z);
