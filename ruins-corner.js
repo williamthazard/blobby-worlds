@@ -1,6 +1,7 @@
 // The ruins corner's new stone and ground (story 163), at #ruins only.
 // Today's corner is built first; both model files then load behind the title card and are swapped in
 // together, before the shaders are made ready. If they can't be, today's corner simply stays.
+// Their shadows and sky shade were worked out in advance (story 167, Quality profiles F2).
 const RuinsCorner = (() => {
   // #ruins-today is the same spot with today's stones, so AT_RUINS_CORNER can't be used here.
   const active = typeof location !== 'undefined' && location.hash === '#ruins';
@@ -9,6 +10,12 @@ const RuinsCorner = (() => {
   const scenes = {};
   let state = 'off'; // 'off' -> 'loading' -> 'swapped' or 'gone'
   let circles = [];
+  let switchHeight; // F2's switch_height, from the stone file: from here up the sun's shadows are the high set
+  let bodies; // for each place in the square, how much of each set's light reaches a person standing there
+  const SETS = ['moon', 'low', 'high']; // red, green and blue of the stored shadow picture
+  const shown = { value: [1, 0, 0] }; // one uniform for stone and ground: which of the three shows
+  const SUN_READ = 'getDirectionalDirectLightIrradiance( directionalLight, geometry, directLight );';
+  const LIGHTS = '#include <lights_fragment_begin>';
 
   const meshesOf = (root) => {
     const out = [];
@@ -19,7 +26,11 @@ const RuinsCorner = (() => {
   const isWhole = (key, scene) => {
     const meshes = scene ? meshesOf(scene) : [];
     if (!meshes.length) return false;
-    if (key === 'ruins_ground') return !!(meshes[0].material && meshes[0].material.map);
+    // Both stored light pictures: the sky shade (aoMap) and the three shadow sets (emissiveMap).
+    if (!meshes.every((m) => m.material && m.material.aoMap && m.material.emissiveMap)) return false;
+    // The bodies picture comes as the ground's metallicRoughness texture, which the loader puts in roughnessMap.
+    if (key === 'ruins_ground') return !!(meshes[0].material.map && meshes[0].material.roughnessMap);
+    if (!Number.isFinite(scene.userData.light && scene.userData.light.switchHeight)) return false;
     return [scene.userData.solids, scene.userData.clear].every((list) => Array.isArray(list) && list.every(Array.isArray));
   };
 
@@ -48,6 +59,63 @@ const RuinsCorner = (() => {
   const pending = () => state === 'loading';
 
   /**
+   * Multiplies the sun's or moon's light by the shown set of `picture`, read at `uv`, as the GLSL float `name`.
+   * In the directional-light loop only, so lamps light as before.
+   */
+  function dimSun(shader, name, sampler, picture, uv) {
+    const chunk = THREE.ShaderChunk.lights_fragment_begin; // copied, never edited: every shader reads it
+    if (!chunk.includes(SUN_READ) || !shader.fragmentShader.includes(LIGHTS)) throw new Error('Ruins corner: three.js light loop not found');
+    shader.uniforms[sampler] = { value: picture };
+    shader.uniforms.uShownSet = shown;
+    shader.fragmentShader = `uniform sampler2D ${sampler};\nuniform vec3 uShownSet;\n` + shader.fragmentShader.replace(LIGHTS,
+      `float ${name} = dot( texture2D( ${sampler}, ${uv} ).rgb, uShownSet );\n` +
+      chunk.replace(SUN_READ, `${SUN_READ}\n\t\tdirectLight.color *= ${name};`));
+  }
+
+  /**
+   * Makes `mat` take the light stored in the file's material `from`: the sky shade as three.js's own aoMap,
+   * the shown shadow set in the directional-light loop only, so lamps light the stone as before.
+   */
+  function takeLight(mat, from, key) {
+    const sets = from.emissiveMap;
+    mat.aoMap = from.aoMap;
+    mat.emissiveMap = null; // or the shadow picture would glow
+    const before = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (before) before.call(mat, shader, renderer);
+      dimSun(shader, 'storedShadow', 'uStoredShadows', sets, 'vUv2');
+    };
+    mat.customProgramCacheKey = () => key;
+  }
+
+  /**
+   * After the swap, every MeshStandardMaterial under the `player` object takes the sun's or moon's light only as far as
+   * the bodies picture says at its mesh's own place; lamps light it as before. Otherwise does nothing.
+   * Call once, before the shaders are made ready.
+   */
+  function shadeHero(player) {
+    if (state !== 'swapped') return;
+    // A Set: many meshes share one material, and it must be changed only once.
+    const mats = new Set();
+    player.traverse((o) => { if (o.material && o.material.isMeshStandardMaterial) mats.add(o.material); });
+    const corner = `vec2( ${SQUARE.x0.toFixed(1)}, ${SQUARE.z0.toFixed(1)} )`;
+    const size = `vec2( ${(SQUARE.x1 - SQUARE.x0).toFixed(1)}, ${(SQUARE.z1 - SQUARE.z0).toFixed(1)} )`;
+    for (const mat of mats) {
+      const before = mat.onBeforeCompile;
+      const key = mat.customProgramCacheKey(); // read first: three.js's own key is the text of onBeforeCompile
+      mat.onBeforeCompile = (shader, renderer) => {
+        before.call(mat, shader, renderer);
+        // Right after main() opens: the cloth hooks replace some of three.js's #include lines.
+        shader.vertexShader = 'varying vec2 vBodiesUv;\n' + shader.vertexShader.replace('void main() {',
+          `void main() {\n\tvBodiesUv = ( modelMatrix[ 3 ].xz - ${corner} ) / ${size};`);
+        dimSun(shader, 'bodyLight', 'uBodies', bodies, 'vBodiesUv');
+        shader.fragmentShader = 'varying vec2 vBodiesUv;\n' + shader.fragmentShader;
+      };
+      mat.customProgramCacheKey = () => `${key}|ruins_bodies`;
+    }
+  }
+
+  /**
    * Swaps the corner in one go, if both files are there. `world` is { scene, landmarks, textures, rebuildChunks }.
    * Call only before the shaders are made ready: the new materials must be compiled with the rest.
    */
@@ -59,8 +127,12 @@ const RuinsCorner = (() => {
       const mat = Shaders.createTerrainMaterial(world.textures, { lite: true });
       mat.map = mesh.material.map;
       mat.vertexColors = false;
+      bodies = mesh.material.roughnessMap;
+      takeLight(mat, mesh.material, 'ruins_ground_lit');
       mesh.material = mat;
     }
+    // A Set: the loader shares one material between stone meshes, and it must be changed only once.
+    for (const mat of new Set(meshesOf(stone).map((m) => m.material))) takeLight(mat, mat, 'ruins_stone_lit');
     for (const mesh of meshesOf(stone).concat(meshesOf(ground))) {
       mesh.castShadow = false;
       mesh.receiveShadow = false;
@@ -68,9 +140,23 @@ const RuinsCorner = (() => {
     world.landmarks.swapCornerRuins(stone.userData.solids);
     world.scene.add(stone, ground);
     circles = stone.userData.clear;
+    switchHeight = stone.userData.light.switchHeight;
     state = 'swapped';
     world.rebuildChunks();
   }
+
+  /** Which shadow set shows (F2): 'moon', 'low' or 'high', for a light `height` degrees up; `moon` if the moon gives it. */
+  const setFor = (height, moon) => (moon ? 'moon' : height >= switchHeight ? 'high' : 'low');
+
+  /** Shows the set that belongs to the sky `cel` (Env's state); the moon gives the light while the sun is below the horizon. */
+  function followSky(cel) {
+    if (!active) return;
+    const set = setFor(Math.asin(cel.shadowDir.y) * 180 / Math.PI, cel.sunDir.y < 0);
+    for (let i = 0; i < SETS.length; i++) shown.value[i] = +(SETS[i] === set);
+  }
+
+  /** The set that shows now. */
+  const shownSet = () => SETS[shown.value.indexOf(1)];
 
   /** The square he is held inside, or null while today's corner stands. */
   const bounds = () => (state === 'swapped' ? SQUARE : null);
@@ -134,5 +220,5 @@ const RuinsCorner = (() => {
     if (kept.length < index.length) geo.setIndex(kept);
   }
 
-  return { load, pending, trySwap, giveUp, bounds, clears, clearPlants, cutGround };
+  return { load, pending, trySwap, giveUp, shadeHero, setFor, followSky, shownSet, bounds, clears, clearPlants, cutGround };
 })();

@@ -3721,7 +3721,11 @@ function shippedScene(THREE, key) {
   for (const m of file.meshes) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(m.position), 3));
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ name: m.material.name, map: { of: key } }));
+    const material = new THREE.MeshStandardMaterial({ name: m.material.name, map: { of: key } });
+    if (m.material.occlusionTexture) material.aoMap = { of: key, slot: 'sky' };
+    if (m.material.emissiveTexture) material.emissiveMap = { of: key, slot: 'shadows' };
+    if (m.material.pbrMetallicRoughness.metallicRoughnessTexture) material.roughnessMap = { of: key, slot: 'bodies' };
+    const mesh = new THREE.Mesh(geo, material);
     mesh.name = m.name;
     mesh.isMesh = true;
     mesh.castShadow = mesh.receiveShadow = true; // so the game has to switch them off
@@ -3732,9 +3736,10 @@ function shippedScene(THREE, key) {
 
 /**
  * The full game, still on its title, with a fake loader for the corner's files (today's other models fail at once, as without a loader).
- * answer(key) is 'now', 'error', 'broken' or 'hold' (deliver later with h.deliver()).
+ * answer(key) is 'now', 'error', 'broken', 'hold' (deliver later with h.deliver()) or 'no <slot>' (that light picture left out).
+ * switchHeight, if given, replaces the one the files carry.
  */
-function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo = [] } = {}) {
+function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo = [], switchHeight } = {}) {
   const asked = [];
   const held = [];
   const lines = [];
@@ -3745,6 +3750,12 @@ function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo 
     begin: false,
     beforeRun: (sandbox, doc) => {
       THREE = sandbox.THREE;
+      // The stand-in has one class for every material: give the standard one what three.js r128 gives it.
+      THREE.MeshStandardMaterial = class extends THREE.MeshStandardMaterial {
+        constructor(opts) { super(opts); this.isMeshStandardMaterial = true; }
+        onBeforeCompile() {}
+        customProgramCacheKey() { return this.onBeforeCompile.toString(); }
+      };
       const say = (...a) => lines.push(a.map(String).join(' '));
       sandbox.console = { log() {}, warn: say, error: say };
       sandbox.atob = atob;
@@ -3754,6 +3765,8 @@ function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo 
         const send = () => {
           const scene = how === 'broken' ? new THREE.Group() : shippedScene(THREE, key);
           if (scene.userData.clear) scene.userData.clear = [...scene.userData.clear, ...clearToo];
+          if (switchHeight !== undefined) scene.userData.light = { ...scene.userData.light, switchHeight };
+          if (how.startsWith('no ')) scene.traverse((o) => { if (o.isMesh) o.material[how.slice(3)] = null; });
           ok({ scene });
         };
         if (how === 'error') no(new Error('404'));
@@ -3874,7 +3887,7 @@ test('Story 163: at #ruins the boot waits for both files, swaps the whole corner
   const ground = meshes.find((m) => m.name === 'ground');
   assert.equal(ground.material.map.of, 'ruins_ground', 'the file’s picture');
   assert.equal(ground.material.vertexColors, false);
-  assert.equal(ground.material.customProgramCacheKey(), 'terrain_pbr_v2_lite', 'today’s ground material');
+  assert.equal(ground.material.customProgramCacheKey(), 'ruins_ground_lit', 'today’s ground material, with the stored light');
   assert.equal(meshes.find((m) => m.name !== 'ground').material.name, 'RuinsStone', 'the stone keeps the file’s material');
   assert.equal(oldStones(h).length, 0, 'removed, not hidden');
 
@@ -4019,12 +4032,21 @@ test('Story 163: a double-clicked #ruins page reads the .glb.js copies, and noth
 test('Story 163: a model file with damaged contents is turned down before anything is swapped', () => {
   const source = fs.readFileSync(new URL('../ruins-corner.js', import.meta.url), 'utf8');
   const scene = (userData, material) => ({ userData, traverse(see) { see({ isMesh: true, material }); } });
-  const whole = { ruins_stone: scene({ solids: [[50, -6, 1, 2, 1]], clear: [[50, -6, 1]] }, {}), ruins_ground: scene({}, { map: {} }) };
+  const lit = { aoMap: {}, emissiveMap: {} };
+  const light = { switchHeight: 24 };
+  const ground = { map: {}, roughnessMap: {}, ...lit };
+  const whole = { ruins_stone: scene({ solids: [[50, -6, 1, 2, 1]], clear: [[50, -6, 1]], light }, lit), ruins_ground: scene({}, ground) };
   const damaged = {
-    'a solid that is no list': { ruins_stone: scene({ solids: [null], clear: [] }, {}) },
-    'a clear circle that is no list': { ruins_stone: scene({ solids: [], clear: [7] }, {}) },
-    'no list of solids': { ruins_stone: scene({ clear: [] }, {}) },
-    'a ground without its picture': { ruins_ground: scene({}, {}) },
+    'a solid that is no list': { ruins_stone: scene({ solids: [null], clear: [], light }, lit) },
+    'a clear circle that is no list': { ruins_stone: scene({ solids: [], clear: [7], light }, lit) },
+    'no list of solids': { ruins_stone: scene({ clear: [], light }, lit) },
+    'a ground without its picture': { ruins_ground: scene({}, { ...ground, map: null }) },
+    'a stone without its shadows': { ruins_stone: scene({ solids: [], clear: [], light }, { aoMap: {} }) },
+    'a ground without its sky shade': { ruins_ground: scene({}, { ...ground, aoMap: null }) },
+    'a ground without its bodies picture': { ruins_ground: scene({}, { ...ground, roughnessMap: null }) },
+    'a stone without a light description': { ruins_stone: scene({ solids: [], clear: [] }, lit) },
+    'a stone without its switch height': { ruins_stone: scene({ solids: [], clear: [], light: {} }, lit) },
+    'a switch height that is no number': { ruins_stone: scene({ solids: [], clear: [], light: { switchHeight: '24' } }, lit) },
     'nothing at all': { ruins_stone: null },
   };
   for (const [name, files] of Object.entries({ whole: {}, ...damaged })) {
@@ -4045,6 +4067,9 @@ test('Story 163: a missing, broken or late file leaves all of today’s corner, 
     missing: (key) => (key === 'ruins_stone' ? 'now' : 'error'),
     broken: (key) => (key === 'ruins_stone' ? 'broken' : 'now'),
     late: () => 'hold',
+    'stone without its shadows (story 167)': (key) => (key === 'ruins_stone' ? 'no emissiveMap' : 'now'),
+    'ground without its sky shade (story 167)': (key) => (key === 'ruins_ground' ? 'no aoMap' : 'now'),
+    'ground without its bodies picture (story 167)': (key) => (key === 'ruins_ground' ? 'no roughnessMap' : 'now'),
   };
   for (const [name, answer] of Object.entries(cases)) {
     const h = loadCorner({ answer });
@@ -4061,5 +4086,216 @@ test('Story 163: a missing, broken or late file leaves all of today’s corner, 
     assert.equal(lightCount(h), lights, name);
     assert.ok(groundTriangles(h).some((t) => t.every((p) => p[0] > 40 && p[0] < 70 && p[1] > -20 && p[1] < 10)), `${name}: ground cut`);
     assert.ok(walkWest(h) < 30, `${name}: no edge, he walked to ${h.dbg.P.x}`);
+  }
+});
+
+// ---------- Story 167: the corner takes its stored light, one shadow set at a time (Quality profiles F2) ----------
+const SKY_SETS = ['moon', 'moon', 'low', 'low', 'low', 'high', 'high', 'high', 'high']; // at 0 to 8 lit
+const SUN_LINE = 'getDirectionalDirectLightIrradiance( directionalLight, geometry, directLight );';
+
+/** A #ruins game with the corner swapped in, and the uniform its stone reads to pick a shadow set. */
+function litCorner() {
+  const h = loadCorner();
+  h.boot();
+  h.sandbox.THREE.ShaderChunk = { lights_fragment_begin: SUN_LINE };
+  const shader = { uniforms: {}, vertexShader: '', fragmentShader: '#include <lights_fragment_begin>' };
+  newMeshes(h).find((o) => o.material.name === 'RuinsStone').material.onBeforeCompile(shader);
+  h.shownValue = () => Array.from(shader.uniforms.uShownSet.value);
+  h.shown = () => inGame(h, 'RuinsCorner.shownSet()');
+  return h;
+}
+
+/** The one value the uniform should hold while `set` shows: red moon, green low sun, blue high sun. */
+const channelOf = (set) => ['moon', 'low', 'high'].map((s) => +(s === set));
+
+test('Story 167: F2 picks moon, low or high, and the game’s nine sky steps show the sets in that order', () => {
+  const h = litCorner();
+  const setFor = (height, moon) => inGame(h, `RuinsCorner.setFor(${height}, ${moon})`);
+  assert.equal(setFor(23.999, false), 'low');
+  assert.equal(setFor(24, false), 'high');
+  for (const height of [7, 23.999, 24, 54]) assert.equal(setFor(height, true), 'moon', `the moon at ${height}`);
+  const seen = SKY_SETS.map((_, lit) => { h.dbg.setSkyProgress(lit); return h.shown(); });
+  assert.deepEqual(seen, SKY_SETS);
+  const today = loadCorner({ hash: '#ruins-today' });
+  today.boot();
+  today.dbg.setSkyProgress(8);
+  assert.equal(inGame(today, 'RuinsCorner.shownSet()'), 'moon', 'untouched at another address');
+});
+
+test('Story 167: at every sky step the shown set was made for the compass direction of the game’s own light', () => {
+  const made = readGlb(new URL('../assets/sd/ruins_stone.glb', import.meta.url)).extras.light.sets;
+  const h = litCorner();
+  const sun = objects(h).find((o) => o.constructor.name === 'DirectionalLight');
+  for (let lit = 0; lit <= 8; lit++) {
+    h.dbg.setSkyProgress(lit);
+    const [, , compass] = made.find(([name]) => name === h.shown());
+    const light = Math.atan2(sun.position.x - sun.target.position.x, sun.position.z - sun.target.position.z) * 180 / Math.PI;
+    const off = Math.abs(((light - compass) % 360 + 540) % 360 - 180);
+    assert.ok(off <= 15, `${lit} lit: the light stands at ${light}, the ${h.shown()} set was made for ${compass}`);
+  }
+});
+
+test('Story 167: the shadows change in the same call as the sky, also from the sky button', () => {
+  const h = litCorner();
+  for (const lit of [2, 0, 5, 4, 8]) {
+    h.dbg.setSkyProgress(lit);
+    assert.equal(h.shown(), SKY_SETS[lit], `${lit} lit`);
+    assert.deepEqual(h.shownValue(), channelOf(SKY_SETS[lit]), `${lit} lit`);
+  }
+  h.dbg.setSkyProgress(0);
+  h.begin();
+  for (let lit = 1; lit <= 8; lit++) {
+    skyBtn(h).click(); // no frame between the tap and the look
+    assert.equal(skyBtn(h).textContent, `Test sky: ${lit} of 8`);
+    assert.deepEqual(h.shownValue(), channelOf(SKY_SETS[lit]), `tapped to ${lit} lit`);
+  }
+});
+
+/** The two materials after the swap, built by the real vendor/three.min.js and shaders.js (no page needed). */
+function realMaterials() {
+  const read = (name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+  const context = vm.createContext({ location: { hash: '#ruins' }, console });
+  vm.runInContext(read('vendor/three.min.js'), context);
+  vm.runInContext(`${read('shaders.js')}
+    ${read('ruins-corner.js')}
+    const files = {};
+    for (const key of ['ruins_stone', 'ruins_ground']) {
+      const material = new THREE.MeshStandardMaterial({ map: new THREE.Texture(), aoMap: new THREE.Texture(), emissiveMap: new THREE.Texture() });
+      if (key === 'ruins_ground') material.roughnessMap = new THREE.Texture();
+      const scene = new THREE.Group();
+      Object.assign(scene.userData, { solids: [], clear: [], light: { switchHeight: 24 } });
+      scene.add(new THREE.Mesh(new THREE.BufferGeometry(), material));
+      files[key] = { scene, material, sets: material.emissiveMap, sky: material.aoMap };
+    }
+    const Env = { loadGltf: (key, dir, deps, ok) => ok(files[key]) };
+    const bodies = files.ruins_ground.scene.children[0].material.roughnessMap;
+    RuinsCorner.load({});
+    RuinsCorner.trySwap({ scene: new THREE.Scene(), landmarks: { swapCornerRuins() {} }, textures: null, rebuildChunks() {} });
+    var out = {
+      THREE,
+      Shaders,
+      shadeHero: RuinsCorner.shadeHero,
+      stone: { ...files.ruins_stone, material: files.ruins_stone.scene.children[0].material },
+      ground: { ...files.ruins_ground, bodies, material: files.ruins_ground.scene.children[0].material },
+    };`, context);
+  return context.out;
+}
+
+test('Story 167: the stored shadow dims only the sun’s or moon’s light, the sky shade is three.js’s own, and each shader has its own key', () => {
+  const { THREE, stone, ground } = realMaterials();
+  const chunk = THREE.ShaderChunk.lights_fragment_begin;
+  const { physical } = THREE.ShaderLib;
+  for (const [name, { material, sets, sky }] of Object.entries({ stone, ground })) {
+    const shader = { uniforms: {}, vertexShader: physical.vertexShader, fragmentShader: physical.fragmentShader };
+    material.onBeforeCompile(shader);
+    const text = shader.fragmentShader;
+
+    const at = text.indexOf('directLight.color *= storedShadow;');
+    assert.ok(at > 0 && at === text.lastIndexOf('directLight.color *= storedShadow;'), `${name}: multiplied once`);
+    assert.equal(text.split('storedShadow').length, 3, `${name}: declared, used once, nothing else`);
+    const loop = text.slice(text.lastIndexOf('#pragma unroll_loop_start', at), text.indexOf('#pragma unroll_loop_end', at));
+    assert.ok(/i < NUM_DIR_LIGHTS;/.test(loop) && !/NUM_(POINT|SPOT)_LIGHTS/.test(loop), `${name}: inside the directional loop`);
+    assert.ok(loop.indexOf(SUN_LINE) >= 0 && loop.indexOf(SUN_LINE) < loop.indexOf('directLight.color *= storedShadow;'), `${name}: after the light is read`);
+    assert.ok(text.includes(chunk.replace(SUN_LINE, `${SUN_LINE}\n\t\tdirectLight.color *= storedShadow;`)), `${name}: the rest of three.js’s text is as it was`);
+    assert.ok(text.indexOf('float storedShadow = dot( texture2D( uStoredShadows, vUv2 ).rgb, uShownSet );') < at, `${name}: sampled once, before the lights`);
+    assert.ok(text.includes('uniform sampler2D uStoredShadows;') && text.includes('uniform vec3 uShownSet;'), name);
+
+    assert.ok(shader.uniforms.uStoredShadows.value === sets, `${name}: its own three sets`);
+    assert.ok(material.aoMap === sky, `${name}: its own sky shade`);
+    assert.ok(material.emissiveMap === null, `${name}: nothing glows`);
+    assert.equal(!!shader.uniforms.uDetailMap, name === 'ground', `${name}: the terrain shader still runs`);
+    assert.throws(() => material.onBeforeCompile({ uniforms: {}, vertexShader: '', fragmentShader: '' }), /light loop not found/);
+  }
+  assert.equal(stone.material.customProgramCacheKey(), 'ruins_stone_lit');
+  assert.equal(ground.material.customProgramCacheKey(), 'ruins_ground_lit');
+  assert.ok(THREE.ShaderChunk.lights_fragment_begin === chunk, 'three.js’s own chunk is unchanged');
+});
+
+test('Story 167: with another switch height in the files the game changes from the low to the high set there, not at 24°', () => {
+  const h = loadCorner({ switchHeight: 30 });
+  h.boot();
+  const setFor = (height) => inGame(h, `RuinsCorner.setFor(${height}, false)`);
+  assert.equal(setFor(24), 'low');
+  assert.equal(setFor(29.999), 'low');
+  assert.equal(setFor(30), 'high');
+  h.dbg.setSkyProgress(5); // the sun stands 29.3° up
+  assert.equal(inGame(h, 'RuinsCorner.shownSet()'), 'low');
+});
+
+test('Story 167: the hero’s materials take only the sun’s or moon’s light by where they stand, and keep their own hook, key and look', () => {
+  const { THREE, Shaders, shadeHero, stone, ground } = realMaterials();
+  const chunk = THREE.ShaderChunk.lights_fragment_begin;
+  const { physical } = THREE.ShaderLib;
+  const make = () => new THREE.MeshStandardMaterial({ color: 0xf0c248, map: new THREE.Texture(), roughness: 0.3, metalness: 0.8 });
+  const mats = {
+    plain: make(),
+    coat: Shaders.patchClothFlow(make(), { tag: 'coat' }),
+    scarf: Shaders.patchClothFlow(make(), { tag: 'scarf', goldHem: true }),
+  };
+  const glow = new THREE.MeshBasicMaterial();
+  const player = new THREE.Group();
+  for (const material of [...Object.values(mats), mats.plain, glow]) player.add(new THREE.Mesh(new THREE.BufferGeometry(), material));
+
+  const compile = (material) => {
+    const shader = { uniforms: {}, vertexShader: physical.vertexShader, fragmentShader: physical.fragmentShader };
+    material.onBeforeCompile(shader);
+    return shader;
+  };
+  const look = (m) => [m.map, m.normalMap, m.aoMap, m.emissiveMap, m.roughnessMap, m.metalnessMap, m.color.getHex(), m.emissive.getHex(), m.roughness, m.metalness, m.side, m.version];
+  const before = Object.values(mats).map((m) => ({ key: m.customProgramCacheKey(), shader: compile(m), look: look(m) }));
+  assert.equal(new Set(before.map((b) => b.key)).size, 3, 'three different keys to begin with');
+  const glowHook = glow.onBeforeCompile;
+
+  shadeHero(player);
+
+  const keys = [];
+  Object.entries(mats).forEach(([name, material], i) => {
+    const old = before[i];
+    const shader = compile(material);
+    const mine = 'vBodiesUv = ( modelMatrix[ 3 ].xz - vec2( 31.0, -29.0 ) ) / vec2( 48.0, 48.0 );';
+    // apart from the added lines, the text is what the material's own hook made
+    assert.ok(shader.vertexShader === 'varying vec2 vBodiesUv;\n' + old.shader.vertexShader.replace('void main() {', `void main() {\n\t${mine}`), `${name}: the mesh’s own place, right after main() opens`);
+    const patched = chunk.replace(SUN_LINE, `${SUN_LINE}\n\t\tdirectLight.color *= bodyLight;`);
+    assert.ok(shader.fragmentShader === 'varying vec2 vBodiesUv;\nuniform sampler2D uBodies;\nuniform vec3 uShownSet;\n' + old.shader.fragmentShader.replace('#include <lights_fragment_begin>',
+      'float bodyLight = dot( texture2D( uBodies, vBodiesUv ).rgb, uShownSet );\n' + patched), `${name}: only the light loop changed`);
+    const text = shader.fragmentShader;
+    const at = text.indexOf('directLight.color *= bodyLight;');
+    assert.equal(text.split('directLight.color *= bodyLight;').length, 2, `${name}: multiplied once`);
+    const loop = text.slice(text.lastIndexOf('#pragma unroll_loop_start', at), text.indexOf('#pragma unroll_loop_end', at));
+    assert.ok(/i < NUM_DIR_LIGHTS;/.test(loop) && !/NUM_(POINT|SPOT)_LIGHTS/.test(loop), `${name}: inside the directional loop`);
+    assert.ok(loop.indexOf(SUN_LINE) >= 0 && loop.indexOf(SUN_LINE) < loop.indexOf('directLight.color *= bodyLight;'), `${name}: after the light is read`);
+    assert.ok(shader.uniforms.uBodies.value === ground.bodies, `${name}: the ground file’s bodies picture`);
+    for (const uniform in old.shader.uniforms) assert.ok(uniform in shader.uniforms, `${name}: ${uniform} of its own hook`);
+    assert.ok(shader.uniforms.uShownSet === compile(stone.material).uniforms.uShownSet, `${name}: the set the stone shows`);
+    assert.deepEqual(look(material), old.look, `${name}: its look`);
+    const key = material.customProgramCacheKey();
+    assert.ok(key.startsWith(old.key) && key !== old.key, `${name}: the old key and more`);
+    keys.push(key);
+  });
+  assert.equal(new Set(keys).size, 3, 'materials with different keys still have different keys');
+  assert.ok(!keys.includes('ruins_stone_lit') && !keys.includes('ruins_ground_lit'));
+  assert.ok(glow.onBeforeCompile === glowHook, 'a material that takes no light is left alone');
+  assert.ok(THREE.ShaderChunk.lights_fragment_begin === chunk, 'three.js’s own chunk is unchanged');
+});
+
+test('Story 167: at #ruins every standard material of the hero is shaded once before the first compile, and none anywhere else', () => {
+  const cases = [['#ruins', () => 'now', true], ['#ruins-today', () => 'now', false], ['', () => 'now', false],
+    ['#ruins', (key) => (key === 'ruins_ground' ? 'error' : 'now'), false],
+    // his own model comes after the wait: all of him stays sunlit, not only its half
+    ['#ruins', () => 'now', false, true]];
+  for (const [hash, answer, shaded, lateModel] of cases) {
+    const h = loadCorner({ hash, answer });
+    if (lateModel) inGame(h, "Object.defineProperties(player.userData.glbRig, { ready: { get: () => false, set() {} }, failed: { get: () => false } })");
+    const mats = Array.from(inGame(h, `(() => { const s = new Set(); player.traverse((o) => { if (o.material && o.material.isMeshStandardMaterial) s.add(o.material); }); return [...s]; })()`));
+    const times = () => mats.map((m) => String(m.customProgramCacheKey()).split('ruins_bodies').length - 1);
+    let atCompile = null;
+    h.dbg.renderer.compile = () => { atCompile ||= times(); };
+    h.boot();
+    assert.ok(mats.length > 10, `${hash}: the hero has ${mats.length} standard materials`);
+    assert.ok(atCompile, `${hash}: something was compiled`);
+    const want = mats.map(() => +shaded);
+    assert.deepEqual(atCompile, want, `${hash}: at the first compile`);
+    assert.deepEqual(times(), want, `${hash}: after the boot`);
+    if (lateModel) assert.ok(inGame(h, 'RuinsCorner.bounds()'), 'the corner itself was swapped in');
   }
 });

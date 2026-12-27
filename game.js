@@ -4732,6 +4732,10 @@ function stepBootWarm(frameSec) {
       const settled = propsLoaded && chunksIdle && !modelsLoading();
       if ((!settled || (corner && corner.pending())) && w.elapsed < BOOT_LOAD_TIMEOUT_S) return;
       if (corner) corner.giveUp(`the files were not there after ${BOOT_LOAD_TIMEOUT_S} s`);
+      // Now, so his changed materials are compiled with the rest. If his model is still on its way he stays sunlit:
+      // only his hat, cloak and staff would darken.
+      const hisRig = player.userData.glbRig;
+      if (corner && (!hisRig || hisRig.ready || hisRig.failed)) corner.shadeHero(player);
       if (!settled) console.error(`Boot warm: models still loading after ${BOOT_LOAD_TIMEOUT_S} s; warming what is built`);
       setupFirstSky();
       w.removeProps = buildWarmProps(P.x, P.y, P.z);

@@ -2750,6 +2750,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     } else if (cel.sunDir) {
       _shadowLightDir.copy(_sunDir);
     }
+    // The corner's stored shadows change in the same call as the light.
+    if (typeof RuinsCorner !== 'undefined') RuinsCorner.followSky(cel);
     if (typeof cel.dayProgress === 'number') {
       skyProgress = cel.dayProgress < 0 ? 0 : (cel.dayProgress > 1 ? 1 : cel.dayProgress);
     }

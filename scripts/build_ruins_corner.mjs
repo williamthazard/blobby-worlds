@@ -1,10 +1,12 @@
-// Builds the ruins corner's models (story 163): node scripts/build_ruins_corner.mjs [output folder]
+// Builds the ruins corner's models (stories 163, 167): node scripts/build_ruins_corner.mjs [output folder]
 // Writes ruins_stone.glb and ruins_ground.glb, each with the .glb.js copy a double-clicked page needs.
 // Places and heights come from the game's own code, so the ground can't drift away from heightAt.
+// Needs cwebp and dwebp (brew install webp) and clang++, which runs bake_ruins_light.cpp for the shadows.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +14,11 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = process.argv[2] || path.join(ROOT, 'assets/sd');
 const SQUARE = { x0: 31, x1: 79, z0: -29, z1: 19 };
+// the shadow sets, in the order of the picture's red, green and blue: [name, height, compass toward the light] (degrees)
+const LIGHT_SETS = [['moon', 49, -127], ['low', 14, 62], ['high', 47, 58]];
+// the design's switch_height (Quality profiles F2): from this height up the high-sun set shows
+const SWITCH_HEIGHT = 24;
+const BODIES = 256; // pixels each way of the hero's light picture, as bake_ruins_light.cpp writes it
 
 // ---------- the game's own ground ----------
 const game = { console, Math, performance, __WORLD_MATH_ONLY__: true, location: { hash: '' } };
@@ -35,14 +42,14 @@ class Shape {
 }
 
 // ---------- glTF ----------
-/** Packs shapes, a picture per material and the scene's extras into one .glb and its .glb.js copy. */
-function writeGlb(key, shapes, materials, extras) {
-  const views = []; const accessors = []; const chunks = []; let size = 0;
+/** Packs shapes' places into glTF nodes, meshes and buffers; writeGlb adds the materials. */
+function geometry(shapes) {
+  const views = []; const accessors = []; const chunks = []; const data = []; let size = 0;
   const view = (buf, extra = {}) => {
     const pad = (4 - (size % 4)) % 4;
     if (pad) { chunks.push(Buffer.alloc(pad)); size += pad; }
     views.push({ buffer: 0, byteOffset: size, byteLength: buf.length, ...extra });
-    chunks.push(buf); size += buf.length;
+    chunks.push(buf); data.push(buf); size += buf.length;
     return views.length - 1;
   };
   // every attribute gets its own view with a stride of 4 or 8 bytes, as WebGL likes it
@@ -76,28 +83,50 @@ function writeGlb(key, shapes, materials, extras) {
     const idx = Buffer.alloc(s.i.length * 2);
     s.i.forEach((x, k) => idx.writeUInt16LE(x, k * 2));
     accessors.push({ bufferView: view(idx, { target: 34963 }), componentType: 5123, count: s.i.length, type: 'SCALAR' });
-    meshes.push({ name: s.name, extras: { parts: s.parts }, primitives: [{ attributes, indices: accessors.length - 1, material: materials.findIndex((m) => m.name === s.material) }] });
+    meshes.push({ name: s.name, extras: { parts: s.parts }, primitives: [{ attributes, indices: accessors.length - 1, material: 0 }] });
     nodes.push({ name: s.name, mesh: meshes.length - 1, translation: mid, scale: [half, half, half] });
     console.log(`${s.name}: ${s.i.length / 3} triangles, ${s.v.length} vertices, ${s.parts.length} parts`);
   }
-  const images = []; const textures = [];
+  return { nodes, meshes, accessors, views, view, chunks, data };
+}
+
+/** Packs geometry, the file's one material with its pictures and the scene's extras into a .glb and its .glb.js copy. */
+function writeGlb(key, { nodes, meshes, accessors, views, view, chunks }, materials, extras) {
+  const images = []; const textures = []; const samplers = [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }];
   const texture = (webp, name) => {
     images.push({ name, mimeType: 'image/webp', bufferView: view(webp) });
     textures.push({ sampler: 0, extensions: { EXT_texture_webp: { source: images.length - 1 } } });
+    return { index: textures.length - 1 };
+  };
+  // the light pictures stay inside their edges; GLTFLoader loads only pictures a material names
+  const lightTexture = (png, name) => {
+    images.push({ name, mimeType: 'image/png', bufferView: view(png) });
+    textures.push({ sampler: 1, source: images.length - 1 });
     return { index: textures.length - 1 };
   };
   const json = {
     asset: { version: '2.0', generator: 'Blobby Worlds build_ruins_corner.mjs' },
     extensionsUsed: ['KHR_mesh_quantization', 'EXT_texture_webp'], extensionsRequired: ['KHR_mesh_quantization', 'EXT_texture_webp'],
     scene: 0, scenes: [{ name: key, nodes: nodes.map((_, k) => k), extras }], nodes, meshes, accessors,
-    materials: materials.map((m) => ({
-      name: m.name,
-      pbrMetallicRoughness: { baseColorFactor: [...m.color, 1], baseColorTexture: texture(m.picture, `${m.name} colour`), metallicFactor: 0, roughnessFactor: m.roughness },
-      ...(m.relief ? { normalTexture: texture(m.relief, `${m.name} relief`) } : {}),
-    })),
-    samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }], textures, images, bufferViews: views,
+    materials: materials.map((m) => {
+      samplers[1] = { magFilter: 9729, minFilter: m.lightFilter, wrapS: 33071, wrapT: 33071 };
+      return {
+        name: m.name,
+        pbrMetallicRoughness: {
+          baseColorFactor: [...m.color, 1], baseColorTexture: texture(m.picture, `${m.name} colour`), metallicFactor: 0, roughnessFactor: m.roughness,
+          // the hero's light, in a slot this material never shows: the game takes the picture out
+          ...(m.bodies ? { metallicRoughnessTexture: lightTexture(m.bodies, `${m.name} bodies`) } : {}),
+        },
+        ...(m.relief ? { normalTexture: texture(m.relief, `${m.name} relief`) } : {}),
+        // no emissiveFactor, so nothing glows: the game moves this picture to its own uniform
+        emissiveTexture: lightTexture(m.shadows, `${m.name} shadows`),
+        occlusionTexture: { ...lightTexture(m.sky, `${m.name} sky`), ...(m.skyUv ? { texCoord: m.skyUv } : {}) },
+      };
+    }),
+    samplers, textures, images, bufferViews: views,
   };
-  const bin = Buffer.concat([...chunks, Buffer.alloc((4 - (size % 4)) % 4)]);
+  const packed = Buffer.concat(chunks);
+  const bin = Buffer.concat([packed, Buffer.alloc((4 - (packed.length % 4)) % 4)]);
   json.buffers = [{ byteLength: bin.length }];
   extras.contentHash = createHash('sha256').update(bin).digest('hex'); // ties what was measured to exactly these stones and pictures
   let head = Buffer.from(JSON.stringify(json));
@@ -681,7 +710,7 @@ function packCharts(shapes) {
       for (const { q } of v) { b[0] = Math.min(b[0], q[0]); b[1] = Math.min(b[1], q[1]); b[2] = Math.max(b[2], q[0]); b[3] = Math.max(b[3], q[1]); }
     }
   }
-  const gap = 2 / 1024;
+  const gap = 4 / 1024; // 2 pixels at 512, so the halved sky shade doesn't bleed either
   const order = [...boxes.values()].sort((a, b) => (b[3] - b[1]) - (a[3] - a[1]));
   const fits = (scale) => {
     let x = gap; let y = gap; let row = 0;
@@ -700,7 +729,8 @@ function packCharts(shapes) {
   for (const s of shapes) {
     for (const { chart, v } of s.raw) {
       const b = boxes.get(chart);
-      s.tri(...v.map((w) => ({ p: w.p, n: w.n, uv: w.uv, uv2: [b[4] + (w.q[0] - b[0]) * lo, b[5] + (w.q[1] - b[1]) * lo], c: w.c })));
+      for (const w of v) w.uv2 = [b[4] + (w.q[0] - b[0]) * lo, b[5] + (w.q[1] - b[1]) * lo]; // the light program reads it too
+      s.tri(...v.map((w) => ({ p: w.p, n: w.n, uv: w.uv, uv2: w.uv2, c: w.c })));
     }
   }
 }
@@ -899,6 +929,106 @@ function paintGround() {
   return webp(rgb, PIC, PIC, 70);
 }
 
-writeGlb('ruins_stone', shapes, [{ name: 'RuinsStone', color: WHITE, roughness: 0.9, picture, relief: webp(relief, PIC, PIC, 70) }],
-  { solids, clear, average: measured.map(Math.round) });
-writeGlb('ruins_ground', [ground], [{ name: 'RuinsGround', color: WHITE, roughness: 0.86, picture: paintGround() }], {});
+
+// ---------- the light: shadows and sky shade, worked out by bake_ruins_light.cpp ----------
+/** Raw pixels (1 channel grey, or 3 RGB) to a PNG, with whichever row filter packs smallest. */
+function png(pixels, size, channels) {
+  const chunk = (type, body) => {
+    const out = Buffer.alloc(body.length + 12);
+    out.writeUInt32BE(body.length, 0); out.write(type, 4); body.copy(out, 8);
+    out.writeUInt32BE(zlib.crc32(out.subarray(4, body.length + 8)), body.length + 8);
+    return out;
+  };
+  const row = size * channels;
+  // none, left, up, average, Paeth
+  const guess = [() => 0, (a) => a, (a, b) => b, (a, b) => (a + b) >> 1,
+    (a, b, c) => { const [pa, pb, pc] = [Math.abs(b - c), Math.abs(a - c), Math.abs(a + b - 2 * c)]; return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }];
+  const filtered = guess.map((g) => {
+    const out = Buffer.alloc((row + 1) * size);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < row; x++) {
+        const k = y * row + x;
+        const a = x < channels ? 0 : pixels[k - channels]; const b = y ? pixels[k - row] : 0; const c = x < channels || !y ? 0 : pixels[k - row - channels];
+        out[y * (row + 1) + 1 + x] = pixels[k] - g(a, b, c);
+      }
+    }
+    return out;
+  });
+  filtered.forEach((f, k) => { for (let y = 0; y < size; y++) f[y * (row + 1)] = k; });
+  // and the usual mix: each row takes the filter with the smallest sum
+  const cost = (f, y) => f.subarray(y * (row + 1) + 1, (y + 1) * (row + 1)).reduce((s, v) => s + (v < 128 ? v : 256 - v), 0);
+  const mixed = Buffer.concat(Array.from({ length: size }, (_, y) => filtered.reduce((best, f) => (cost(f, y) < cost(best, y) ? f : best)).subarray(y * (row + 1), (y + 1) * (row + 1))));
+  const packed = [...filtered, mixed].map((f) => zlib.deflateSync(f, { level: 9 })).reduce((best, b) => (b.length < best.length ? b : best));
+  const head = Buffer.alloc(13); head.writeUInt32BE(size, 0); head.writeUInt32BE(size, 4); head[8] = 8; head[9] = channels === 3 ? 2 : 0;
+  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', packed), chunk('IEND', Buffer.alloc(0))]);
+}
+
+const step = (v) => Math.round(Math.round(v * 31 / 255) * 255 / 31); // 32 steps pack far smaller and look the same
+
+/** The land outside throws no shade in, so all the ground's light fades out over the square's last 3 m. */
+function fade(raw, size) {
+  for (let k = 0; k < raw.length; k++) {
+    const i = k % size; const j = Math.floor(k / size) % size;
+    const inside = Math.min(i + 0.5, size - i - 0.5, j + 0.5, size - j - 0.5) / size * 48;
+    raw[k] = Math.round(255 - (255 - raw[k]) * smooth(0, 3, inside));
+  }
+}
+
+/** The first three planes of `raw` as the red, green and blue of one picture. */
+function sets(raw, size) {
+  const rgb = Buffer.alloc(size * size * 3);
+  for (let k = 0; k < rgb.length; k++) rgb[k] = step(raw[(k % 3) * size * size + Math.floor(k / 3)]);
+  return png(rgb, size, 3);
+}
+
+/** Runs the light program over both surfaces: { stone, ground }, each { shadows, sky } as PNGs, the ground with `bodies` too. */
+function bakeLight() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruins-'));
+  const program = path.join(dir, 'bake');
+  execFileSync('clang++', ['-O3', '-std=c++17', path.join(ROOT, 'scripts/bake_ruins_light.cpp'), '-o', program], { stdio: 'inherit', timeout: 60000 });
+  const write = (name, corners) => fs.writeFileSync(path.join(dir, name), Buffer.from(new Float32Array(corners.flat()).buffer));
+  write('stone.f32', shapes.flatMap((s) => s.raw.flatMap(({ chart, v }) => v.map((w) => [...w.p, ...w.n, ...w.uv2, chart]))));
+  const [, from, count] = ground.parts.find(([name]) => name === 'ground'); // the skirt has no place of its own
+  write('ground.f32', ground.i.slice(from, from + count).map((i) => { const w = ground.v[i]; return [...w.p, ...w.n, ...w.uv, 0]; }));
+  write('solids.f32', solids.filter((s) => s[4]).map((s) => s.slice(0, 4)));
+  execFileSync(program, [...['stone.f32', 'ground.f32', 'solids.f32'].map((name) => path.join(dir, name)), dir, ...LIGHT_SETS.map(([, height, compass]) => `${height},${compass}`)],
+    { stdio: 'inherit', timeout: 180000 });
+  const planes = (name, count, size) => {
+    const raw = fs.readFileSync(path.join(dir, name));
+    if (raw.length !== count * size * size) throw new Error(`${name}: ${raw.length} bytes, not ${count} pictures of ${size}; the sizes here and in bake_ruins_light.cpp differ`);
+    return raw;
+  };
+  const pictures = (surface) => {
+    const raw = planes(`${surface}.raw`, 4, PIC);
+    if (surface === 'ground') fade(raw, PIC);
+    const half = PIC / 2; const sky = Buffer.alloc(half * half); const full = raw.subarray(3 * PIC * PIC);
+    for (let k = 0; k < sky.length; k++) {
+      const a = Math.floor(k / half) * 2 * PIC + (k % half) * 2;
+      sky[k] = step((full[a] + full[a + 1] + full[a + PIC] + full[a + PIC + 1]) / 4);
+    }
+    return { shadows: sets(raw, PIC), sky: png(sky, half, 1) };
+  };
+  const light = { stone: pictures('stone'), ground: pictures('ground') };
+  const bodies = planes('bodies.raw', 3, BODIES);
+  fade(bodies, BODIES);
+  light.ground.bodies = sets(bodies, BODIES);
+  fs.rmSync(dir, { recursive: true });
+  for (const [surface, p] of Object.entries(light)) console.log(`${surface} light: shadows ${p.shadows.length} bytes, sky ${p.sky.length} bytes`);
+  console.log(`bodies light: ${light.ground.bodies.length} bytes`);
+  return light;
+}
+
+const stoneGeometry = geometry(shapes);
+const groundGeometry = geometry([ground]);
+// the light belongs to one shape: a rebuilt stone with old shadows fails a test
+const shapeHash = createHash('sha256');
+for (const { nodes, accessors, data } of [stoneGeometry, groundGeometry]) {
+  shapeHash.update(JSON.stringify(nodes));
+  for (const a of accessors) shapeHash.update(data[a.bufferView]);
+}
+const light = { sets: LIGHT_SETS, switchHeight: SWITCH_HEIGHT, shape: shapeHash.digest('hex') };
+const baked = bakeLight();
+// the stone's light pictures take no mipmaps, which would mix neighbouring pieces
+writeGlb('ruins_stone', stoneGeometry, [{ name: 'RuinsStone', color: WHITE, roughness: 0.9, picture, relief: webp(relief, PIC, PIC, 70), ...baked.stone, lightFilter: 9729, skyUv: 1 }],
+  { solids, clear, average: measured.map(Math.round), light });
+writeGlb('ruins_ground', groundGeometry, [{ name: 'RuinsGround', color: WHITE, roughness: 0.86, picture: paintGround(), ...baked.ground, lightFilter: 9987 }], { light });
