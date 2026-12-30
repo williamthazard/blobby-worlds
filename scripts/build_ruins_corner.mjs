@@ -1,5 +1,6 @@
-// Builds the ruins corner's models (stories 163, 167): node scripts/build_ruins_corner.mjs [output folder]
+// Builds the ruins corner's models (stories 163, 164, 167): node scripts/build_ruins_corner.mjs [output folder]
 // Writes ruins_stone.glb and ruins_ground.glb, each with the .glb.js copy a double-clicked page needs.
+// ruins_plants.glb (the oak) is a finished model and isn't built here; only where the plants stand is.
 // Places and heights come from the game's own code, so the ground can't drift away from heightAt.
 // Needs cwebp and dwebp (brew install webp) and clang++, which runs bake_ruins_light.cpp for the shadows.
 import fs from 'node:fs';
@@ -19,6 +20,17 @@ const LIGHT_SETS = [['moon', 49, -127], ['low', 14, 62], ['high', 47, 58]];
 // the design's switch_height (Quality profiles F2): from this height up the high-sun set shows
 const SWITCH_HEIGHT = 24;
 const BODIES = 256; // pixels each way of the hero's light picture, as bake_ruins_light.cpp writes it
+// ---------- the plants (story 164), written into the ground file for the game; story 168 shades from the same oaks ----------
+const FOG_HIDE_PX = 6; // the game leaves undrawn what lies beyond the fog and would be under this many pixels tall
+// [x, z, size, turn]: the three western oaks stand 5 m east of today's trees, so their shade falls in the square
+const OAKS = [[74.5, 7.1, 0.75, 1.52], [39.8, 14.1, 1.01, 1.32], [74.4, -22.1, 0.75, 3.2], [38, -20, 1, 3.42], [50, 17, 0.85, 4.79], [39, 3.5, 0.9, 0]];
+// berry bushes, [x, z, size, turn], one list is one drawn group; the last three are beyond the opening picture
+const BUSHES = [[60.6, -0.9, 1.04, 1.67], [52.4, -12.5, 1.29, 6.07], [51, -14.8, 0.98, 0.46], [52, 0.4, 1.18, 4.05], [61.5, 8, 1.19, 4.37],
+  [72.5, -5, 1.14, 3.4], [62.5, -16.5, 1.28, 5.96], [52.5, -18.5, 1.3, 6.21], [44, 17.6, 1.2, 4.48]].map((bush) => [bush]);
+// flower patches, [x, z, radius, colour]; the first yellow one is 10 cm north of the story's place, out of a column's clear circle,
+// and the second red one 50 cm north, so that its flowers stay 1 m from the walk
+const PATCHES = [[60.3, -4, 1.3, 0xffd21e], [45.5, -11.5, 2, 0xffd21e], [57.4, -3.6, 1.1, 0xff4f6a], [47.5, 8.5, 1.6, 0xff4f6a],
+  [55.3, -12.9, 1.2, 0xffffff], [63.5, 7.6, 1.6, 0xffffff], [59.6, -13.2, 1.4, 0x9a5cff], [51.5, 2.2, 1.7, 0x9a5cff], [62, 0.5, 1.5, 0x3f8cff]];
 
 // ---------- the game's own ground ----------
 const game = { console, Math, performance, __WORLD_MATH_ONLY__: true, location: { hash: '' } };
@@ -227,7 +239,7 @@ const world = (f, p) => add(f.o, add(mul(f.x, p[0]), add(mul(f.y, p[1]), mul(f.z
 /**
  * A stone with six faces and wide soft bevels. corners[i] are world places, bit 0 of i = x side, bit 1 = y, bit 2 = z.
  * Faces 0..5 are -x +x -y +y -z +z. A face not in `show` is a joint: only its dark rim is drawn.
- * opt: { b: bevel, show: [faces], tint, pic(face, p, u, v) -> [u,v] of the stone picture or null }
+ * opt: { b: bevel or (corner) => bevel, show: [faces], tint, paint(colour, place, normal), pic(face, p, u, v) -> [u,v] of the stone picture or null }
  */
 function hex(shape, corners, opt = {}) {
   const { b = 0.045, show = [0, 1, 3, 4, 5] } = opt;
@@ -250,7 +262,7 @@ function hex(shape, corners, opt = {}) {
   });
   const point = (i, a) => {
     let p = corners[i];
-    for (let k2 = 0; k2 < 3; k2++) if (k2 !== a) p = add(p, mul(norm(sub(corners[i ^ (1 << k2)], corners[i])), Math.min(b, Math.hypot(...sub(corners[i ^ (1 << k2)], corners[i])) / 3)));
+    for (let k2 = 0; k2 < 3; k2++) if (k2 !== a) p = add(p, mul(norm(sub(corners[i ^ (1 << k2)], corners[i])), Math.min(typeof b === 'function' ? b(i) : b, Math.hypot(...sub(corners[i ^ (1 << k2)], corners[i])) / 3)));
     return p;
   };
   const shown = (f) => show.includes(f);
@@ -261,7 +273,8 @@ function hex(shape, corners, opt = {}) {
     const uv = (opt.pic && opt.pic(onto, p)) || [(F.off[0] + u * F.scale) / PIC, (F.off[1] + v * F.scale) / PIC];
     const joint = !shown(f);
     const upper = !joint && (i & 2) && a !== 1 ? 1.09 : 1;
-    return { p, n: faces[f].n, uv, q: [dot(p, F.right), -dot(p, F.top)], c: colour(p, faces[f].n, own, joint ? 0.5 : upper) };
+    const c = colour(p, faces[f].n, own, joint ? 0.5 : upper);
+    return { p, n: faces[f].n, uv, q: [dot(p, F.right), -dot(p, F.top)], c: opt.paint ? opt.paint(c, p, faces[f].n) : c };
   };
   const quad = (list, onto) => {
     const v = list.map(([i, a]) => vert(i, a, onto));
@@ -700,6 +713,117 @@ for (const side of [-0.33, 0.33]) {
   solids.push([x, z, 0.4, drawnTop(fallen, x, z, 0.3), 1]);
 }
 
+// ---------- the edge (story 164): a broken line of old half-sunk stones just outside the square ----------
+// Not in `shapes`: these stones cast no stored shadow and all read one fully lit spot of the light picture.
+const EDGE_SIDES = ['north', 'east', 'south', 'west'];
+const EDGE_OUT = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // away from the square, a side
+const edgeStones = EDGE_SIDES.map((side) => stoneShape(`stone_edge_${side}`));
+const edgeBushes = EDGE_SIDES.map(() => []);
+const edgeFlowers = EDGE_SIDES.map(() => []);
+const FLOWER_COLOURS = [0xffffff, 0xffd21e, 0x3f8cff, 0x9a5cff, 0xff4f6a];
+/** The place `t` metres along a side (clockwise from the north-west corner) and `out` metres outside it. */
+const edgeAt = (side, t, out) => [[SQUARE.x0 + t, SQUARE.z0 - out], [SQUARE.x1 + out, SQUARE.z0 + t], [SQUARE.x1 - t, SQUARE.z1 + out], [SQUARE.x0 - out, SQUARE.z1 - t]][side];
+/**
+ * A worn squared block (the ruins' own hex), named once for all its pieces. A piece: a, b = half length and half
+ * width; high, foot = its top and its underside over the ground; gap = its nearest corner's distance outside the
+ * square; turn, tip, roll in radians; end = which end (-1, 1) is broken: slant = how far that end's top breaks
+ * back, bite = one of its top corners is knocked off.
+ */
+function edgeStone(side, name, ...pieces) {
+  const shape = edgeStones[side];
+  shape.named(name, () => pieces.forEach(({ t, gap, a, b, high, foot, turn = 0, tip = 0, roll = 0, end = 1, slant = 0, bite = false }) => {
+    const bitten = rnd() < 0.5 ? 0 : 1;
+    const local = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => {
+      const [sx, up, sz] = [i & 1 ? 1 : -1, i & 2, i >> 2];
+      const p = [sx * a + between(-0.045, 0.045), up ? high + between(-0.04, 0.03) : foot, (sz ? b : -b) + between(-0.035, 0.035)];
+      if (up && sx === end && slant) { p[0] -= end * Math.min(a * 0.7, slant * (sz === bitten ? 1.3 : 0.7)); p[1] -= between(0.03, 0.12); }
+      if (up && sx === end && sz === bitten && bite) { p[0] -= end * between(0.08, 0.18); p[1] -= between(0.13, 0.22); p[2] *= 0.75; }
+      return p;
+    });
+    // tipped and rolled, then turned along its side
+    const turned = frame([0, 0, 0], (side % 2 ? Math.PI / 2 : 0) + turn);
+    const places = local.map(([x, y, z]) => {
+      const [y1, z1] = [y * Math.cos(tip) - z * Math.sin(tip), y * Math.sin(tip) + z * Math.cos(tip)];
+      return world(turned, [x * Math.cos(roll) - y1 * Math.sin(roll), x * Math.sin(roll) + y1 * Math.cos(roll), z1]);
+    });
+    // moved out until its nearest corner is `gap` outside, and up or down until its top is `high`
+    const [ox, oz] = EDGE_OUT[side]; const [bx, bz] = edgeAt(side, t, 0);
+    const push = gap - Math.min(...places.map((p) => p[0] * ox + p[2] * oz));
+    const [cx, cz] = [bx + ox * push, bz + oz * push];
+    const lift = heightAt(cx, cz) + high - Math.max(...places.map((p) => p[1]));
+    const bevels = places.map(() => between(0.04, 0.07));
+    // older and greyer than the standing ruins, so they stand out of the bright grass
+    const own = tint().map((c, k) => c * [0.76, 0.77, 0.8][k]);
+    hex(shape, places.map((p) => [p[0] + cx, p[1] + lift, p[2] + cz]), { b: (i) => bevels[i], tint: own, paint: mossed });
+  }));
+}
+/** The edge stones' thicker moss: over the tops, and in patches down the sides. */
+function mossed(c, p, n) {
+  const moss = smooth(0.42, 0.6, noise(p[0] * 1.9 + p[1] * 2, p[2] * 1.9, 201)) * (n[1] > 0.6 ? 1 : 0.7);
+  return c.map((x, k) => x * lerp(1, [0.36, 0.66, 0.24][k], moss));
+}
+{
+  seed = 5000; // its own row of numbers, so the edge never moves another stone
+  const trail = vm.runInContext('Regions.getTrailWeight', game);
+  const onPath = (side, t, out) => trail(...edgeAt(side, t, out)) > 0.1;
+  const count = [0, 0, 0, 0];
+  let laid = 0;
+  const stone = (side, at) => edgeStone(side, `edge ${EDGE_SIDES[side]} ${++count[side]}`, at);
+  // round all four sides in one go, so no gap grows at a corner: stretches of 2 to 5 m, gaps of 1.5 to 4 m
+  for (let s = between(0, 1.5), k = 0; s < 191; k++) {
+    const end = Math.min(191.5, s + between(2, 5));
+    const hex = FLOWER_COLOURS[rnd() * FLOWER_COLOURS.length | 0];
+    const bushy = k % 3 === 1;
+    for (let t = s; t < end - 0.3;) {
+      const side = Math.floor(t / 48); const along = t - side * 48;
+      if (bushy) {
+        const size = between(0.75, 1.15); const [x, z] = edgeAt(side, along + 0.5 * size, between(0.9, 1.5));
+        if (trail(x, z) <= 0.1) edgeBushes[side].push([x, z, size, between(0, 6.28)].map((v) => +v.toFixed(2)));
+        t += size * between(1.1, 1.5);
+        continue;
+      }
+      const long = between(0.7, 1.55); const mid = along + long / 2;
+      const fallen = rnd() < 0.2; // toppled, in front of its neighbours or behind them
+      // a stone that would reach the path is left out: the blocks lie there
+      if (![-long / 2, 0, long / 2].some((d) => onPath(side, mid + d, 0.9))) {
+        const doubled = ++laid % 4 === 2; // every fourth carries a second, smaller one, turned a little
+        const at = { t: mid, gap: between(0.55, 0.85), a: long / 2, b: between(0.27, 0.36), high: doubled ? between(0.6, 0.66) : between(0.62, 0.75),
+          foot: -between(0.11, 0.24), turn: between(-0.3, 0.3), tip: between(-0.08, 0.08), roll: between(-0.08, 0.08),
+          end: rnd() < 0.5 ? -1 : 1, slant: rnd() < 0.14 ? between(0.2, 0.34) : 0, bite: rnd() < 0.22 };
+        stone(side, at);
+        if (doubled) {
+          stone(side, { t: mid + between(-0.15, 0.15) * long, gap: at.gap + between(0.02, 0.14), a: at.a * between(0.55, 0.75), b: at.b * between(0.7, 0.85),
+            high: at.high + between(0.26, 0.34), foot: at.high - 0.09, turn: at.turn + between(0.2, 0.45) * (rnd() < 0.5 ? -1 : 1), roll: between(-0.05, 0.05),
+            end: -at.end, bite: rnd() < 0.5 });
+        }
+        if (fallen) {
+          const front = rnd() < 0.3;
+          stone(side, { t: mid + between(-0.4, 0.4), gap: front ? 0.45 : between(1.45, 1.9), a: between(0.28, 0.48), b: between(0.19, 0.26),
+            high: between(0.45, 0.58), foot: -between(0.15, 0.24), turn: between(-1.5, 1.5), tip: between(-0.3, 0.3), roll: between(0.25, 0.5) * (rnd() < 0.5 ? -1 : 1),
+            end: rnd() < 0.5 ? -1 : 1, bite: rnd() < 0.5 });
+        }
+      }
+      t += long + between(-0.04, 0.16);
+    }
+    // flowers in small groups at the stones' feet and between the bushes: [x, z, size, turn, colour]
+    for (let g = bushy || rnd() < 0.45 ? 2 : 1; g > 0; g--) {
+      const t = between(s, end); const out = rnd() < 0.75 ? between(0.3, 0.55) : between(1.3, 1.8);
+      for (let i = 3 + (rnd() * 3 | 0); i > 0; i--) {
+        const at = (t + between(-0.4, 0.4) + 192) % 192; const side = Math.floor(at / 48);
+        const [x, z] = edgeAt(side, at - side * 48, out + between(-0.2, 0.2));
+        if (trail(x, z) <= 0.1) edgeFlowers[side].push([+x.toFixed(2), +z.toFixed(2), +between(3.6, 5.2).toFixed(2), +between(0, 6.28).toFixed(2), hex]);
+      }
+    }
+    s = end + between(1.5, 4);
+  }
+  // across the path where it leaves in the west: a fallen lintel, cracked in two, and a smaller block leaning on its end (z -6.5 to -1.5)
+  const west = (z) => SQUARE.z1 - z; // metres along the west side
+  edgeStone(3, 'edge block 1', { t: west(-5.5), gap: 0.5, a: 1.2, b: 0.4, high: 0.72, foot: -0.14, turn: 0.04, end: 1, slant: 0.16 },
+    { t: west(-3.42), gap: 0.56, a: 0.73, b: 0.39, high: 0.58, foot: -0.16, turn: -0.13, roll: -0.06, end: 1, bite: true });
+  edgeStone(3, 'edge block 2', { t: west(-2.15), gap: 0.62, a: 0.72, b: 0.34, high: 0.88, foot: -0.12, turn: -0.22, roll: 0.27, end: 1, bite: true });
+  console.log(`edge: ${count.join(' ')} stones, ${edgeBushes.map((l) => l.length).join(' ')} bushes, ${edgeFlowers.map((l) => l.length).join(' ')} flowers`);
+}
+
 // ---------- the light picture's places ----------
 /** Gives every chart its own rectangle of the square 0..1, all at one scale. */
 function packCharts(shapes) {
@@ -1006,7 +1130,17 @@ function bakeLight() {
       const a = Math.floor(k / half) * 2 * PIC + (k % half) * 2;
       sky[k] = step((full[a] + full[a + 1] + full[a + PIC] + full[a + PIC + 1]) / 4);
     }
-    return { shadows: sets(raw, PIC), sky: png(sky, half, 1) };
+    // the edge stones' one place: full sun in all three sets and full sky, and the same all round it
+    let lit;
+    for (let y = 1; surface === 'stone' && !lit && y < PIC - 1; y++) {
+      for (let x = 1; !lit && x < PIC - 1; x++) {
+        const bright = [-1, 0, 1].every((dy) => [-1, 0, 1].every((dx) => [0, 1, 2].every((c) => step(raw[c * PIC * PIC + (y + dy) * PIC + x + dx]) >= 247)
+          && sky[((y >> 1) + dy) * half + (x >> 1) + dx] >= 247));
+        if (bright) lit = [(x + 0.5) / PIC, (y + 0.5) / PIC];
+      }
+    }
+    if (surface === 'stone' && !lit) throw new Error('no fully lit place in the stone\'s light picture for the edge stones');
+    return { shadows: sets(raw, PIC), sky: png(sky, half, 1), lit };
   };
   const light = { stone: pictures('stone'), ground: pictures('ground') };
   const bodies = planes('bodies.raw', 3, BODIES);
@@ -1018,7 +1152,9 @@ function bakeLight() {
   return light;
 }
 
-const stoneGeometry = geometry(shapes);
+const baked = bakeLight(); // first: the edge stones' place in the light picture is found in the result
+for (const s of edgeStones) for (const { v } of s.raw) s.tri(...v.map((w) => ({ ...w, uv2: baked.stone.lit })));
+const stoneGeometry = geometry([...shapes, ...edgeStones]);
 const groundGeometry = geometry([ground]);
 // the light belongs to one shape: a rebuilt stone with old shadows fails a test
 const shapeHash = createHash('sha256');
@@ -1027,8 +1163,7 @@ for (const { nodes, accessors, data } of [stoneGeometry, groundGeometry]) {
   for (const a of accessors) shapeHash.update(data[a.bufferView]);
 }
 const light = { sets: LIGHT_SETS, switchHeight: SWITCH_HEIGHT, shape: shapeHash.digest('hex') };
-const baked = bakeLight();
 // the stone's light pictures take no mipmaps, which would mix neighbouring pieces
 writeGlb('ruins_stone', stoneGeometry, [{ name: 'RuinsStone', color: WHITE, roughness: 0.9, picture, relief: webp(relief, PIC, PIC, 70), ...baked.stone, lightFilter: 9729, skyUv: 1 }],
   { solids, clear, average: measured.map(Math.round), light });
-writeGlb('ruins_ground', groundGeometry, [{ name: 'RuinsGround', color: WHITE, roughness: 0.86, picture: paintGround(), ...baked.ground, lightFilter: 9987 }], { light });
+writeGlb('ruins_ground', groundGeometry, [{ name: 'RuinsGround', color: WHITE, roughness: 0.86, picture: paintGround(), ...baked.ground, lightFilter: 9987 }], { light, fogHidePx: FOG_HIDE_PX, plants: { oaks: OAKS, bushes: [...BUSHES, ...edgeBushes], patches: PATCHES, edgeFlowers } });

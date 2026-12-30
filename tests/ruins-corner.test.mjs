@@ -82,7 +82,8 @@ function footprint() {
   const grid = new Uint8Array(W * H); const highest = new Float32Array(W * H).fill(-Infinity);
   const soil = new Float32Array(W * H).fill(NaN); // heightAt once a cell: it is slow, and the points are many
   for (const { name, tris } of parts) {
-    if (name.startsWith('lintel')) continue;
+    // the edge stones (story 164) lie outside this grid and are never solid
+    if (name.startsWith('lintel') || name.startsWith('edge ')) continue;
     const overhead = /^arch (ring|core)/.test(name) ? 2.9 : 4;
     for (const t of tris) {
       for (const p of spread(t, 0.04)) {
@@ -223,13 +224,16 @@ test('the files are small enough and each .glb.js holds exactly its .glb', () =>
 
 test('stone and ground take at most 40 draw calls and 40,000 triangles', () => {
   const meshes = [...stone.meshes, ...ground.meshes];
+  // story 164: the edge is one mesh a side, in the stone's own material
+  for (const side of ['north', 'east', 'south', 'west']) assert.equal(stone.meshes.find((m) => m.name === `stone_edge_${side}`)?.material.name, 'RuinsStone', side);
   const triangles = meshes.reduce((s, m) => s + m.index.length / 3, 0);
   assert.ok(meshes.length <= 40 && triangles <= 40000, `${meshes.length} draw calls, ${triangles} triangles`);
 });
 
 test('each surface has its own place in the light picture, inside 0..1', () => {
   const N = 2048; const used = new Uint8Array(N * N); let twice = 0; let all = 0;
-  for (const { tris } of parts) {
+  for (const { name, tris } of parts) {
+    if (name.startsWith('edge ')) continue; // story 164: the edge stones share one spot on purpose
     for (const t of tris) {
       const [a, b, c] = t.map((v) => v.uv2.map((x) => x * N));
       for (const v of t) assert.ok(v.uv2.every((x) => x >= 0 && x <= 1));
@@ -248,19 +252,81 @@ test('each surface has its own place in the light picture, inside 0..1', () => {
   assert.ok(all > 100000 && twice <= all / 1000, `${twice} of ${all} texels are shared`);
 });
 
-test('the test walk stays clear of every solid', () => {
+/** The measured walk's corner points, read from game.js; the walk is a closed loop. */
+function walkPoints() {
   const source = fs.readFileSync(path.join(ROOT, 'game.js'), 'utf8');
   const start = JSON.parse(source.match(/const RUINS_START = (\{[^}]*\})/)[1].replace(/(\w+):/g, '"$1":'));
   const list = source.match(/const RUINS_WALK = \{\s*points: \[([\s\S]*?)\],\s*dist/)[1].replace('[RUINS_START.x, RUINS_START.z]', `[${start.x}, ${start.z}]`);
-  const points = JSON.parse(`[${list.replace(/,\s*$/, '')}]`);
-  points.forEach(([ax, az], k) => {
-    const [bx, bz] = points[(k + 1) % points.length];
+  return JSON.parse(`[${list.replace(/,\s*$/, '')}]`);
+}
+
+/** How far (x, z) is from the walk's leg `k`. */
+function fromLeg(points, k, x, z) {
+  const [ax, az] = points[k]; const [bx, bz] = points[(k + 1) % points.length];
+  const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / ((bx - ax) ** 2 + (bz - az) ** 2)));
+  return Math.hypot(x - ax - (bx - ax) * t, z - az - (bz - az) * t);
+}
+
+test('the test walk stays clear of every solid', () => {
+  const points = walkPoints();
+  points.forEach((_, k) => {
     for (const [x, z, r] of solids) {
-      const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / ((bx - ax) ** 2 + (bz - az) ** 2)));
-      const gap = Math.hypot(x - ax - (bx - ax) * t, z - az - (bz - az) * t) - r;
+      const gap = fromLeg(points, k, x, z) - r;
       assert.ok(gap >= 0.57, `walk leg ${k} passes ${gap.toFixed(2)} m from the solid at ${x}, ${z}`);
     }
   });
+});
+
+// ---------- the plants (story 164) ----------
+const plants = readGlb(file('ruins_plants.glb'));
+const TRUNK = 0.48; // the radius of an oak's trunk at size 1
+
+test('Story 164: the plants file holds the near and far oak as bark and leaf, two materials each with a picture', () => {
+  assert.deepEqual(plants.meshes.map((m) => m.name).sort(), ['oak_far_bark', 'oak_far_leaf', 'oak_near_bark', 'oak_near_leaf']);
+  assert.equal(plants.json.nodes.length, 4);
+  assert.ok(plants.json.nodes.every((n) => !n.translation && !n.rotation && !n.scale && !n.matrix && !n.children), 'a node is moved');
+  assert.deepEqual(plants.json.materials.map((m) => m.name), ['RuinsBark', 'RuinsLeaf']);
+  for (const { name, pbrMetallicRoughness } of plants.json.materials) {
+    const texture = plants.json.textures[pbrMetallicRoughness.baseColorTexture.index];
+    const image = plants.json.images[texture.extensions.EXT_texture_webp.source];
+    assert.equal(image.mimeType, 'image/webp', name);
+    assert.equal(plants.picture(image.name).toString('latin1', 8, 12), 'WEBP', name);
+  }
+  for (const m of plants.meshes) {
+    assert.equal(m.material.name, m.name.endsWith('bark') ? 'RuinsBark' : 'RuinsLeaf', m.name);
+    assert.ok(m.color && m.index.length && m.index.every((i) => i < m.position.length / 3), m.name);
+  }
+  const triangles = (lod) => plants.meshes.filter((m) => m.name.startsWith(`oak_${lod}`)).reduce((s, m) => s + m.index.length / 3, 0);
+  assert.ok(triangles('near') <= 6000 && triangles('far') <= 1000, `${triangles('near')} near, ${triangles('far')} far`);
+});
+
+test('Story 164: no oak, bush or flower patch stands on the path, inside a stone or within 1 m of the walk', () => {
+  const trail = vm.runInContext('Regions.getTrailWeight', game);
+  const points = walkPoints();
+  const { fogHidePx, plants: { oaks, bushes, patches } } = ground.extras;
+  assert.equal(fogHidePx, 6);
+  assert.equal(oaks.length, 6);
+  assert.ok(bushes.flat().length >= 6, `${bushes.flat().length} bushes`);
+  assert.equal(patches.length, 9);
+  // the last four lists are the edge's bushes, one a side: they stand outside the square
+  const places = [...oaks.map(([x, z, size]) => ['oak', x, z, TRUNK * size]), ...bushes.slice(0, -4).flat().map(([x, z]) => ['bush', x, z, 0]), ...patches.map(([x, z, radius]) => ['patch', x, z, radius]),
+    ...bushes.slice(-4).flat().map(([x, z]) => ['edge bush', x, z, 0])];
+  for (const [what, x, z, trunk] of places) {
+    const where = `${what} at ${x}, ${z}`;
+    assert.equal(x > 31 && x < 79 && z > -29 && z < 19, what !== 'edge bush', `${where} is on the wrong side of the square's line`);
+    assert.ok(trail(x, z) <= 0.1, `${where} is on the path`);
+    assert.ok(!stone.extras.clear.some(([cx, cz, r]) => Math.hypot(x - cx, z - cz) <= r), `${where} is in a clear circle`);
+    const gap = Math.min(...points.map((_, k) => fromLeg(points, k, x, z))) - trunk;
+    assert.ok(gap >= 1, `${where} is ${gap.toFixed(2)} m from the walk`);
+  }
+});
+
+test('Story 164: the three model files are small enough and the plants\' .glb.js holds exactly its .glb', () => {
+  const total = stone.bytes + ground.bytes + plants.bytes;
+  assert.ok(total <= 1.85e6, `${total} bytes`);
+  const window = {};
+  vm.runInNewContext(fs.readFileSync(file('ruins_plants.glb.js'), 'utf8'), { window });
+  assert.ok(Buffer.from(window.__ENV_GLB_B64__.ruins_plants, 'base64').equals(fs.readFileSync(file('ruins_plants.glb'))), 'ruins_plants.glb.js differs');
 });
 
 // ---------- the light worked out in advance (story 167) ----------
@@ -308,7 +374,8 @@ test('Story 167: the stone is dark where it turns away from each light, and less
   /** The mean of one channel of a stone picture over the stone's corners whose direction `pick` accepts. */
   const mean = ({ width, channels, data }, channel, pick) => {
     let sum = 0; let count = 0;
-    for (const { normal, uv2 } of stone.meshes) {
+    for (const { name, normal, uv2 } of stone.meshes) {
+      if (name.startsWith('stone_edge_')) continue; // story 164: fully lit all round
       for (let i = 0; i < normal.length / 3; i++) {
         if (!pick(normal[i * 3], normal[i * 3 + 1], normal[i * 3 + 2])) continue;
         sum += data[(Math.floor(uv2[i * 2 + 1] * width) * width + Math.floor(uv2[i * 2] * width)) * channels + channel]; count++;
@@ -497,4 +564,96 @@ test('Story 167: both files carry the same light description, with a switch heig
   const height = (set) => light.sets.find(([name]) => name === set)[1];
   assert.ok(light.switchHeight > height('low') && light.switchHeight < height('high'), `switch at ${light.switchHeight}`);
   assert.ok(light.switchHeight >= 20 && light.switchHeight <= 29, `switch at ${light.switchHeight}, outside the design's 20 to 29`);
+});
+
+// ---------- the edge (story 164) ----------
+const SIDES = ['north', 'east', 'south', 'west'];
+/** Metres along each side, clockwise from the north-west corner. */
+const ALONG = [(x) => x - 31, (x, z) => z + 29, (x) => 79 - x, (x, z) => 19 - z];
+const edge = parts.filter((s) => s.name.startsWith('edge '));
+const corners = (stonePart) => stonePart.tris.flat();
+const edgeBushes = ground.extras.plants.bushes.slice(-4);
+
+test('Story 164: every corner of every edge stone and block is at least 0.42 m outside the square', () => {
+  assert.ok(edge.length > 40, `${edge.length} stones`);
+  for (const s of edge) {
+    for (const { p: [x, , z] } of corners(s)) {
+      const out = Math.hypot(Math.max(31 - x, 0, x - 79), Math.max(-29 - z, 0, z - 19));
+      assert.ok(out >= 0.42, `${s.name}: ${out.toFixed(3)} m at ${x.toFixed(2)}, ${z.toFixed(2)}`);
+    }
+  }
+});
+
+test('Story 164: going round the square, no gap between edge stones, bushes and blocks is wider than 6 m', () => {
+  // [from, to] in metres round the whole square, so a gap at a corner counts too
+  const taken = [];
+  SIDES.forEach((side, i) => {
+    const place = (t) => i * 48 + Math.max(0, Math.min(48, t));
+    for (const s of edge) {
+      if (s.name !== `edge block 1` && s.name !== `edge block 2` && !s.name.startsWith(`edge ${side} `)) continue;
+      if (s.name.startsWith('edge block') && side !== 'west') continue;
+      const t = corners(s).map(({ p }) => ALONG[i](p[0], p[2]));
+      taken.push([place(Math.min(...t)), place(Math.max(...t))]);
+    }
+    assert.ok(edgeBushes[i].length, `no bush on the ${side} side`);
+    for (const [x, z, size] of edgeBushes[i]) taken.push([place(ALONG[i](x, z) - 0.9 * size), place(ALONG[i](x, z) + 0.9 * size)]);
+  });
+  taken.sort((a, b) => a[0] - b[0]);
+  let end = Math.max(...taken.map((t) => t[1])) - 192; // the last thing before the north-west corner
+  for (const [from, to] of taken) {
+    assert.ok(from - end <= 6, `a gap of ${(from - end).toFixed(2)} m before ${from.toFixed(1)} m round the square`);
+    end = Math.max(end, to);
+  }
+});
+
+test('Story 164: the fallen block and the one leaning on it cover the path\'s way out, z -6.5 to -1.5', () => {
+  const spans = ['edge block 1', 'edge block 2'].map((name) => {
+    const block = edge.find((s) => s.name === name);
+    assert.ok(block, `${name} is missing`);
+    assert.ok(corners(block).every(({ p }) => p[0] < 31), `${name} is not in the west`);
+    const z = corners(block).map(({ p }) => p[2]);
+    return [Math.min(...z), Math.max(...z)];
+  }).sort((a, b) => a[0] - b[0]);
+  assert.ok(spans[0][1] - spans[0][0] >= 3.5, `the fallen block is ${(spans[0][1] - spans[0][0]).toFixed(2)} m long`);
+  assert.ok(spans[0][0] <= -6.5 && spans[1][0] <= spans[0][1] && spans[1][1] >= -1.5, JSON.stringify(spans));
+});
+
+test('Story 164: only the two blocks, and no bush, stand on the path at the edge', () => {
+  const trail = vm.runInContext('Regions.getTrailWeight', game);
+  for (const s of edge) {
+    if (s.name.startsWith('edge block')) continue;
+    for (const { p: [x, , z] } of corners(s)) assert.ok(trail(x, z) <= 0.1, `${s.name} is on the path at ${x.toFixed(2)}, ${z.toFixed(2)}`);
+  }
+  for (const [x, z] of edgeBushes.flat()) assert.ok(trail(x, z) <= 0.1, `the bush at ${x}, ${z} is on the path`);
+});
+
+test('Story 164: every edge stone reads one spot of the light picture, fully lit in all three sets', () => {
+  const spots = new Set(edge.flatMap((s) => corners(s).map(({ uv2 }) => uv2.join())));
+  assert.equal(spots.size, 1, `${spots.size} spots`);
+  const [u, v] = [...spots][0].split(',').map(Number);
+  // the stone's pictures are sampled smoothly, so the texels round the spot count too
+  for (const [name, set] of [['RuinsStone shadows', 0], ['RuinsStone shadows', 1], ['RuinsStone shadows', 2], ['RuinsStone sky', 0]]) {
+    const { width, channels, data } = readPng(stone.picture(name));
+    for (const dy of [-1, 0, 1]) {
+      for (const dx of [-1, 0, 1]) {
+        const value = data[((Math.floor(v * width) + dy) * width + Math.floor(u * width) + dx) * channels + set];
+        assert.ok(value >= 247, `${name}, set ${set}: ${value} beside the spot`);
+      }
+    }
+  }
+});
+
+test('Story 164: the edge takes at most 9,000 triangles', () => {
+  const triangles = edge.reduce((s, p) => s + p.tris.length, 0);
+  assert.ok(triangles <= 9000, `${triangles} triangles`);
+});
+
+test('Story 164: no edge stone is in a solid shape or a clear circle, or within 1 m of the walk', () => {
+  const points = walkPoints();
+  for (const s of edge) {
+    for (const { p: [x, , z] } of corners(s)) {
+      assert.ok(![...solids, ...stone.extras.clear].some(([cx, cz, r]) => Math.hypot(x - cx, z - cz) <= r), `${s.name} at ${x.toFixed(2)}, ${z.toFixed(2)}`);
+      assert.ok(points.every((_, k) => fromLeg(points, k, x, z) >= 1), `${s.name} is beside the walk at ${x.toFixed(2)}, ${z.toFixed(2)}`);
+    }
+  }
 });

@@ -1,12 +1,17 @@
-// The ruins corner's new stone and ground (story 163), at #ruins only.
-// Today's corner is built first; both model files then load behind the title card and are swapped in
+// The ruins corner's new stone, ground (story 163) and plants (story 164), at #ruins only.
+// Today's corner is built first; the three model files then load behind the title card and are swapped in
 // together, before the shaders are made ready. If they can't be, today's corner simply stays.
-// Their shadows and sky shade were worked out in advance (story 167, Quality profiles F2).
+// The stone's and ground's shadows and sky shade were worked out in advance (story 167, Quality profiles F2).
+// ruins-meadow.js makes the plants.
 const RuinsCorner = (() => {
   // #ruins-today is the same spot with today's stones, so AT_RUINS_CORNER can't be used here.
   const active = typeof location !== 'undefined' && location.hash === '#ruins';
   const SQUARE = { x0: 31, x1: 79, z0: -29, z1: 19 };
-  const KEYS = ['ruins_stone', 'ruins_ground'];
+  const KEYS = ['ruins_stone', 'ruins_ground', 'ruins_plants'];
+  const PLANT_MESHES = ['oak_near_bark', 'oak_near_leaf', 'oak_far_bark', 'oak_far_leaf'];
+  const KEEP = ['rock', 'boulderRock', 'runeStone', 'lilypad']; // inside the square these stay unless a stone stands there
+  const FOG_LOOK_FRAMES = 15; // one full look for things lost in the fog is spread over this many pictures
+  const FOG_BIG_M = 40; // a radius from which something is never left out
   const scenes = {};
   let state = 'off'; // 'off' -> 'loading' -> 'swapped' or 'gone'
   let circles = [];
@@ -23,13 +28,21 @@ const RuinsCorner = (() => {
     return out;
   };
 
+  /** True if `list` is a list of rows of at least `n` numbers. */
+  const rows = (list, n) => Array.isArray(list) && list.every((row) => Array.isArray(row) && row.length >= n && row.every(Number.isFinite));
+  const groups = (list, n) => Array.isArray(list) && list.every((group) => rows(group, n));
+  const plantsWhole = (p) => !!p && rows(p.oaks, 4) && groups(p.bushes, 4) && rows(p.patches, 4) && groups(p.edgeFlowers, 5);
+
   const isWhole = (key, scene) => {
     const meshes = scene ? meshesOf(scene) : [];
     if (!meshes.length) return false;
+    if (key === 'ruins_plants') return PLANT_MESHES.every((name) => meshes.some((m) => m.name === name && m.material && m.material.map));
     // Both stored light pictures: the sky shade (aoMap) and the three shadow sets (emissiveMap).
     if (!meshes.every((m) => m.material && m.material.aoMap && m.material.emissiveMap)) return false;
     // The bodies picture comes as the ground's metallicRoughness texture, which the loader puts in roughnessMap.
-    if (key === 'ruins_ground') return !!(meshes[0].material.map && meshes[0].material.roughnessMap);
+    if (key === 'ruins_ground') {
+      return !!(meshes[0].material.map && meshes[0].material.roughnessMap) && Number.isFinite(scene.userData.fogHidePx) && plantsWhole(scene.userData.plants);
+    }
     if (!Number.isFinite(scene.userData.light && scene.userData.light.switchHeight)) return false;
     return [scene.userData.solids, scene.userData.clear].every((list) => Array.isArray(list) && list.every(Array.isArray));
   };
@@ -42,7 +55,7 @@ const RuinsCorner = (() => {
     console.error(`Ruins corner: ${why}; today's corner stays`, err || '');
   }
 
-  /** Starts both files at #ruins; anywhere else does nothing. `deps` as Env.preloadAll takes them. */
+  /** Starts the three files at #ruins; anywhere else does nothing. `deps` as Env.preloadAll takes them. */
   function load(deps) {
     if (!active || state !== 'off') return;
     state = 'loading';
@@ -116,15 +129,29 @@ const RuinsCorner = (() => {
   }
 
   /**
-   * Swaps the corner in one go, if both files are there. `world` is { scene, landmarks, textures, rebuildChunks }.
+   * Swaps the corner in one go, if all the files are there. `world` is { scene, landmarks, textures, rebuildChunks }.
    * Call only before the shaders are made ready: the new materials must be compiled with the rest.
    */
   function trySwap(world) {
     if (state !== 'loading' || !KEYS.every((key) => scenes[key])) return;
     const stone = scenes.ruins_stone;
     const ground = scenes.ruins_ground;
+    let oakSolids;
+    try {
+      // First, while nothing has been changed yet: it reads the ground's pictures through a canvas, which can fail.
+      const paint = meshesOf(ground)[0].material;
+      oakSolids = RuinsMeadow.build({
+        scene: world.scene, square: SQUARE, pictures: { colour: paint.map.image, shadows: paint.emissiveMap.image },
+        circles: stone.userData.clear, plants: ground.userData.plants, shown, file: scenes.ruins_plants,
+      });
+    } catch (err) {
+      giveUp('the plants could not be made', err);
+      return;
+    }
+    fogHidePx = ground.userData.fogHidePx;
+    worldScene = world.scene;
     for (const mesh of meshesOf(ground)) {
-      const mat = Shaders.createTerrainMaterial(world.textures, { lite: true });
+      const mat = Shaders.createTerrainMaterial(world.textures, { lite: true, matte: true });
       mat.map = mesh.material.map;
       mat.vertexColors = false;
       bodies = mesh.material.roughnessMap;
@@ -137,7 +164,7 @@ const RuinsCorner = (() => {
       mesh.castShadow = false;
       mesh.receiveShadow = false;
     }
-    world.landmarks.swapCornerRuins(stone.userData.solids);
+    world.landmarks.swapCornerRuins(stone.userData.solids.concat(oakSolids));
     world.scene.add(stone, ground);
     circles = stone.userData.clear;
     switchHeight = stone.userData.light.switchHeight;
@@ -161,17 +188,21 @@ const RuinsCorner = (() => {
   /** The square he is held inside, or null while today's corner stands. */
   const bounds = () => (state === 'swapped' ? SQUARE : null);
 
-  /** True if a plant or loose rock with its middle here is left out. */
-  const clears = (x, z) => state === 'swapped' && circles.some((c) => Math.hypot(x - c[0], z - c[1]) <= c[2]);
+  const inCircle = (x, z) => circles.some((c) => Math.hypot(x - c[0], z - c[1]) <= c[2]);
+  const inSquare = (x, z) => x >= SQUARE.x0 && x <= SQUARE.x1 && z >= SQUARE.z0 && z <= SQUARE.z1;
 
-  /** Takes the cleared plants and rocks out of one chunk's lists, with their solid shapes. */
+  /**
+   * Takes today's plants in the square and the rocks under new stone out of one chunk's lists, with their solid shapes.
+   * Rocks, glowing stones and lilypads elsewhere in the square stay.
+   */
   function clearPlants(byType, colliders) {
     if (state !== 'swapped') return;
     for (const type in byType) {
       const list = byType[type];
+      const stays = KEEP.includes(type);
       for (let i = list.length - 1; i >= 0; i--) {
         const p = list[i];
-        if (!clears(p.x, p.z)) continue;
+        if (!(inCircle(p.x, p.z) || (!stays && inSquare(p.x, p.z)))) continue;
         list.splice(i, 1);
         const reach = (type === 'fallenLog' ? 0.92 * p.s : 0) + 1e-6; // a log is three shapes in a row
         for (let j = colliders.length - 1; j >= 0; j--) {
@@ -220,5 +251,41 @@ const RuinsCorner = (() => {
     if (kept.length < index.length) geo.setIndex(kept);
   }
 
-  return { load, pending, trySwap, giveUp, shadeHero, setFor, followSky, shownSet, bounds, clears, clearPlants, cutGround };
+  // ---------- drawing less (story 164) ----------
+  let fogHidePx, worldScene;
+  const found = []; // the meshes and sprites of the look in progress
+  let next = 0; // the next of them to look at
+  let share = 0; // how many a picture
+  let ball; // the sphere in hand, made once
+  const gather = (o) => {
+    if ((o.isMesh || o.isSprite) && !o.isInstancedMesh && o.geometry) found.push(o);
+  };
+
+  /** Leaves `o` out of the picture while it lies wholly past the fog's end and is only a few pixels tall. */
+  function lookAt(o, camera, pixelsPerMetreAt1m) {
+    const g = o.geometry;
+    if (!g.boundingSphere) g.computeBoundingSphere();
+    if (!ball) ball = new THREE.Sphere();
+    ball.copy(g.boundingSphere).applyMatrix4(o.matrixWorld);
+    const d = ball.center.distanceTo(camera.position);
+    const lost = o.material.fog !== false && ball.radius < FOG_BIG_M && d - ball.radius > worldScene.fog.far &&
+      2 * ball.radius / d * pixelsPerMetreAt1m < fogHidePx;
+    o.layers.mask = lost ? 0 : 1; // not .visible, which other code sets
+  }
+
+  /** Call before each picture, after the chunks are culled: thins far grass and leaves out what the fog hides. */
+  function beforePicture(camera) {
+    if (state !== 'swapped') return;
+    RuinsMeadow.update(camera);
+    if (next >= found.length) {
+      found.length = 0;
+      next = 0;
+      worldScene.traverseVisible(gather);
+      share = Math.ceil(found.length / FOG_LOOK_FRAMES);
+    }
+    const scale = window.innerHeight / (2 * Math.tan(camera.fov * Math.PI / 360));
+    for (const end = Math.min(found.length, next + share); next < end; next++) lookAt(found[next], camera, scale);
+  }
+
+  return { load, pending, trySwap, giveUp, shadeHero, setFor, followSky, shownSet, bounds, clearPlants, cutGround, beforePicture };
 })();

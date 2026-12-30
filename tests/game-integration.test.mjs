@@ -226,6 +226,12 @@ function makeMockThree() {
     rotateY() { return this; }
     rotateZ() { return this; }
     applyMatrix4() { return this; }
+    computeBoundingSphere() {
+      const p = this.attributes.position;
+      let r = 0;
+      for (let i = 0; i < p.count; i++) r = Math.max(r, Math.hypot(p.getX(i), p.getY(i), p.getZ(i)));
+      this.boundingSphere = new Sphere(new Vector3(), r);
+    }
     translate(tx = 0, ty = 0, tz = 0) {
       const pos = this.attributes.position;
       if (!pos) return this;
@@ -391,6 +397,18 @@ function makeMockThree() {
       this.castShadow = false;
       this.receiveShadow = false;
       this.frustumCulled = true;
+      this.layers = { mask: 1 };
+    }
+    get matrixWorld() { return new Matrix4().compose(this.position, null, null); } // no parents, turns or sizes
+    getObjectByName(name) {
+      let found;
+      this.traverse((o) => { if (o.name === name) found ||= o; });
+      return found;
+    }
+    traverseVisible(fn) {
+      if (!this.visible) return;
+      fn(this);
+      for (const c of this.children) c.traverseVisible(fn);
     }
     add(...items) {
       for (const c of items) {
@@ -470,6 +488,19 @@ function makeMockThree() {
   }
   class Mesh extends Object3D {
     constructor(g, m) { super(); this.type = 'Mesh'; this.geometry = g; this.material = m; }
+  }
+  class LOD extends Object3D {
+    constructor() { super(); this.levels = []; }
+    addLevel(object, distance) { this.levels.push({ object, distance }); this.add(object); }
+  }
+  class Sphere {
+    constructor(center = new Vector3(), radius = 0) { this.center = center; this.radius = radius; }
+    copy(s) { this.center.copy(s.center); this.radius = s.radius; return this; }
+    applyMatrix4(m) { this.center.x += m.elements[12]; this.center.y += m.elements[13]; this.center.z += m.elements[14]; return this; }
+  }
+  class Box3 {}
+  class Float32BufferAttribute extends BufferAttribute {
+    constructor(array, itemSize) { super(new Float32Array(array), itemSize); }
   }
   class Points extends Object3D {
     constructor(g, m) { super(); this.geometry = g; this.material = m; }
@@ -574,6 +605,13 @@ function makeMockThree() {
     Scene,
     Mesh,
     InstancedMesh,
+    LOD,
+    Sphere,
+    Box3,
+    Float32BufferAttribute,
+    InstancedBufferAttribute: BufferAttribute,
+    MeshLambertMaterial: Mat,
+    MirroredRepeatWrapping: 1002,
     Points,
     LineSegments,
     Sprite,
@@ -795,6 +833,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   });
   const winListeners = {};
   const windowObj = {
+    innerHeight: 720,
     addEventListener: (ev, fn, opts) => {
       (winListeners[ev] ||= []).push({ fn, opts });
     },
@@ -957,6 +996,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const chunksToRun = fullWorld
     ? [
       audioCode, texturesCode, shadersCode, envCode,
+      fs.readFileSync(new URL('../ruins-meadow.js', import.meta.url), 'utf8'),
       fs.readFileSync(new URL('../ruins-corner.js', import.meta.url), 'utf8'),
       regionsCode, worldCode,
       modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
@@ -1033,6 +1073,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'textures.js',
     'shaders.js',
     'env.js',
+    'ruins-meadow.js', // story 164
     'ruins-corner.js', // story 163
     'regions.js',
     'worlddef.js',
@@ -3713,6 +3754,23 @@ test('losing all hearts at the ruins corner says "back to safety", and everywher
 const SQ = { x0: 31, x1: 79, z0: -29, z1: 19 };
 const inSquare = (x, z) => x >= SQ.x0 && x <= SQ.x1 && z >= SQ.z0 && z <= SQ.z1;
 
+/**
+ * Made-up ground pictures, 1 pixel a metre over the square: green but for a brown patch,
+ * and lit in all three sets but for one patch the low sun doesn't reach.
+ */
+const BROWN = { x0: 38, x1: 46, z0: 6, z1: 14 };
+const SHADE = { x0: 64, x1: 72, z0: 8, z1: 16 };
+const within = (b, x, z) => x >= b.x0 && x < b.x1 && z >= b.z0 && z < b.z1;
+function madeUpPicture(at) {
+  const data = new Uint8ClampedArray(48 * 48 * 4);
+  for (let i = 0; i < 48 * 48; i++) data.set(at(SQ.x0 + (i % 48) + 0.5, SQ.z0 + Math.floor(i / 48) + 0.5), i * 4);
+  return { width: 48, height: 48, data };
+}
+const PICTURES = {
+  colour: madeUpPicture((x, z) => (within(BROWN, x, z) ? [130, 100, 60, 255] : [70, 130, 50, 255])),
+  shadows: madeUpPicture((x, z) => [255, within(SHADE, x, z) ? 0 : 255, 255, 255]),
+};
+
 /** A stand-in for what GLTFLoader hands over, made from the shipped file, so the tests follow the real one. */
 function shippedScene(THREE, key) {
   const file = readGlb(new URL(`../assets/sd/${key}.glb`, import.meta.url));
@@ -3725,6 +3783,10 @@ function shippedScene(THREE, key) {
     if (m.material.occlusionTexture) material.aoMap = { of: key, slot: 'sky' };
     if (m.material.emissiveTexture) material.emissiveMap = { of: key, slot: 'shadows' };
     if (m.material.pbrMetallicRoughness.metallicRoughnessTexture) material.roughnessMap = { of: key, slot: 'bodies' };
+    if (key === 'ruins_ground') {
+      material.map.image = PICTURES.colour;
+      material.emissiveMap.image = PICTURES.shadows;
+    }
     const mesh = new THREE.Mesh(geo, material);
     mesh.name = m.name;
     mesh.isMesh = true;
@@ -3750,6 +3812,21 @@ function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo 
     begin: false,
     beforeRun: (sandbox, doc) => {
       THREE = sandbox.THREE;
+      // The grass reads the ground's pictures back through a canvas.
+      const create = doc.createElement;
+      doc.createElement = (tag) => {
+        const el = create(tag);
+        if (tag !== 'canvas') return el;
+        const context = el.getContext;
+        el.getContext = (type) => {
+          const ctx = context(type);
+          let drawn;
+          ctx.drawImage = (img) => { drawn = img; };
+          ctx.getImageData = () => ({ data: drawn.data });
+          return ctx;
+        };
+        return el;
+      };
       // The stand-in has one class for every material: give the standard one what three.js r128 gives it.
       THREE.MeshStandardMaterial = class extends THREE.MeshStandardMaterial {
         constructor(opts) { super(opts); this.isMeshStandardMaterial = true; }
@@ -3796,6 +3873,11 @@ function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo 
   });
   // The loader has its requests by now; taken away, so the creatures made at the boot ask it for nothing.
   delete h.sandbox.THREE.GLTFLoader;
+  // world.js culls, and then thins the grass and applies the fog rule, only for a camera with matrices; these see everything.
+  const seeAll = new Float32Array(16);
+  seeAll[15] = 1;
+  h.dbg.camera.projectionMatrix = { elements: seeAll };
+  h.dbg.camera.matrixWorldInverse = { elements: seeAll };
   h.dbg.renderer.info.programs = [];
   h.asked = asked;
   /** What the console got, without the hero rig's own note that this stand-in page has no model for him. */
@@ -3863,12 +3945,43 @@ function assertCut(h, when) {
   for (const corner of ['31,-29', '31,19', '79,-29', '79,19']) assert.ok(corners.has(corner), `${when}: no corner of the ground at ${corner}`);
 }
 
-test('Story 163: at #ruins the boot waits for both files, swaps the whole corner before the warm-up, and leaves no light or shadow changed', () => {
-  // Arrange: both files are asked for and held back
+const fileExtras = (key) => readGlb(new URL(`../assets/sd/${key}.glb`, import.meta.url)).extras;
+
+/**
+ * Builds the loaded chunks again and returns what world.js had picked for them before the corner cleared anything,
+ * as [type, x, z]: today's plants.
+ */
+function chunkItems(h) {
+  inGame(h, `(() => {
+    if (!globalThis.__wrapped) {
+      const clear = RuinsCorner.clearPlants;
+      RuinsCorner.clearPlants = (byType, colliders) => {
+        for (const type in byType) for (const p of byType[type]) globalThis.__items.push([type, p.x, p.z]);
+        clear(byType, colliders);
+      };
+      globalThis.__wrapped = true;
+    }
+    globalThis.__items = [];
+    rebuildChunks();
+  })()`);
+  return Array.from(h.sandbox.__items, (item) => Array.from(item));
+}
+const spotKey = (x, z) => `${Math.fround(x)},${Math.fround(z)}`;
+/** Every instance of the meshes in `meshes`, as { x, y, z, matrix as text }. */
+const instancesOf = (meshes) => meshes.flatMap((m) => Array.from({ length: m.count }, (_, i) => {
+  const e = m.instanceMatrix.array.subarray(i * 16, i * 16 + 16);
+  return { x: e[12], y: e[13], z: e[14], text: e.join() };
+}));
+const keyOf = (o) => (o.material && o.material.customProgramCacheKey ? o.material.customProgramCacheKey() : '');
+/** Today's grass and flowers are the only things planted 3 and 2 cm into the ground. */
+const isTodaysGrass = (h, p) => [0.03, 0.02].some((d) => Math.abs(p.y - (h.sandbox.heightAt(p.x, p.z) - d)) < 1e-4);
+
+test('Story 163: at #ruins the boot waits for every file, swaps the whole corner before the warm-up, and leaves no light or shadow changed', () => {
+  // Arrange: the files are asked for and held back
   const h = loadCorner({ answer: () => 'hold' });
   let compiledNew = null;
   h.dbg.renderer.compile = () => { if (compiledNew === null) compiledNew = newMeshes(h).length; };
-  assert.deepEqual(h.asked, ['./assets/sd/ruins_stone.glb', './assets/sd/ruins_ground.glb']);
+  assert.deepEqual(h.asked, ['./assets/sd/ruins_stone.glb', './assets/sd/ruins_ground.glb', './assets/sd/ruins_plants.glb']);
   h.boot(40);
   assert.ok(h.booting(), 'the boot waits for the corner');
   assert.equal(compiledNew, null, 'and nothing is compiled yet');
@@ -3892,7 +4005,8 @@ test('Story 163: at #ruins the boot waits for both files, swaps the whole corner
   assert.equal(oldStones(h).length, 0, 'removed, not hidden');
 
   const landmarkSolids = inGame(h, 'Regions.getNearbyColliders(55, -5, 45, [])').filter((c) => inSquare(c.x, c.z));
-  const want = readGlb(new URL('../assets/sd/ruins_stone.glb', import.meta.url)).extras.solids;
+  const want = fileExtras('ruins_stone').solids.concat(fileExtras('ruins_ground').plants.oaks
+    .map(([x, z, size]) => [x, z, 0.48 * size, h.sandbox.heightAt(x, z) + 9 * size, 0]));
   assert.equal(JSON.stringify(landmarkSolids.map((c) => [c.x, c.z, c.r, c.topY, c.standable ? 1 : 0])), JSON.stringify(want));
 
   const gold = h.dbg.worldLandmarks.animated.filter((a) => a.mesh.position.x === 70 && a.mesh.position.z === -10);
@@ -3914,20 +4028,18 @@ test('Story 163: at #ruins the boot waits for both files, swaps the whole corner
   assertCut(h, 'walked away and back');
 });
 
-test('Story 163: only the plants in the new stone’s way are gone, the ground keeps its height, and story 162’s walk runs at both addresses', () => {
-  const clear = readGlb(new URL('../assets/sd/ruins_stone.glb', import.meta.url)).extras.clear;
+test('Story 163: of today’s plants only those outside the square and its rocks, glowing stones and lilypads stay (story 164), the ground keeps its height, and story 162’s walk runs at both addresses', () => {
+  const clear = fileExtras('ruins_stone').clear;
   const cleared = (x, z) => clear.some((c) => Math.hypot(x - c[0], z - c[1]) <= c[2]);
+  const KEEP = ['rock', 'boulderRock', 'runeStone', 'lilypad'];
   const look = (hash, clearToo) => {
     const h = loadCorner({ hash, clearToo });
     h.boot();
     inGame(h, 'for (let i = 0; i < 40; i++) updateChunks(57, -8.6)');
-    const plants = []; // [x, z, the whole matrix] of everything planted: grass, flowers, ferns, bushes, trees, rocks
-    for (const m of objects(h).filter((o) => o.isInstancedMesh)) {
-      for (let i = 0; i < m.count; i++) {
-        const e = m.instanceMatrix.array.subarray(i * 16, i * 16 + 16);
-        plants.push([e[12], e[14], e.join()]); // outside the square too: nothing there may change either
-      }
-    }
+    const items = chunkItems(h);
+    // Everything planted but the corner's own meadow, bushes and oaks, which have tests of their own.
+    const meadow = new Set(objects(h).filter((o) => o.geometry && o.geometry.attributes.aShade).map((o) => o.parent));
+    const plants = instancesOf(objects(h).filter((o) => o.isInstancedMesh && !meadow.has(o.parent) && !/^ruins_(bark|leaf)$/.test(keyOf(o))));
     const heights = inGame(h, `(() => { const a = []; for (let x = 31; x <= 79; x += 0.25) for (let z = -29; z <= 19; z += 0.25) a.push(heightAt(x, z)); return a.join(); })()`);
     // Array.from: a list made inside the game is not strictly equal to one made here
     const chunkSolids = Array.from(builtColliders(h)).filter((c) => !inGame(h, 'Regions.getNearbyColliders(55, -5, 45, [])').includes(c))
@@ -3952,13 +4064,14 @@ test('Story 163: only the plants in the new stone’s way are gone, the ground k
     assert.equal(caught, 0, `${hash}: he caught on something`);
     assert.equal(h.dbg.P.hp, hp, `${hash}: hearts`);
     assert.ok(nearest >= 8.5, `${hash}: the camera came to ${nearest}`);
-    return { h, plants, heights, chunkSolids, spot: h.spot() };
+    return { h, items, plants, heights, chunkSolids, spot: h.spot() };
   };
   const today = look('#ruins-today');
-  // One more circle, over a solid plant or rock of today's, so a solid shape is surely in the way whatever the file says.
-  const extra = today.chunkSolids.find((c) => !cleared(c[0], c[1]));
-  // And a wide one over open meadow, so grass and flowers are surely in the way too.
-  const more = [[extra[0], extra[1], 0.3], [55, -5, 15]];
+  const typesAt = new Map();
+  for (const [type, x, z] of today.items) typesAt.set(spotKey(x, z), type);
+  // One more circle, over a solid rock of today's, so a kept plant is surely in the way whatever the file says.
+  const extra = today.chunkSolids.find((c) => !cleared(c[0], c[1]) && KEEP.includes(typesAt.get(spotKey(c[0], c[1]))));
+  const more = [[extra[0], extra[1], 0.3]];
   clear.push(...more);
   const now = look('#ruins', more);
 
@@ -3969,11 +4082,19 @@ test('Story 163: only the plants in the new stone’s way are gone, the ground k
   assert.ok(groundTriangles(today.h).some((t) => t.every((p) => p[0] > 40 && p[0] < 70 && p[1] > -20 && p[1] < 10)), 'and today’s ground is whole');
   assert.ok(now.heights === today.heights, 'heightAt differs between the addresses');
 
-  const keep = (list) => list.filter((p) => !cleared(p[0], p[1])).map(String).sort();
-  assert.ok(today.plants.length > keep(today.plants).length, 'something stands in the way today');
-  assert.deepEqual(now.plants.map(String).sort(), keep(today.plants));
-  assert.ok(today.chunkSolids.length > keep(today.chunkSolids).length, 'a solid plant or rock stands in the way today');
-  assert.deepEqual(now.chunkSolids.map(String).sort(), keep(today.chunkSolids));
+  const stays = (x, z) => {
+    const type = typesAt.get(spotKey(x, z));
+    return type !== 'tree' && !cleared(x, z) && (!inSquare(x, z) || KEEP.includes(type));
+  };
+  // grass and flowers go everywhere; trees outside the square are drawn as new oaks
+  const want = today.plants.filter((p) => (typesAt.has(spotKey(p.x, p.z)) ? stays(p.x, p.z) : !isTodaysGrass(today.h, p)));
+  assert.ok(today.plants.filter((p) => isTodaysGrass(today.h, p)).length > 1000, 'today’s grass is there to take away');
+  assert.ok(want.some((p) => typesAt.has(spotKey(p.x, p.z)) && inSquare(p.x, p.z)), 'something of today’s stays in the square');
+  const texts = (list) => list.map((p) => p.text).sort();
+  assert.ok(texts(now.plants).join(';') === texts(want).join(';'), `today’s plants: ${now.plants.length} stand, ${want.length} should`);
+  const solidStays = (c) => stays(c[0], c[1]);
+  assert.ok(today.chunkSolids.some(solidStays) && !today.chunkSolids.every(solidStays), 'some of today’s solid shapes go, some stay');
+  assert.deepEqual(now.chunkSolids.map(String).sort(), today.chunkSolids.filter(solidStays).map(String).sort());
   assert.ok(apart(now.spot, today.spot) <= 0.5, `the walks end at ${now.spot} and ${today.spot}`);
 });
 
@@ -4023,7 +4144,7 @@ function pushAtEveryEdge(h) {
 test('Story 163: a double-clicked #ruins page reads the .glb.js copies, and nothing takes him out of the square there', () => {
   const h = loadCorner({ protocol: 'file:' });
   h.boot();
-  assert.deepEqual(h.asked, ['./assets/sd/ruins_stone.glb.js', './assets/sd/ruins_ground.glb.js']);
+  assert.deepEqual(h.asked, ['./assets/sd/ruins_stone.glb.js', './assets/sd/ruins_ground.glb.js', './assets/sd/ruins_plants.glb.js']);
   assert.equal(oldStones(h).length, 0);
   h.begin();
   for (const [what, past] of pushAtEveryEdge(h)) assert.ok(past <= 1e-9 && past > -0.05, `${what}: ${past} past the edge (it must reach it and stop)`);
@@ -4035,7 +4156,11 @@ test('Story 163: a model file with damaged contents is turned down before anythi
   const lit = { aoMap: {}, emissiveMap: {} };
   const light = { switchHeight: 24 };
   const ground = { map: {}, roughnessMap: {}, ...lit };
-  const whole = { ruins_stone: scene({ solids: [[50, -6, 1, 2, 1]], clear: [[50, -6, 1]], light }, lit), ruins_ground: scene({}, ground) };
+  const plants = { oaks: [[50, 0, 1, 0]], bushes: [[[52, 0, 1, 0]]], patches: [[54, 0, 1, 0xffd21e]], edgeFlowers: [[[56, 0, 1, 0, 0xffd21e]]] };
+  const described = (extras) => scene({ fogHidePx: 6, plants, ...extras }, ground);
+  const oakFile = (names, material = { map: {} }) => ({ userData: {}, traverse(see) { for (const name of names) see({ isMesh: true, name, material }); } });
+  const OAK = ['oak_near_bark', 'oak_near_leaf', 'oak_far_bark', 'oak_far_leaf'];
+  const whole = { ruins_stone: scene({ solids: [[50, -6, 1, 2, 1]], clear: [[50, -6, 1]], light }, lit), ruins_ground: described({}), ruins_plants: oakFile(OAK) };
   const damaged = {
     'a solid that is no list': { ruins_stone: scene({ solids: [null], clear: [], light }, lit) },
     'a clear circle that is no list': { ruins_stone: scene({ solids: [], clear: [7], light }, lit) },
@@ -4048,6 +4173,15 @@ test('Story 163: a model file with damaged contents is turned down before anythi
     'a stone without its switch height': { ruins_stone: scene({ solids: [], clear: [], light: {} }, lit) },
     'a switch height that is no number': { ruins_stone: scene({ solids: [], clear: [], light: { switchHeight: '24' } }, lit) },
     'nothing at all': { ruins_stone: null },
+    // story 164
+    'an oak without one of its four meshes': { ruins_plants: oakFile(OAK.slice(1)) },
+    'an oak without its pictures': { ruins_plants: oakFile(OAK, {}) },
+    'a ground without the fog rule’s number': { ruins_ground: described({ fogHidePx: undefined }) },
+    'a ground without plant places': { ruins_ground: described({ plants: undefined }) },
+    'an oak place cut short': { ruins_ground: described({ plants: { ...plants, oaks: [[50, 0, 1]] } }) },
+    'a bush group that is no list': { ruins_ground: described({ plants: { ...plants, bushes: [7] } }) },
+    'a patch without its colour': { ruins_ground: described({ plants: { ...plants, patches: [[54, 0, 1]] } }) },
+    'an edge flower without its colour': { ruins_ground: described({ plants: { ...plants, edgeFlowers: [[[56, 0, 1, 0]]] } }) },
   };
   for (const [name, files] of Object.entries({ whole: {}, ...damaged })) {
     const lines = [];
@@ -4151,13 +4285,28 @@ test('Story 167: the shadows change in the same call as the sky, also from the s
   }
 });
 
-/** The two materials after the swap, built by the real vendor/three.min.js and shaders.js (no page needed). */
-function realMaterials() {
+/**
+ * The corner swapped in by the real vendor/three.min.js, shaders.js and both corner scripts (no page needed),
+ * on flat made-up ground. unreadable: the ground's pictures can't be read back.
+ * bushes: their places, a list a drawn group; bushLate: their model comes only when `bushArrives` is called.
+ */
+function realMaterials({ unreadable = false, bushes = [], bushLate = false } = {}) {
   const read = (name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
-  const context = vm.createContext({ location: { hash: '#ruins' }, console });
+  const lines = [];
+  const context = vm.createContext({ location: { hash: '#ruins' }, console: { error: (line) => lines.push(line), warn() {} }, unreadable, lines, bushes, bushLate });
   vm.runInContext(read('vendor/three.min.js'), context);
   vm.runInContext(`${read('shaders.js')}
+    ${read('ruins-meadow.js')}
     ${read('ruins-corner.js')}
+    const heightAt = () => 5, noise2 = () => 0.7, hash2 = () => 0.5, canopyOf = () => ({});
+    const terrainColor = (x, z, h, out) => out.setRGB(0.2, 0.4, 0.1);
+    const Regions = { getTrailWeight: () => 0 };
+    const window = { innerHeight: 720 };
+    const document = { createElement: () => ({ getContext: () => ({
+      drawImage(img) { this.img = img; },
+      getImageData() { if (unreadable) throw new Error('tainted'); return { data: this.img.data }; },
+    }) }) };
+    const green = { width: 1, height: 1, data: [70, 130, 50, 255] };
     const files = {};
     for (const key of ['ruins_stone', 'ruins_ground']) {
       const material = new THREE.MeshStandardMaterial({ map: new THREE.Texture(), aoMap: new THREE.Texture(), emissiveMap: new THREE.Texture() });
@@ -4167,13 +4316,47 @@ function realMaterials() {
       scene.add(new THREE.Mesh(new THREE.BufferGeometry(), material));
       files[key] = { scene, material, sets: material.emissiveMap, sky: material.aoMap };
     }
-    const Env = { loadGltf: (key, dir, deps, ok) => ok(files[key]) };
+    files.ruins_ground.material.map.image = files.ruins_ground.material.emissiveMap.image = green;
+    Object.assign(files.ruins_ground.scene.userData, { fogHidePx: 6,
+      plants: { oaks: [[50, 0, 1, 0]], bushes, patches: [], edgeFlowers: [] } });
+    files.ruins_plants = { scene: new THREE.Group() };
+    for (const name of ['oak_near_bark', 'oak_near_leaf', 'oak_far_bark', 'oak_far_leaf']) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ map: new THREE.Texture() }));
+      mesh.name = name;
+      files.ruins_plants.scene.add(mesh);
+    }
+    // The bush model is two parts. As in env.js, one that comes late tells its listeners first and then fills the waiting meshes.
+    const bushShapes = [new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.BoxGeometry(0.2, 0.2, 0.2).translate(0, 0.9, 0)];
+    const listeners = [], waiting = [];
+    const fill = (mesh) => {
+      const berries = new THREE.InstancedMesh(bushShapes[1], mesh.material, mesh.count);
+      berries.instanceMatrix.copy(mesh.instanceMatrix);
+      mesh.parent.add(berries);
+      mesh.geometry = bushShapes[0];
+      mesh.frustumCulled = berries.frustumCulled = false;
+      Object.assign(mesh.userData, { glbSwapped: 'bush_berry', swappedParts: [berries] });
+    };
+    const bushArrives = () => { listeners.forEach((tell) => tell()); waiting.forEach(fill); };
+    const Env = {
+      loadGltf: (key, dir, deps, ok) => ok(files[key]),
+      registerInstancedSwap: (key, mesh) => { if (bushLate) waiting.push(mesh); else fill(mesh); },
+      onPropReady: (key, tell) => listeners.push(tell),
+    };
     const bodies = files.ruins_ground.scene.children[0].material.roughnessMap;
+    const world = new THREE.Scene();
+    world.fog = new THREE.Fog(0xffffff, 10, 60);
+    let ruinsSwaps = 0;
     RuinsCorner.load({});
-    RuinsCorner.trySwap({ scene: new THREE.Scene(), landmarks: { swapCornerRuins() {} }, textures: null, rebuildChunks() {} });
+    RuinsCorner.trySwap({ scene: world, landmarks: { swapCornerRuins() { ruinsSwaps++; } }, textures: null, rebuildChunks() {} });
     var out = {
       THREE,
       Shaders,
+      RuinsCorner,
+      world,
+      lines,
+      ruinsSwaps,
+      bushShapes,
+      bushArrives,
       shadeHero: RuinsCorner.shadeHero,
       stone: { ...files.ruins_stone, material: files.ruins_stone.scene.children[0].material },
       ground: { ...files.ruins_ground, bodies, material: files.ruins_ground.scene.children[0].material },
@@ -4298,4 +4481,348 @@ test('Story 167: at #ruins every standard material of the hero is shaded once be
     assert.deepEqual(times(), want, `${hash}: after the boot`);
     if (lateModel) assert.ok(inGame(h, 'RuinsCorner.bounds()'), 'the corner itself was swapped in');
   }
+});
+
+// ---------- Story 164: the corner's grass, flowers, oaks and bushes, and drawing less ----------
+// Checks that change nothing lasting share one boot: each boot takes seconds.
+const OPEN_CIRCLE = [70, 5, 3]; // one more bare circle, over open meadow
+const once = (make) => { let made; return () => (made ||= make()); };
+const chunksAround = (h, x, z) => inGame(h, `for (let i = 0; i < 40; i++) updateChunks(${x}, ${z})`);
+
+/** #ruins, swapped and begun; `atFirstCompile` holds what was in the scene when the first shader was made ready. */
+const corner164 = once(() => {
+  const h = loadCorner({ clearToo: [OPEN_CIRCLE] });
+  h.dbg.renderer.compile = () => {
+    const { P } = h.dbg;
+    const atHim = (o) => !!o.isInstancedMesh && o.instanceMatrix.array[12] === Math.fround(P.x) && o.instanceMatrix.array[14] === Math.fround(P.z);
+    h.atFirstCompile ||= objects(h).filter(keyOf).map((o) => ({ key: keyOf(o), example: atHim(o) }));
+  };
+  h.boot();
+  h.begin();
+  chunksAround(h, 57, -8.6);
+  return h;
+});
+const today164 = once(() => {
+  const h = loadCorner({ hash: '#ruins-today' });
+  h.boot();
+  h.begin();
+  chunksAround(h, 57, -8.6);
+  return h;
+});
+
+/** The meadow's squares: every mesh of tufts or flowers, with where its plants stand. */
+const squaresOf = (h) => objects(h).filter((o) => o.geometry && o.geometry.attributes.aShade).map((mesh) => {
+  const shade = mesh.geometry.attributes.aShade.array;
+  const plants = Array.from({ length: mesh.instanceMatrix.count }, (_, i) => {
+    const e = mesh.instanceMatrix.array.subarray(i * 16, i * 16 + 16);
+    return { x: e[12], y: e[13], z: e[14], wide: e[0], tall: e[5], lit: Array.from(shade.subarray(i * 4, i * 4 + 3)), rank: shade[i * 4 + 3] };
+  });
+  return { mesh, plants, tufts: !mesh.geometry.index };
+});
+
+/** A small mesh far out in the fog: whether the game still draws it after a few dozen pictures. */
+function farMeshIsDrawn(h) {
+  const probe = new h.THREE.Mesh(new h.THREE.SphereGeometry(0.5), new h.THREE.MeshBasicMaterial());
+  probe.isMesh = true;
+  probe.position.set(3000, 0, 3000);
+  h.scene.add(probe);
+  h.frames(40);
+  h.scene.remove(probe);
+  return probe.layers.mask !== 0;
+}
+
+test('Story 164: every grass square has a sphere that holds its plants at full height, is culled by it, and is there once after walking away and back', () => {
+  const h = corner164();
+  const squares = squaresOf(h);
+  assert.ok(squares.filter((s) => s.tufts).length > 40, `${squares.length} squares`);
+  for (const { mesh, plants } of squares) {
+    const { center, radius } = mesh.geometry.boundingSphere;
+    const shape = mesh.geometry.attributes.position;
+    let tall = 0;
+    let wide = 0;
+    for (let i = 0; i < shape.count; i++) {
+      tall = Math.max(tall, shape.getY(i));
+      wide = Math.max(wide, Math.hypot(shape.getX(i), shape.getZ(i)));
+    }
+    assert.equal(mesh.frustumCulled, true);
+    for (const p of plants) {
+      const out = Math.hypot(p.x - center.x, p.z - center.z) + wide * p.wide * 1.8; // far tufts are drawn up to 1.8 times wider
+      for (const y of [p.y, p.y + tall * p.tall]) assert.ok(Math.hypot(out, y - center.y) <= radius, `a plant at ${p.x}, ${p.z} sticks out of its square’s sphere`);
+    }
+  }
+  chunksAround(h, 155, 95);
+  chunksAround(h, 57, -8.6);
+  const after = squaresOf(h);
+  assert.equal(after.length, squares.length);
+  const meshes = new Set(after.map((s) => s.mesh));
+  assert.ok(meshes.size === squares.length && squares.every((s) => meshes.has(s.mesh)), 'the same squares, each once');
+});
+
+test('Story 164: a square beyond 33 m is not drawn, and a nearer one draws every tuft that would still show', () => {
+  const h = corner164();
+  const squares = squaresOf(h);
+  const cam = h.dbg.camera.position;
+  let gone = 0;
+  let thinned = 0;
+  for (const [x, z] of [[55, -5], [57, 6], [25, -5], [100, -5], [-20, -5], [55, 50]]) {
+    cam.set(x, 8, z);
+    inGame(h, 'updateChunkCulling(camera)');
+    for (const { mesh, plants, tufts } of squares) {
+      if (tufts) {
+        // grass squares are 8 m, on a grid that starts 8 m outside the corner
+        const x0 = 23 + 8 * Math.floor((plants[0].x - 23) / 8);
+        const z0 = -37 + 8 * Math.floor((plants[0].z + 37) / 8);
+        if (Math.hypot(Math.max(x0 - x, 0, x - x0 - 8), Math.max(z0 - z, 0, z - z0 - 8)) > 33) {
+          assert.equal(mesh.visible, false, `from ${x}, ${z}: the square at ${x0}, ${z0}`);
+          gone++;
+        }
+      }
+      plants.forEach((p, i) => {
+        const d = Math.hypot(p.x - x, p.y - 8, p.z - z);
+        const near = Math.min(1, Math.max(0, (d - 11) / 9));
+        const keep = 1 - 0.78 * near * near * (3 - 2 * near); // all up to 11 m, 22% from 20 m
+        if (d < 33 && keep * 1.12 > p.rank) assert.ok(mesh.visible && i < mesh.count, `from ${x}, ${z}: the plant at ${p.x}, ${p.z} is missing`);
+      });
+      if (mesh.visible && mesh.count < plants.length) thinned++;
+    }
+  }
+  assert.ok(gone > 0 && thinned > 0, `${gone} squares out of reach, ${thinned} thinned`);
+});
+
+test('Story 164: no tuft or small flower stands on the path, in a bare circle or on brown ground, and each takes the three shadow sets from where it stands', () => {
+  const h = corner164();
+  const trail = inGame(h, 'Regions.getTrailWeight');
+  const circles = fileExtras('ruins_stone').clear.concat([OPEN_CIRCLE]);
+  // listed and edge flowers never thin out (rank 0); these are the tufts and the small flowers
+  const thinning = squaresOf(h).flatMap((s) => s.plants.filter((p) => p.rank > 0).map((p) => ({ ...p, tufts: s.tufts })));
+  assert.ok(thinning.filter((p) => p.tufts).length > 10000 && thinning.filter((p) => !p.tufts).length > 100, 'tufts and small flowers');
+  let shaded = 0;
+  for (const p of thinning) {
+    const at = `at ${p.x}, ${p.z}`;
+    assert.ok(trail(p.x, p.z) <= 0.5001, `${at}: on the path`);
+    assert.ok(!circles.some((c) => Math.hypot(p.x - c[0], p.z - c[1]) < c[2] - 0.001), `${at}: in a bare circle`);
+    assert.ok(!within(BROWN, p.x, p.z), `${at}: on brown ground`);
+    if (!inSquare(p.x, p.z)) continue;
+    if (within(SHADE, p.x, p.z)) shaded++;
+    assert.deepEqual(p.lit, within(SHADE, p.x, p.z) ? [1, 0, 1] : [1, 1, 1], `${at}: its light`);
+  }
+  assert.ok(shaded > 100, `${shaded} in the shade`);
+  const about = (b) => thinning.some((p) => !within(b, p.x, p.z) && within({ x0: b.x0 - 2, x1: b.x1 + 2, z0: b.z0 - 2, z1: b.z1 + 2 }, p.x, p.z));
+  assert.ok(about(BROWN), 'grass grows right up to the brown patch');
+});
+
+test('Story 164: two starts put every plant in the same place', () => {
+  const places = () => {
+    const out = [];
+    realMaterials().world.traverse((o) => { if (o.isInstancedMesh) out.push(Array.from(o.instanceMatrix.array).join()); });
+    return out;
+  };
+  const first = places();
+  assert.ok(first.length > 40);
+  assert.ok(first.join(';') === places().join(';'), 'a second start must plant exactly as the first');
+});
+
+test('Story 164: flowers stand at every listed patch and edge place, a bush at every listed place, and six oaks with a near and a far version', () => {
+  const h = corner164();
+  const { oaks, bushes, patches, edgeFlowers } = fileExtras('ruins_ground').plants;
+  const squares = squaresOf(h);
+  const meadow = squares[0].mesh.parent;
+  const spots = (places) => places.map(([x, z]) => spotKey(x, z)).sort();
+
+  const listed = squares.flatMap((s) => s.plants.filter((p) => p.rank === 0)); // the ones that never thin out
+  for (const [x, z, radius] of patches) {
+    const stand = listed.filter((p) => Math.hypot(p.x - x, p.z - z) <= radius + 0.001).length;
+    assert.ok(stand >= 7 * radius * radius, `${stand} flowers in the patch at ${x}, ${z}`); // half of the 14 a square metre it tries
+  }
+  const outside = listed.filter((p) => !inSquare(p.x, p.z)).map((p) => [p.x, p.z]);
+  assert.ok(edgeFlowers.every((side) => side.length > 0), 'every side has flowers');
+  assert.deepEqual(spots(outside), spots(edgeFlowers.flat()));
+
+  const drawn = instancesOf(objects(h).filter((o) => o.isInstancedMesh && o.parent === meadow && !o.geometry.attributes.aShade));
+  assert.deepEqual(spots(drawn.map((p) => [p.x, p.z])), spots(bushes.flat()));
+
+  const trees = meadow.children.filter((o) => o.levels);
+  assert.deepEqual(spots(trees.map((o) => [o.position.x, o.position.z])), spots(oaks));
+  const corners = (level) => level.object.children.map((o) => o.geometry.attributes.position.count);
+  for (const { levels } of trees) {
+    assert.deepEqual(levels.map((level) => level.distance), [0, 24]);
+    const [near, far] = levels.map(corners);
+    assert.ok(near.length === 2 && far.length === 2 && near.every((n, i) => n > 2 * far[i]), `near ${near}, far ${far}`);
+  }
+});
+
+test('Story 164: once the bush model is in, early or late, each of its parts is culled by a sphere that holds all its bushes', async () => {
+  const places = [[[31, -31, 1.2, 0], [55, -30, 0.8, 1], [79, -31, 1, 2]], [[60, 0, 1, 3]]];
+  for (const bushLate of [false, true]) {
+    const { THREE, world, bushShapes, bushArrives } = realMaterials({ bushes: places, bushLate });
+    if (bushLate) {
+      bushArrives();
+      await null; // the game settles them one tick later
+    }
+    const own = bushShapes.map((shape) => shape.attributes.position);
+    const parts = [];
+    world.traverse((o) => { if (o.isInstancedMesh && own.includes(o.geometry.attributes.position)) parts.push(o); });
+    assert.equal(parts.length, 4, 'two parts for each of the two groups');
+    const at = new THREE.Matrix4();
+    const corner = new THREE.Vector3();
+    for (const part of parts) {
+      assert.equal(part.frustumCulled, true, `late: ${bushLate}`);
+      const { attributes: { position }, boundingSphere } = part.geometry;
+      for (let i = 0; i < part.count; i++) {
+        part.getMatrixAt(i, at);
+        for (let k = 0; k < position.count; k++) {
+          const out = corner.fromBufferAttribute(position, k).applyMatrix4(at).distanceTo(boundingSphere.center) - boundingSphere.radius;
+          assert.ok(out <= 1e-4, `late: ${bushLate}: bush ${i} sticks ${out.toFixed(2)} m out of its sphere`);
+        }
+      }
+    }
+    assert.ok(parts.every((part) => !bushShapes.includes(part.geometry)), 'the model’s own shape, which other bushes use, keeps its sphere');
+  }
+});
+
+test('Story 164: the six oaks are solid and keep the camera out, today’s four trees in the square are gone, and the walk is clear', () => {
+  const h = corner164();
+  const landmarks = inGame(h, 'Regions.getNearbyColliders(55, -5, 45, [])');
+  const points = h.dbg.timingWalks['#ruins'].points;
+  const { oaks } = fileExtras('ruins_ground').plants;
+  assert.equal(oaks.length, 6);
+  const solids = oaks.map(([x, z]) => landmarks.find((c) => c.x === x && c.z === z));
+  solids.forEach((c, i) => {
+    assert.ok(c, `the oak at ${oaks[i]} is not solid`);
+    points.forEach(([ax, az], k) => {
+      const [bx, bz] = points[(k + 1) % points.length];
+      const t = Math.min(1, Math.max(0, ((c.x - ax) * (bx - ax) + (c.z - az) * (bz - az)) / ((bx - ax) ** 2 + (bz - az) ** 2)));
+      assert.ok(Math.hypot(ax + t * (bx - ax) - c.x, az + t * (bz - az) - c.z) > c.r + 0.4, `the walk runs into the oak at ${oaks[i]}`);
+    });
+    assert.ok(c.r > 0.3 && c.r < 0.7, `the oak at ${oaks[i]}: a trunk ${c.r} thick`);
+    assert.ok(c.canopyR > 1 && c.canopyY0 > h.sandbox.heightAt(c.x, c.z) && c.canopyCone === false, `the oak at ${oaks[i]}: a crown`);
+  });
+  const trees = chunkItems(h).filter(([type, x, z]) => type === 'tree' && inSquare(x, z));
+  assert.equal(trees.length, 4, 'today’s trees in the square');
+  const chunkSolids = Array.from(builtColliders(h)).filter((c) => !landmarks.includes(c));
+  for (const [, x, z] of trees) assert.ok(!chunkSolids.some((c) => c.x === x && c.z === z), `today’s tree at ${x}, ${z} is still solid`);
+});
+
+test('Story 164: today’s oaks outside the square are drawn as the new one, with today’s solid shapes, also after walking away and back', () => {
+  const h = corner164();
+  const today = today164();
+  chunksAround(h, 155, 95);
+  chunksAround(h, 57, -8.6);
+  const drawn = (key) => instancesOf(objects(h).filter((o) => o.isInstancedMesh && keyOf(o) === key)).map((p) => spotKey(p.x, p.z)).sort();
+  const bark = drawn('ruins_bark');
+  const leaf = drawn('ruins_leaf');
+  const items = chunkItems(h); // every loaded chunk, built once more
+  const trees = items.filter(([type, x, z]) => type === 'tree' && !inSquare(x, z));
+  const want = trees.map(([, x, z]) => spotKey(x, z)).sort();
+  assert.ok(want.length > 10, `${want.length} oaks`);
+  assert.deepEqual(bark, want);
+  assert.deepEqual(leaf, want);
+  assert.deepEqual(drawn('ruins_bark'), want, 'and none twice after a rebuild');
+  const solid = (game, x, z) => JSON.stringify(game.sandbox.getNearbyColliders(x, z, 0.01, []).filter((c) => c.x === x && c.z === z));
+  for (const [, x, z] of trees) {
+    const was = solid(today, x, z);
+    assert.ok(was !== '[]' && solid(h, x, z) === was, `the oak at ${x}, ${z}: ${solid(h, x, z)} for ${was}`);
+  }
+});
+
+test('Story 164: what the fog hides and is only a few pixels tall is left out of the picture, and nothing else', () => {
+  const { THREE, RuinsCorner, world } = realMaterials(); // the fog ends at 60 m
+  const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 20000);
+  const basic = (opts) => new THREE.MeshBasicMaterial(opts);
+  const at = (object, d) => { object.position.z = -d; world.add(object); return object; };
+  const ball = (r, d, opts) => at(new THREE.Mesh(new THREE.SphereGeometry(r), basic(opts)), d);
+  const lost = { 'a small far mesh': ball(0.5, 200), 'a small far sprite': at(new THREE.Sprite(new THREE.SpriteMaterial()), 300) };
+  const left = {
+    'a large one, however far': ball(41, 10000),
+    'a near one, however small': ball(0.01, 10),
+    'one half in the fog': ball(0.2, 60.1),
+    'one still 6 pixels tall': ball(2, 200),
+    'an instanced one': at(new THREE.InstancedMesh(new THREE.SphereGeometry(0.5), basic(), 1), 200),
+    'one the fog does not touch': ball(0.5, 200, { fog: false }),
+    'a light': at(new THREE.PointLight(), 200),
+  };
+  const pictures = () => { world.updateMatrixWorld(); camera.updateMatrixWorld(); for (let i = 0; i < 40; i++) RuinsCorner.beforePicture(camera); };
+  pictures();
+  for (const [name, o] of Object.entries(lost)) assert.ok(o.layers.mask === 0 && o.visible, `${name} is drawn`);
+  for (const [name, o] of Object.entries(left)) assert.equal(o.layers.mask, 1, `${name} is left out`);
+  camera.position.z = -190;
+  pictures();
+  assert.equal(lost['a small far mesh'].layers.mask, 1, 'drawn again from close by');
+});
+
+test('Story 164: with the plants file missing, broken or late, or the ground’s pictures unreadable, today’s grass, trees and ground stay and nothing is left out', () => {
+  const today = today164();
+  const planted = (h) => instancesOf(objects(h).filter((o) => o.isInstancedMesh)).map((p) => p.text).sort().join(';');
+  const reference = planted(today);
+  assert.ok(instancesOf(objects(today).filter((o) => o.isInstancedMesh)).filter((p) => isTodaysGrass(today, p)).length > 1000, 'today’s grass is there to compare');
+  assert.equal(farMeshIsDrawn(corner164()), false, 'the same far mesh is left out at #ruins');
+  const cases = { missing: 'error', broken: 'broken', late: 'hold' };
+  for (const [name, how] of Object.entries(cases)) {
+    const h = loadCorner({ answer: (key) => (key === 'ruins_plants' ? how : 'now') });
+    h.boot();
+    h.deliver(); // too late by now
+    h.begin();
+    chunksAround(h, 57, -8.6);
+    assert.equal(h.said().length, 1, `${name}: ${h.said().join(' | ')}`);
+    assert.ok(planted(h) === reference, `${name}: today’s grass, flowers and trees`);
+    assert.ok(groundChunks(h).every((m) => keyOf(m) === 'terrain_pbr_v2_lite'), `${name}: today’s ground material`);
+    assert.equal(newMeshes(h).length, 0, name);
+    assert.ok(farMeshIsDrawn(h), `${name}: the fog rule is off`);
+  }
+  const unreadable = realMaterials({ unreadable: true });
+  assert.equal(unreadable.lines.length, 1, unreadable.lines.join(' | '));
+  assert.ok(unreadable.world.children.length === 0 && unreadable.ruinsSwaps === 0 && unreadable.RuinsCorner.bounds() === null, 'nothing was changed');
+});
+
+test('Story 164: at #ruins-today, #timing and the normal game no corner file is asked for, and grass, trees, ground material and layers are today’s', () => {
+  for (const hash of ['#ruins-today', '#timing', '']) {
+    const h = hash === '#ruins-today' ? today164() : loadCorner({ hash });
+    if (hash !== '#ruins-today') chunksAround(h, 0, 0);
+    h.frames(40);
+    assert.deepEqual(h.asked, [], hash);
+    assert.equal(squaresOf(h).length, 0, hash);
+    assert.ok(!objects(h).some((o) => /^ruins_|matte/.test(keyOf(o))), `${hash}: something of the corner’s`);
+    const chunks = instancesOf(objects(h).filter((o) => o.isInstancedMesh));
+    assert.ok(chunks.filter((p) => isTodaysGrass(h, p)).length > 1000, `${hash}: today’s grass`);
+    const spots = new Set(chunks.map((p) => spotKey(p.x, p.z)));
+    const trees = chunkItems(h).filter(([type]) => type === 'tree');
+    assert.ok(trees.length > 0 && trees.every(([, x, z]) => spots.has(spotKey(x, z))), `${hash}: today’s trees`);
+    assert.ok(groundChunks(h).every((m) => /^terrain_pbr_v2(_lite)?$/.test(keyOf(m))), `${hash}: today’s ground material`);
+    assert.ok(objects(h).every((o) => o.layers.mask === 1), `${hash}: layers`);
+  }
+});
+
+test('Story 164: grass, bark, leaf and the new ground each have their own shader key and are in the scene at the first compile', () => {
+  const h = corner164();
+  for (const key of ['ruins_meadow', 'ruins_bark', 'ruins_leaf', 'ruins_stone_lit', 'ruins_ground_lit', 'terrain_pbr_v2_lite_matte']) {
+    assert.ok(h.atFirstCompile.some((o) => o.key === key), `${key} is not there at the first compile`);
+  }
+  // Chunks built during play draw instanced oaks, a shader of their own: the boot's example oak where he stands
+  // has it made, whether or not a chunk loaded by then holds an oak.
+  for (const key of ['ruins_bark', 'ruins_leaf']) assert.ok(h.atFirstCompile.some((o) => o.key === key && o.example), `no example of instanced ${key}`);
+  assert.ok(groundChunks(h).every((m) => keyOf(m) === 'terrain_pbr_v2_lite_matte'), 'every chunk around takes the new ground material');
+});
+
+test('Story 164: the grass shader builds from three.js’s own, and the mirror shine is out of the new ground’s text only', () => {
+  const { THREE, Shaders, world, stone, ground } = realMaterials();
+  const compile = (material, lib = THREE.ShaderLib.physical) => {
+    const shader = { uniforms: {}, vertexShader: lib.vertexShader, fragmentShader: lib.fragmentShader };
+    material.onBeforeCompile(shader);
+    return shader;
+  };
+  const mats = new Map();
+  world.traverse((o) => { if (o.material) mats.set(o.material.customProgramCacheKey(), o.material); });
+  const grass = compile(mats.get('ruins_meadow'), THREE.ShaderLib.lambert);
+  assert.ok(grass.vertexShader.includes('directLight.color *= dot( aShade.rgb, uShownSet );'), 'the stored shadows dim the grass');
+  assert.ok(grass.uniforms.uShownSet === compile(stone.material).uniforms.uShownSet, 'the set the stone shows');
+  assert.ok(mats.has('ruins_bark') && mats.has('ruins_leaf'));
+
+  const END = '#include <lights_fragment_end>';
+  const NO_SHINE = 'reflectedLight.directSpecular = vec3( 0.0 );';
+  const plain = compile(Shaders.createTerrainMaterial(null, { lite: true })).fragmentShader;
+  const matte = compile(Shaders.createTerrainMaterial(null, { lite: true, matte: true })).fragmentShader;
+  assert.ok(!plain.includes(NO_SHINE));
+  assert.ok(matte === plain.replace(END, `${END}\n${NO_SHINE}`), 'only that line differs');
+  assert.ok(compile(ground.material).fragmentShader.includes(NO_SHINE), 'the square’s ground has no shine');
+  assert.ok(!compile(stone.material).fragmentShader.includes(NO_SHINE), 'the stone keeps its shine');
 });

@@ -1496,6 +1496,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
   const terrainMat = (typeof Shaders !== 'undefined' && typeof Shaders.createTerrainMaterial === 'function')
     ? Shaders.createTerrainMaterial(typeof Textures !== 'undefined' ? Textures : null, { lite: lowEndBoot })
     : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
+  // The ground without mirror shine, for the swapped ruins corner: made when its swap rebuilds the chunks, before Begin.
+  let matteTerrainMat = null;
 
   const waterMat = (typeof Shaders !== 'undefined' && typeof Shaders.createWaterMaterial === 'function')
     ? Shaders.createWaterMaterial(typeof Textures !== 'undefined' ? Textures : null)
@@ -1805,6 +1807,9 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     chunk.waterRes = wRes;
   }
 
+  /** True once the ruins corner's files are in (#ruins only). */
+  const ruinsSwapped = () => typeof RuinsCorner !== 'undefined' && !!RuinsCorner.bounds();
+
   function buildChunkGrass(chunk) {
     const cx = chunk.cx;
     const cz = chunk.cz;
@@ -1821,7 +1826,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     chunk.grassMeshes.length = 0;
     chunk.grassDirty = false;
 
-    if (!chunk.hasDryLand) return;
+    // The swapped ruins corner has its own grass and flowers; today's would show as a dark band behind them.
+    if (!chunk.hasDryLand || ruinsSwapped()) return;
 
     const qSet = QUALITY_SETTINGS[qualityMode] || QUALITY_SETTINGS.high;
     const grassGrid = qSet.grassGrid;
@@ -1830,9 +1836,6 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     const startOff = -HALF_CHUNK + 0.4 + cellStep * 0.5;
     const flowerCap = Math.min(qSet.flowerCap, FLOWER_CAP_HIGH);
     const flowerTries = flowerCap * 3;
-
-    // Left out under the ruins corner's new stone; every other blade and flower keeps its place.
-    const cleared = typeof RuinsCorner !== 'undefined' ? RuinsCorner.clears : () => false;
 
     // Stratified jittered grid covers 100% of meadows seamlessly without bald spots or wasted retries
     let gCount = 0;
@@ -1857,7 +1860,6 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
 
         terrainNormalAt(x, z, _tmpNorm);
         if (_tmpNorm.y <= 0.72) continue;
-        if (cleared(x, z)) continue;
 
         dummy.position.set(x, h - 0.03, z);
         dummy.rotation.set(0, hash2(x * 2.3, z * 2.3) * Math.PI * 2, 0);
@@ -1895,9 +1897,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
 
     // Second pass: meadow & forest wildflowers
     let fCount = 0;
-    let fLeftOut = 0; // still counted against the cap, or a later try would add a flower that isn't there today
 
-    for (let i = 0; i < flowerTries && fCount + fLeftOut < flowerCap; i++) {
+    for (let i = 0; i < flowerTries && fCount < flowerCap; i++) {
       const rx = hash2(ox + i * 2.13 + 71, oz - i * 1.49) - 0.5;
       const rz = hash2(ox - i * 1.63, oz + i * 2.41 - 37) - 0.5;
       const x = ox + rx * (CHUNK - 2.0);
@@ -1913,7 +1914,6 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
 
       terrainNormalAt(x, z, _tmpNorm);
       if (_tmpNorm.y <= 0.84) continue;
-      if (cleared(x, z)) { fLeftOut++; continue; }
 
       dummy.position.set(x, h - 0.02, z);
       dummy.rotation.set(0, hash2(x * 3.7, z * 3.7) * Math.PI * 2, 0);
@@ -2002,7 +2002,10 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     if (typeof RuinsCorner !== 'undefined') RuinsCorner.cutGround(geo, ox, oz, step, heightAt, terrainColor);
 
-    const terrain = new THREE.Mesh(geo, terrainMat);
+    if (ruinsSwapped() && !matteTerrainMat) {
+      matteTerrainMat = Shaders.createTerrainMaterial(typeof Textures !== 'undefined' ? Textures : null, { lite: lowEndBoot, matte: true });
+    }
+    const terrain = new THREE.Mesh(geo, matteTerrainMat || terrainMat);
     terrain.position.set(ox, 0, oz);
     terrain.receiveShadow = true;
     terrain.castShadow = false;
@@ -2189,7 +2192,9 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
   }
 
   function buildChunkProps(byType, chunk, meshes) {
-    if (byType.tree.length) {
+    if (byType.tree.length && ruinsSwapped()) {
+      RuinsMeadow.chunkOaks(scene, byType.tree, meshes);
+    } else if (byType.tree.length) {
       const trunkMesh = makeInstances('trunk', byType.tree, 1.0, true, true, _tintNeutral);
       const canopyMesh = makeInstances('oakCanopy', byType.tree, 1.0, true, true, _tintOak);
       meshes.push(trunkMesh, canopyMesh);
@@ -2496,6 +2501,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
         if (mesh && mesh.visible !== visible) mesh.visible = visible;
       }
     }
+    if (typeof RuinsCorner !== 'undefined') RuinsCorner.beforePicture(cam);
   };
 
   isChunkCulled = function isChunkCulledImpl(cx, cz) {

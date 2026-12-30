@@ -1443,12 +1443,18 @@ const Regions = (() => {
 
     scene.add(group);
 
-    /** Takes today's arch, columns, lintel and obelisk stones out for good (story 163); `solids` = [[x, z, radius, top, stand]] replace theirs. */
+    /**
+     * Takes today's arch, columns, lintel and obelisk stones out for good (story 163); `solids` = [[x, z, radius, top, stand]] replace theirs.
+     * A tree's has a sixth entry, its crown { canopyY0, canopyR, canopyCone }, for the camera (story 164).
+     */
     const swapCornerRuins = (solids) => {
       // Removed, not hidden: a model of theirs that arrives late lands in a holder no longer in the scene.
       for (const o of todaysRuins) group.remove(o);
       for (const c of todaysRuinSolids) _landmarkColliders.splice(_landmarkColliders.indexOf(c), 1);
-      for (const [x, z, r, top, stand] of solids) addCollider(x, z, r, top, stand);
+      for (const [x, z, r, top, stand, crown] of solids) {
+        addCollider(x, z, r, top, stand);
+        if (crown) Object.assign(_landmarkColliders[_landmarkColliders.length - 1], crown);
+      }
     };
     return { group, relicObj, secretObjs, animated, swapCornerRuins };
   }
