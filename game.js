@@ -2871,6 +2871,7 @@ function addFollower(x, y, z, message, sp, givenName, statsOverride) {
       phys = Animals.createPhysicsState(x, spawnY, z, use);
     }
   }
+  if (typeof RuinsCorner !== 'undefined') RuinsCorner.shadeAnimal(mesh);
   scene.add(mesh);
   const baseHp = (stats && typeof stats.maxHp === 'number')
     ? stats.maxHp
@@ -2986,6 +2987,7 @@ function spawnWild() {
       phys = Animals.createPhysicsState(spot.x, spot.h, spot.z, sp);
     }
   }
+  if (typeof RuinsCorner !== 'undefined') RuinsCorner.shadeAnimal(mesh);
   scene.add(mesh);
   wild.push({
     mesh,
@@ -4732,10 +4734,14 @@ function stepBootWarm(frameSec) {
       const settled = propsLoaded && chunksIdle && !modelsLoading();
       if ((!settled || (corner && corner.pending())) && w.elapsed < BOOT_LOAD_TIMEOUT_S) return;
       if (corner) corner.giveUp(`the files were not there after ${BOOT_LOAD_TIMEOUT_S} s`);
-      // Now, so his changed materials are compiled with the rest. If his model is still on its way he stays sunlit:
-      // only his hat, cloak and staff would darken.
-      const hisRig = player.userData.glbRig;
-      if (corner && (!hisRig || hisRig.ready || hisRig.failed)) corner.shadeHero(player);
+      // Now, so the changed materials are compiled with the rest. He goes first: Wish shares some of his.
+      if (corner) {
+        corner.shadeHero(player);
+        // Friends, wild animals, Wish and the ready-made creatures of the boot.
+        for (const o of scene.children) if (o.userData.animalRig) corner.shadeAnimal(o);
+        const parts = corner.patchParts();
+        if (parts && typeof SoftPatches !== 'undefined') SoftPatches.make({ scene, ...parts });
+      }
       if (!settled) console.error(`Boot warm: models still loading after ${BOOT_LOAD_TIMEOUT_S} s; warming what is built`);
       setupFirstSky();
       w.removeProps = buildWarmProps(P.x, P.y, P.z);
@@ -4860,9 +4866,57 @@ function loop(now) {
     player.userData.staffLight.intensity = Math.max(0.18, 1.55 * lanternScale + Math.sin(time * 3.4) * 0.08);
   }
 
+  drawPatches(dt);
   renderer.render(scene, camera);
 }
 requestAnimationFrame(loop);
+
+// ---------- soft patches (story 168) ----------
+// Half-widths in metres. Gloom and animals are measured by their own shape, once each, inside these limits.
+const PATCH_HERO_M = 0.48;
+const PATCH_WISH_M = 0.3;
+const PATCH_COCOON_M = 0.5;
+const PATCH_GLOOM_M = [0.35, 1.3];
+const PATCH_ANIMAL_M = [0.3, 0.8];
+const PATCH_WISH_UNDER_M = 0.3; // Wish floats: its lowest part is this far below its middle
+const PATCH_WISH_STRENGTH = 0.85; // and its patch is a little weaker
+const PATCH_WISH_REACH_M = 1; // it bobs in and out of low stones: less, and its patch blinks between top and ground
+const patchWidths = new WeakMap();
+
+function patchRadius(mesh, limits) {
+  const least = limits[0], most = limits[1];
+  let half = patchWidths.get(mesh);
+  if (half === undefined) {
+    const rig = mesh.userData.animalRig || mesh.userData.enemyRig;
+    if (rig && !rig.ready && !rig.failed) return least; // its model isn't there to measure yet
+    half = SoftPatches.halfWidth(mesh);
+    patchWidths.set(mesh, half);
+  }
+  return Math.min(most, Math.max(least, half * mesh.scale.x));
+}
+
+function patchUnder(list, limits) {
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i].mesh;
+    if (m.visible) SoftPatches.add(m.position.x, m.position.y, m.position.z, patchRadius(m, limits), 1, m);
+  }
+}
+
+/** This picture's patches, `dt` seconds after the last. When there are more bodies than patches, the last added go without. */
+function drawPatches(dt) {
+  if (typeof SoftPatches === 'undefined' || !SoftPatches.begin(camera, sun, dt)) return;
+  if (player.visible) SoftPatches.add(P.x, P.y, P.z, PATCH_HERO_M, 1, player);
+  const w = wish.mesh;
+  if (w.visible) SoftPatches.add(w.position.x, w.position.y - PATCH_WISH_UNDER_M, w.position.z, PATCH_WISH_M, PATCH_WISH_STRENGTH, w, PATCH_WISH_REACH_M);
+  patchUnder(glooms, PATCH_GLOOM_M);
+  patchUnder(wild, PATCH_ANIMAL_M);
+  for (let i = 0; i < cocoons.length; i++) {
+    const m = cocoons[i].mesh;
+    if (m.visible) SoftPatches.add(m.position.x, m.position.y, m.position.z, PATCH_COCOON_M, 1, m);
+  }
+  patchUnder(followers, PATCH_ANIMAL_M);
+  SoftPatches.end();
+}
 
 const playBtn = document.getElementById('playBtn');
 if (playBtn) {

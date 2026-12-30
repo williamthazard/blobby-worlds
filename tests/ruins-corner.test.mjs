@@ -321,6 +321,22 @@ test('Story 164: no oak, bush or flower patch stands on the path, inside a stone
   }
 });
 
+test('Story 168: every triangle of the oaks\' bark faces outwards, so a trunk is not drawn from its inside', () => {
+  for (const m of plants.meshes.filter(({ name }) => name.endsWith('bark'))) {
+    let inwards = 0, volume = 0; // the volume is negative when the stored directions are turned inwards too
+    for (let t = 0; t < m.index.length; t += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => m.position.slice(m.index[t + k] * 3, m.index[t + k] * 3 + 3));
+      const e = b.map((v, k) => v - a[k]), f = c.map((v, k) => v - a[k]);
+      const face = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+      const out = [0, 1, 2].reduce((sum, k) => sum + face.reduce((q, v, j) => q + v * m.normal[m.index[t + k] * 3 + j], 0), 0);
+      if (out <= 0) inwards++;
+      volume += a.reduce((sum, v, k) => sum + v * face[k], 0) / 6;
+    }
+    assert.equal(inwards, 0, `${m.name}: ${inwards} of ${m.index.length / 3} face inwards`);
+    assert.ok(volume > 0, `${m.name} is inside out: its volume is ${volume}`);
+  }
+});
+
 test('Story 164: the three model files are small enough and the plants\' .glb.js holds exactly its .glb', () => {
   const total = stone.bytes + ground.bytes + plants.bytes;
   assert.ok(total <= 1.85e6, `${total} bytes`);
@@ -340,6 +356,8 @@ test('Story 167: each set\'s shadow lies on the side of a column away from its l
   for (const [x, z] of [[60, -3], [66, -18], [66, -2]]) {
     const half = (solids.find(([sx, sz]) => sx === x && sz === z)[3] - heightAt(x, z)) / 2;
     sets.forEach(([name, , compass], set) => {
+      // story 168: at low sun the east oak's shade lies on this column's sunny side
+      if (name === 'low' && x === 60 && z === -3) return;
       const [dx, dz] = [Math.sin(compass * Math.PI / 180) * half, Math.cos(compass * Math.PI / 180) * half];
       const [toward, away] = [at(x + dx, z + dz, set), at(x - dx, z - dz, set)];
       assert.ok(toward - away >= 128, `${name} at ${x}, ${z}: ${toward} toward the light, ${away} away`);
@@ -365,7 +383,7 @@ test('Story 167: the ground\'s shade has faded out at the square\'s edge', () =>
 });
 
 test('Story 167: the light in both files belongs to the shipped shapes', () => {
-  const shape = fingerprint(stone, ground);
+  const shape = fingerprint(stone, ground, plants);
   for (const { name, glb } of LIGHT) assert.equal(glb.extras.light.shape, shape, name);
   assert.deepEqual(ground.extras.light.sets, stone.extras.light.sets);
 });
@@ -404,7 +422,8 @@ test('Story 167: the stone is dark where it turns away from each light, and less
 test('Story 167: the light pictures stay within their size', () => {
   const pictures = LIGHT.reduce((s, { glb, shadows, sky }) => s + glb.picture(shadows).length + glb.picture(sky).length, 0)
     + ground.picture('RuinsGround bodies').length;
-  assert.ok(pictures <= 400000, `light pictures: ${pictures} bytes`);
+  // story 168: the oaks' pools add detail to the ground's pictures, so 400,000 became 480,000
+  assert.ok(pictures <= 480000, `light pictures: ${pictures} bytes`);
 });
 
 test('Story 167: the light pictures are PNGs without alpha, in 32 steps, named in both slots of both files', () => {
@@ -564,6 +583,98 @@ test('Story 167: both files carry the same light description, with a switch heig
   const height = (set) => light.sets.find(([name]) => name === set)[1];
   assert.ok(light.switchHeight > height('low') && light.switchHeight < height('high'), `switch at ${light.switchHeight}`);
   assert.ok(light.switchHeight >= 20 && light.switchHeight <= 29, `switch at ${light.switchHeight}, outside the design's 20 to 29`);
+});
+
+// ---------- the shade under the oaks (story 168) ----------
+/** One channel of a picture over the ground's square, 0..1, averaged over the pixels within `r` m of a place. */
+function discAt({ width, channels, data }, x, z, channel, r) {
+  let sum = 0; let count = 0;
+  for (let j = 0; j < width; j++) {
+    for (let i = 0; i < width; i++) {
+      if (Math.hypot(31 + (i + 0.5) / width * 48 - x, -29 + (j + 0.5) / width * 48 - z) > r) continue;
+      sum += data[(j * width + i) * channels + channel] / 255; count++;
+    }
+  }
+  return sum / count;
+}
+
+test('Story 168: within 3 m of each trunk the ground sees less sky than 8 m away on open ground', () => {
+  const sky = readPng(ground.picture('RuinsGround sky'));
+  for (const [ox, oz] of ground.extras.plants.oaks) {
+    const ring = (r) => {
+      const open = Array.from({ length: 64 }, (_, k) => [ox + r * Math.sin(k * Math.PI / 32), oz + r * Math.cos(k * Math.PI / 32)])
+        // not in the faded 3 m along the square's edge, nor by a stone
+        .filter(([x, z]) => Math.min(x - 31, 79 - x, z + 29, 19 - z) >= 3 && !solids.some(([a, b, radius]) => Math.hypot(a - x, b - z) < radius + 2));
+      assert.ok(open.length >= 8, `oak ${ox}, ${oz}: only ${open.length} open places ${r} m away`);
+      return open.reduce((s, [x, z]) => s + sky.data[Math.floor((z + 29) / 48 * sky.width) * sky.width + Math.floor((x - 31) / 48 * sky.width)], 0) / open.length;
+    };
+    const far = ring(8);
+    for (const r of [1.5, 2.5]) assert.ok(ring(r) < far - 15, `oak ${ox}, ${oz}: sky ${ring(r).toFixed(0)} at ${r} m, ${far.toFixed(0)} at 8 m`);
+  }
+});
+
+test('Story 168: in the moon and high sets the ground, and a body on it, have at most 60% of the light where a crown\'s shade falls well inside the square', () => {
+  // the outermost pixels staying lit is the Story 167 edge test above
+  const leaves = plants.meshes.find((m) => m.name === 'oak_near_leaf').position.filter((_, i) => i % 3 === 1);
+  const middle = (Math.min(...leaves) + Math.max(...leaves)) / 2; // the crown's height at size 1
+  let pools = 0;
+  for (const [ox, oz, size] of ground.extras.plants.oaks) {
+    SETS.forEach(([name, height, compass], set) => {
+      if (name === 'low') return;
+      const top = heightAt(ox, oz) + middle * size;
+      let x = ox; let z = oz;
+      for (let k = 0; k < 8; k++) { // the ground under the shade isn't level with the oak's foot
+        const out = (top - heightAt(x, z)) / Math.tan(height * Math.PI / 180);
+        x = ox - Math.sin(compass * Math.PI / 180) * out; z = oz - Math.cos(compass * Math.PI / 180) * out;
+      }
+      // 3 m inside the square, and farther from any stone than its shadow reaches from that high
+      if (Math.min(x - 31, 79 - x, z + 29, 19 - z) < 3 || solids.some(([a, b]) => Math.hypot(a - x, b - z) < 7)) return;
+      pools++;
+      for (const [who, picture] of [['ground', groundShadows], ['body', bodies]]) {
+        const light = discAt(picture, x, z, set, 1);
+        assert.ok(light <= 0.6, `${name}, oak ${ox}, ${oz}: the ${who} at ${x.toFixed(1)}, ${z.toFixed(1)} has ${light.toFixed(2)}`);
+      }
+    });
+  }
+  assert.ok(pools >= 7, `only ${pools} pools checked`);
+});
+
+test('Story 168: in the low set the east oak\'s shade takes light from the sunny side of the column at (60, -3), and in the moon and high sets takes none', () => {
+  /** The mean light of one set on the faces of a column's shaft that look toward that set's light. */
+  const sunny = (x, z, set) => {
+    const [, , compass] = SETS[set];
+    const [tx, tz] = [Math.sin(compass * Math.PI / 180), Math.cos(compass * Math.PI / 180)];
+    const corners = parts.filter((s) => s.name === `shaft ${x} ${z}`).flatMap((s) => s.tris.flat()).filter(({ n }) => n[0] * tx + n[2] * tz > 0.7);
+    return corners.reduce((s, { uv2 }) => s + stoneSun(uv2, set), 0) / corners.length;
+  };
+  SETS.forEach(([name], set) => {
+    // columns that stand in the open in all three sets
+    const open = Math.min(...[[54, -14], [66, -2], [74, -3], [74, -17]].map(([x, z]) => sunny(x, z, set)));
+    const own = sunny(60, -3, set);
+    const says = `${name}: ${own.toFixed(2)} on the column, ${open.toFixed(2)} on the least lit open one`;
+    if (name === 'low') assert.ok(own < open - 0.08, says);
+    else assert.ok(own > open - 0.05, says);
+  });
+});
+
+test('Story 168: a moved oak, a changed near oak or a changed leaf picture no longer matches the light\'s fingerprint', () => {
+  const stored = stone.extras.light.shape;
+  assert.equal(fingerprint(stone, ground, plants), stored);
+  const [first, ...others] = ground.extras.plants.oaks;
+  const moved = { ...ground, extras: { ...ground.extras, plants: { ...ground.extras.plants, oaks: [[first[0] + 0.5, ...first.slice(1)], ...others] } } };
+  assert.notEqual(fingerprint(stone, moved, plants), stored, 'an oak moved');
+  for (const name of ['oak_near_bark', 'oak_near_leaf']) {
+    const reshaped = { ...plants, meshes: plants.meshes.map((m) => (m.name === name ? { ...m, position: m.position.map((v, i) => (i ? v : v + 0.1)) } : m)) };
+    assert.notEqual(fingerprint(stone, ground, reshaped), stored, `${name} reshaped`);
+  }
+  const repainted = { ...plants, picture: () => Buffer.from('other leaves') };
+  assert.notEqual(fingerprint(stone, ground, repainted), stored, 'the leaf picture changed');
+});
+
+test('Story 168: all of the corner\'s model files together are at most 2,000,000 bytes, and the ground file carries the patches\' numbers', () => {
+  const total = stone.bytes + ground.bytes + plants.bytes;
+  assert.ok(total <= 2e6, `${total} bytes`);
+  assert.deepEqual(ground.extras.softPatches, { strength: 0.5, maxStretch: 2.5, goneM: 3.5 });
 });
 
 // ---------- the edge (story 164) ----------

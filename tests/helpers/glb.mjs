@@ -71,14 +71,18 @@ export function readPng(b) {
 }
 
 /**
- * The sha256 that ties stored light to shapes: over each file's nodes, then the bytes behind each of its accessors.
- * Example: assert.equal(stone.extras.light.shape, fingerprint(stone, ground)); // both from readGlb, stone first
+ * The sha256 that ties stored light to shapes: over the stone's and the ground's nodes and the bytes behind each of their
+ * accessors, then what shades as an oak (story 168): the oaks' places, the near oak's two meshes and the leaf picture.
+ * Example: assert.equal(stone.extras.light.shape, fingerprint(stone, ground, plants)); // all three from readGlb
  */
-export function fingerprint(...files) {
+export function fingerprint(stone, ground, plants) {
   const hash = createHash('sha256');
-  for (const { json, bin } of files) {
+  for (const { json, bin } of [stone, ground]) {
     hash.update(JSON.stringify(json.nodes));
     for (const a of json.accessors) { const v = json.bufferViews[a.bufferView]; hash.update(bin.subarray(v.byteOffset, v.byteOffset + v.byteLength)); }
   }
+  hash.update(JSON.stringify(ground.extras.plants.oaks));
+  for (const m of plants.meshes.filter((mesh) => mesh.name.startsWith('oak_near_'))) hash.update(JSON.stringify([m.position, m.uv, m.index]));
+  hash.update(plants.picture('RuinsLeaf colour'));
   return hash.digest('hex');
 }

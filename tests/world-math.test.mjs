@@ -797,7 +797,7 @@ function loadFullWorldWithMocks() {
 
   vm.runInNewContext(
     code +
-      '\nthis.__World = { WATER_Y, CHUNK, VIEW_RADIUS, DAY_SKY_MAX_LIT, scene, camera, renderer, sun, hemiLight, heightAt, terrainNormalAt, climateAt, surfaceAt, terrainColor, getNearbyColliders, setTotemCollider, clearTotemCollider, updateChunks, setQuality, getQuality, getViewRadius, updateChunkCulling, isChunkCulled, setSkyProgress, updateEnvironment, addConstellation, constellationNameFor, landSpot, waterSpot, chunks };',
+      '\nthis.__World = { WATER_Y, CHUNK, VIEW_RADIUS, DAY_SKY_MAX_LIT, scene, camera, renderer, sun, hemiLight, heightAt, terrainNormalAt, climateAt, surfaceAt, terrainColor, getNearbyColliders, setTotemCollider, clearTotemCollider, updateChunks, setQuality, getQuality, getViewRadius, updateChunkCulling, isChunkCulled, sphereInView: (...sphere) => sphereInView(...sphere), setSkyProgress, updateEnvironment, addConstellation, constellationNameFor, landSpot, waterSpot, chunks };',
     sandbox
   );
 
@@ -1624,6 +1624,9 @@ test('Per-chunk frustum culling hides chunks behind the camera and restores them
   assert.equal(W.isChunkCulled(0, 1), true, 'chunk behind the camera must be culled');
   assert.equal(W.isChunkCulled(1, 1), true, 'chunk behind-right must be culled');
   assert.equal(W.isChunkCulled(-1, 1), true, 'chunk behind-left must be culled');
+
+  // story 168: the soft patches ask the same view
+  assert.deepEqual([-10, 10, 1].map((z) => W.sphereInView(0, 1.6, z, 2)), [true, false, true], 'a ball in front, one behind, and one round the camera');
 
   // Culled chunk meshes must actually be hidden
   const behind = [...W.chunks.values()].find(c => c.cx === 0 && c.cz === 1);

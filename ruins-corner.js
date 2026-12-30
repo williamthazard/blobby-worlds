@@ -28,6 +28,8 @@ const RuinsCorner = (() => {
     return out;
   };
 
+  const PATCH_NUMBERS = ['strength', 'maxStretch', 'goneM']; // the soft patches', kept with the ground (story 168)
+
   /** True if `list` is a list of rows of at least `n` numbers. */
   const rows = (list, n) => Array.isArray(list) && list.every((row) => Array.isArray(row) && row.length >= n && row.every(Number.isFinite));
   const groups = (list, n) => Array.isArray(list) && list.every((group) => rows(group, n));
@@ -41,7 +43,9 @@ const RuinsCorner = (() => {
     if (!meshes.every((m) => m.material && m.material.aoMap && m.material.emissiveMap)) return false;
     // The bodies picture comes as the ground's metallicRoughness texture, which the loader puts in roughnessMap.
     if (key === 'ruins_ground') {
-      return !!(meshes[0].material.map && meshes[0].material.roughnessMap) && Number.isFinite(scene.userData.fogHidePx) && plantsWhole(scene.userData.plants);
+      const patch = scene.userData.softPatches;
+      return !!(meshes[0].material.map && meshes[0].material.roughnessMap) && Number.isFinite(scene.userData.fogHidePx) &&
+        !!patch && PATCH_NUMBERS.every((key) => Number.isFinite(patch[key]) && patch[key] > 0) && plantsWhole(scene.userData.plants);
     }
     if (!Number.isFinite(scene.userData.light && scene.userData.light.switchHeight)) return false;
     return [scene.userData.solids, scene.userData.clear].every((list) => Array.isArray(list) && list.every(Array.isArray));
@@ -101,19 +105,23 @@ const RuinsCorner = (() => {
     mat.customProgramCacheKey = () => key;
   }
 
-  /**
-   * After the swap, every MeshStandardMaterial under the `player` object takes the sun's or moon's light only as far as
-   * the bodies picture says at its mesh's own place; lamps light it as before. Otherwise does nothing.
-   * Call once, before the shaders are made ready.
-   */
-  function shadeHero(player) {
+  // The materials already dealt with. Not marked in userData: a clone copies that but loses the change.
+  const shaded = new WeakSet();
+
+  function shade(root, animal) {
     if (state !== 'swapped') return;
+    // A model still on its way leaves its owner sunlit: only the parts built in code would darken.
+    const rig = root.userData.glbRig || root.userData.animalRig;
+    const late = !!rig && !rig.ready && !rig.failed;
+    if (late && animal) return;
     // A Set: many meshes share one material, and it must be changed only once.
     const mats = new Set();
-    player.traverse((o) => { if (o.material && o.material.isMeshStandardMaterial) mats.add(o.material); });
+    root.traverse((o) => { if (o.material && o.material.isMeshStandardMaterial && !shaded.has(o.material)) mats.add(o.material); });
     const corner = `vec2( ${SQUARE.x0.toFixed(1)}, ${SQUARE.z0.toFixed(1)} )`;
     const size = `vec2( ${(SQUARE.x1 - SQUARE.x0).toFixed(1)}, ${(SQUARE.z1 - SQUARE.z0).toFixed(1)} )`;
     for (const mat of mats) {
+      shaded.add(mat);
+      if (late) continue; // his stay sunlit also where an animal shares one
       const before = mat.onBeforeCompile;
       const key = mat.customProgramCacheKey(); // read first: three.js's own key is the text of onBeforeCompile
       mat.onBeforeCompile = (shader, renderer) => {
@@ -129,6 +137,20 @@ const RuinsCorner = (() => {
   }
 
   /**
+   * After the swap, every MeshStandardMaterial under the `player` object takes the sun's or moon's light only as far as
+   * the bodies picture says at its mesh's own place; lamps light it as before. Otherwise does nothing.
+   * Call once, before the shaders are made ready and before shadeAnimal: what he shares with an animal is his.
+   */
+  const shadeHero = (player) => shade(player, false);
+
+  /**
+   * The same for a friend, a wild animal or Wish. Past the square the picture gives its outermost pixels, which are fully
+   * lit. Call before the shaders are made ready, and again for each animal that appears later. Never for a Gloom: nearly
+   * black, it would lose its shape.
+   */
+  const shadeAnimal = (mesh) => shade(mesh, true);
+
+  /**
    * Swaps the corner in one go, if all the files are there. `world` is { scene, landmarks, textures, rebuildChunks }.
    * Call only before the shaders are made ready: the new materials must be compiled with the rest.
    */
@@ -141,7 +163,7 @@ const RuinsCorner = (() => {
       // First, while nothing has been changed yet: it reads the ground's pictures through a canvas, which can fail.
       const paint = meshesOf(ground)[0].material;
       oakSolids = RuinsMeadow.build({
-        scene: world.scene, square: SQUARE, pictures: { colour: paint.map.image, shadows: paint.emissiveMap.image },
+        scene: world.scene, square: SQUARE, pictures: { colour: paint.map.image, shadows: paint.emissiveMap.image, sky: paint.aoMap.image },
         circles: stone.userData.clear, plants: ground.userData.plants, shown, file: scenes.ruins_plants,
       });
     } catch (err) {
@@ -166,11 +188,16 @@ const RuinsCorner = (() => {
     }
     world.landmarks.swapCornerRuins(stone.userData.solids.concat(oakSolids));
     world.scene.add(stone, ground);
+    parts = { square: SQUARE, ground, stone, bodies, shown, settings: ground.userData.softPatches };
     circles = stone.userData.clear;
     switchHeight = stone.userData.light.switchHeight;
     state = 'swapped';
     world.rebuildChunks();
   }
+
+  let parts = null;
+  /** What SoftPatches.make() needs beside the scene, once the corner is swapped in; null before. */
+  const patchParts = () => parts;
 
   /** Which shadow set shows (F2): 'moon', 'low' or 'high', for a light `height` degrees up; `moon` if the moon gives it. */
   const setFor = (height, moon) => (moon ? 'moon' : height >= switchHeight ? 'high' : 'low');
@@ -287,5 +314,5 @@ const RuinsCorner = (() => {
     for (const end = Math.min(found.length, next + share); next < end; next++) lookAt(found[next], camera, scale);
   }
 
-  return { load, pending, trySwap, giveUp, shadeHero, setFor, followSky, shownSet, bounds, clearPlants, cutGround, beforePicture };
+  return { load, pending, trySwap, giveUp, shadeHero, shadeAnimal, patchParts, setFor, followSky, shownSet, bounds, clearPlants, cutGround, beforePicture };
 })();

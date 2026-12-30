@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { readGlb } from './helpers/glb.mjs';
+import { readGlb, readPng } from './helpers/glb.mjs';
 
 function makeMockThree() {
   class Vector2 {
@@ -178,7 +178,9 @@ function makeMockThree() {
       this.itemSize = itemSize;
       this.count = array.length / itemSize;
       this.needsUpdate = false;
+      this.updateRange = { offset: 0, count: -1 };
     }
+    setUsage() { return this; }
     getX(i) { return this.array[i * this.itemSize]; }
     getY(i) { return this.array[i * this.itemSize + 1]; }
     getZ(i) { return this.array[i * this.itemSize + 2]; }
@@ -803,7 +805,7 @@ function makeMockDocument({ withCanvas = false } = {}) {
   return doc;
 }
 
-function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRenderer = '', beforeRun } = {}) {
+function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRenderer = '', patchesFile = true, beforeRun } = {}) {
   const THREE = makeMockThree();
   const doc = makeMockDocument({ withCanvas: fullWorld, gpuRenderer });
   doc._gpuRenderer = gpuRenderer;
@@ -998,6 +1000,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
       audioCode, texturesCode, shadersCode, envCode,
       fs.readFileSync(new URL('../ruins-meadow.js', import.meta.url), 'utf8'),
       fs.readFileSync(new URL('../ruins-corner.js', import.meta.url), 'utf8'),
+      patchesFile ? fs.readFileSync(new URL('../soft-patches.js', import.meta.url), 'utf8') : '',
       regionsCode, worldCode,
       modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
     ]
@@ -1075,6 +1078,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'env.js',
     'ruins-meadow.js', // story 164
     'ruins-corner.js', // story 163
+    'soft-patches.js', // story 168
     'regions.js',
     'worlddef.js',
     'hub.js',
@@ -2964,12 +2968,13 @@ test('quality changes from the button and the step-down wait for a crossing to e
 const testWalk = () => ({ points: [[40, 40], [60, 40], [60, 60], [40, 60]], dist: 8, pitch: 0.2 });
 
 /** The game at a test address with a page that can make and keep elements; Begin already pressed. */
-function loadTimed({ hash = '#timing', walk = null, begin = true, fullWorld = false, userAgent = '', beforeRun } = {}) {
+function loadTimed({ hash = '#timing', walk = null, begin = true, fullWorld = false, userAgent = '', patchesFile, beforeRun } = {}) {
   const page = { made: 0, writes: 0, blurs: 0 };
   const h = loadGameHarness({
     hash,
     fullWorld,
     userAgent,
+    patchesFile,
     beforeRun: (sandbox, doc) => {
       const makeCanvas = doc.createElement; // the full world draws its textures on these
       doc.createElement = (tag) => {
@@ -3760,6 +3765,7 @@ const inSquare = (x, z) => x >= SQ.x0 && x <= SQ.x1 && z >= SQ.z0 && z <= SQ.z1;
  */
 const BROWN = { x0: 38, x1: 46, z0: 6, z1: 14 };
 const SHADE = { x0: 64, x1: 72, z0: 8, z1: 16 };
+const DIM = { x0: 52, x1: 60, z0: 6, z1: 14 };
 const within = (b, x, z) => x >= b.x0 && x < b.x1 && z >= b.z0 && z < b.z1;
 function madeUpPicture(at) {
   const data = new Uint8ClampedArray(48 * 48 * 4);
@@ -3769,6 +3775,8 @@ function madeUpPicture(at) {
 const PICTURES = {
   colour: madeUpPicture((x, z) => (within(BROWN, x, z) ? [130, 100, 60, 255] : [70, 130, 50, 255])),
   shadows: madeUpPicture((x, z) => [255, within(SHADE, x, z) ? 0 : 255, 255, 255]),
+  // the sky shade: open everywhere but for one patch that sees less of the sky
+  sky: madeUpPicture((x, z) => [within(DIM, x, z) ? 102 : 255, 0, 0, 255]),
 };
 
 /** A stand-in for what GLTFLoader hands over, made from the shipped file, so the tests follow the real one. */
@@ -3779,6 +3787,7 @@ function shippedScene(THREE, key) {
   for (const m of file.meshes) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(m.position), 3));
+    geo.setIndex(new THREE.BufferAttribute(new Uint32Array(m.index), 1)); // the soft patches read the drawn heights
     const material = new THREE.MeshStandardMaterial({ name: m.material.name, map: { of: key } });
     if (m.material.occlusionTexture) material.aoMap = { of: key, slot: 'sky' };
     if (m.material.emissiveTexture) material.emissiveMap = { of: key, slot: 'shadows' };
@@ -3786,7 +3795,10 @@ function shippedScene(THREE, key) {
     if (key === 'ruins_ground') {
       material.map.image = PICTURES.colour;
       material.emissiveMap.image = PICTURES.shadows;
+      if (material.aoMap) material.aoMap.image = PICTURES.sky;
+      if (material.roughnessMap) material.roughnessMap.image = PICTURES.shadows; // the stored light at a body
     }
+    if (key === 'ruins_plants') geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(m.color), 3));
     const mesh = new THREE.Mesh(geo, material);
     mesh.name = m.name;
     mesh.isMesh = true;
@@ -3799,9 +3811,9 @@ function shippedScene(THREE, key) {
 /**
  * The full game, still on its title, with a fake loader for the corner's files (today's other models fail at once, as without a loader).
  * answer(key) is 'now', 'error', 'broken', 'hold' (deliver later with h.deliver()) or 'no <slot>' (that light picture left out).
- * switchHeight, if given, replaces the one the files carry.
+ * switchHeight, if given, replaces the one the files carry; with patchesFile false soft-patches.js could not be fetched.
  */
-function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo = [], switchHeight } = {}) {
+function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo = [], switchHeight, patchesFile } = {}) {
   const asked = [];
   const held = [];
   const lines = [];
@@ -3810,6 +3822,7 @@ function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo 
     hash,
     fullWorld: true,
     begin: false,
+    patchesFile,
     beforeRun: (sandbox, doc) => {
       THREE = sandbox.THREE;
       // The grass reads the ground's pictures back through a canvas.
@@ -4157,7 +4170,8 @@ test('Story 163: a model file with damaged contents is turned down before anythi
   const light = { switchHeight: 24 };
   const ground = { map: {}, roughnessMap: {}, ...lit };
   const plants = { oaks: [[50, 0, 1, 0]], bushes: [[[52, 0, 1, 0]]], patches: [[54, 0, 1, 0xffd21e]], edgeFlowers: [[[56, 0, 1, 0, 0xffd21e]]] };
-  const described = (extras) => scene({ fogHidePx: 6, plants, ...extras }, ground);
+  const softPatches = { strength: 0.5, maxStretch: 2.5, goneM: 3.5 };
+  const described = (extras) => scene({ fogHidePx: 6, softPatches, plants, ...extras }, ground);
   const oakFile = (names, material = { map: {} }) => ({ userData: {}, traverse(see) { for (const name of names) see({ isMesh: true, name, material }); } });
   const OAK = ['oak_near_bark', 'oak_near_leaf', 'oak_far_bark', 'oak_far_leaf'];
   const whole = { ruins_stone: scene({ solids: [[50, -6, 1, 2, 1]], clear: [[50, -6, 1]], light }, lit), ruins_ground: described({}), ruins_plants: oakFile(OAK) };
@@ -4177,6 +4191,11 @@ test('Story 163: a model file with damaged contents is turned down before anythi
     'an oak without one of its four meshes': { ruins_plants: oakFile(OAK.slice(1)) },
     'an oak without its pictures': { ruins_plants: oakFile(OAK, {}) },
     'a ground without the fog rule’s number': { ruins_ground: described({ fogHidePx: undefined }) },
+    // story 168
+    'a ground without the soft patches’ numbers': { ruins_ground: described({ softPatches: undefined }) },
+    'a soft patch number left out': { ruins_ground: described({ softPatches: { strength: 0.5, maxStretch: 2.5 } }) },
+    'a soft patch number that is nothing': { ruins_ground: described({ softPatches: { ...softPatches, goneM: 0 } }) },
+    'a soft patch number that is no number': { ruins_ground: described({ softPatches: { ...softPatches, strength: '0.5' } }) },
     'a ground without plant places': { ruins_ground: described({ plants: undefined }) },
     'an oak place cut short': { ruins_ground: described({ plants: { ...plants, oaks: [[50, 0, 1]] } }) },
     'a bush group that is no list': { ruins_ground: described({ plants: { ...plants, bushes: [7] } }) },
@@ -4317,11 +4336,15 @@ function realMaterials({ unreadable = false, bushes = [], bushLate = false } = {
       files[key] = { scene, material, sets: material.emissiveMap, sky: material.aoMap };
     }
     files.ruins_ground.material.map.image = files.ruins_ground.material.emissiveMap.image = green;
-    Object.assign(files.ruins_ground.scene.userData, { fogHidePx: 6,
+    files.ruins_ground.material.aoMap.image = { width: 1, height: 1, data: [255, 255, 255, 255] };
+    Object.assign(files.ruins_ground.scene.userData, { fogHidePx: 6, softPatches: { strength: 0.5, maxStretch: 2.5, goneM: 3.5 },
       plants: { oaks: [[50, 0, 1, 0]], bushes, patches: [], edgeFlowers: [] } });
     files.ruins_plants = { scene: new THREE.Group() };
     for (const name of ['oak_near_bark', 'oak_near_leaf', 'oak_far_bark', 'oak_far_leaf']) {
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ map: new THREE.Texture() }));
+      // packed as the real file's colours are: whole numbers, four bytes a corner, interleaved
+      const bytes = new THREE.InterleavedBuffer(new Uint8Array(mesh.geometry.attributes.position.count * 4).fill(200), 4);
+      mesh.geometry.setAttribute('color', new THREE.InterleavedBufferAttribute(bytes, 3, 0, true));
       mesh.name = name;
       files.ruins_plants.scene.add(mesh);
     }
@@ -4358,6 +4381,7 @@ function realMaterials({ unreadable = false, bushes = [], bushLate = false } = {
       bushShapes,
       bushArrives,
       shadeHero: RuinsCorner.shadeHero,
+      shadeAnimal: RuinsCorner.shadeAnimal,
       stone: { ...files.ruins_stone, material: files.ruins_stone.scene.children[0].material },
       ground: { ...files.ruins_ground, bodies, material: files.ruins_ground.scene.children[0].material },
     };`, context);
@@ -4825,4 +4849,608 @@ test('Story 164: the grass shader builds from three.js’s own, and the mirror s
   assert.ok(matte === plain.replace(END, `${END}\n${NO_SHINE}`), 'only that line differs');
   assert.ok(compile(ground.material).fragmentShader.includes(NO_SHINE), 'the square’s ground has no shine');
   assert.ok(!compile(stone.material).fragmentShader.includes(NO_SHINE), 'the stone keeps its shine');
+});
+
+// ---------- Story 168: animals in the shade, darker crowns, darker tufts ----------
+/** One mesh a material, under one group: a hero or an animal as shadeHero and shadeAnimal see one. */
+const body = (THREE, ...materials) => new THREE.Group().add(...materials.map((m) => new THREE.Mesh(new THREE.BufferGeometry(), m)));
+const compiled = (THREE, material) => {
+  const { physical } = THREE.ShaderLib;
+  const shader = { uniforms: {}, vertexShader: physical.vertexShader, fragmentShader: physical.fragmentShader };
+  material.onBeforeCompile(shader);
+  return shader;
+};
+
+test('Story 168: an animal in a column’s stored shadow has under 0.2 of the sun’s or moon’s light, and all of it outside the square', () => {
+  const { THREE, shadeHero, shadeAnimal, ground } = realMaterials();
+  const [mine, his] = [new THREE.MeshStandardMaterial(), new THREE.MeshStandardMaterial()];
+  shadeHero(body(THREE, his));
+  shadeAnimal(body(THREE, mine));
+  const shader = compiled(THREE, mine);
+  // one shader for all of them: nothing more to compile
+  assert.equal(mine.customProgramCacheKey(), his.customProgramCacheKey());
+  assert.ok(shader.fragmentShader === compiled(THREE, his).fragmentShader && shader.vertexShader === compiled(THREE, his).vertexShader);
+
+  // Where the shader reads the picture, and what it makes of the value there.
+  assert.ok(shader.vertexShader.includes('vBodiesUv = ( modelMatrix[ 3 ].xz - vec2( 31.0, -29.0 ) ) / vec2( 48.0, 48.0 );'));
+  assert.ok(shader.uniforms.uBodies.value === ground.bodies);
+  assert.ok(shader.fragmentShader.includes('directLight.color *= bodyLight;'));
+
+  // The shipped bodies picture, beside the column at (60, -3) and clear of every solid.
+  const file = readGlb(new URL('../assets/sd/ruins_ground.glb', import.meta.url));
+  const { width, height, channels, data } = readPng(file.picture('RuinsGround bodies'));
+  const solids = fileExtras('ruins_stone').solids;
+  // Outside the square the picture gives its outermost pixels, not its other side: those are fully lit.
+  const { textures, samplers, materials } = file.json;
+  const wrap = samplers[textures[materials[0].pbrMetallicRoughness.metallicRoughnessTexture.index].sampler];
+  assert.deepEqual([wrap.wrapS, wrap.wrapT], [33071, 33071], 'clamped to its edge');
+  for (let k = 0; k < width; k++) {
+    for (const at of [k, (height - 1) * width + k, k * width, k * width + width - 1]) {
+      for (let c = 0; c < 3; c++) assert.ok(data[at * channels + c] >= 250, `outermost pixel ${at}, channel ${c}: ${data[at * channels + c]}`);
+    }
+  }
+  for (const [channel, set] of ['moon', 'low', 'high'].entries()) {
+    let darkest = [1];
+    for (let x = 55; x <= 65; x += 0.25) {
+      for (let z = -8; z <= 2; z += 0.25) {
+        if (solids.some((c) => Math.hypot(x - c[0], z - c[1]) <= c[2])) continue;
+        const px = Math.floor((x - SQ.x0) / 48 * width);
+        const py = Math.floor((z - SQ.z0) / 48 * height);
+        const value = data[(py * width + px) * channels + channel] / 255;
+        if (value < darkest[0]) darkest = [value, x, z];
+      }
+    }
+    assert.ok(darkest[0] < 0.2, `${set}: ${darkest[0]} of the light in the column’s shadow, at ${darkest[1]}, ${darkest[2]}`);
+  }
+});
+
+test('Story 168: a copy of an animal’s changed material is changed again, and a model still on its way leaves its owner sunlit', () => {
+  const { THREE, shadeHero, shadeAnimal } = realMaterials();
+  const times = (m) => m.customProgramCacheKey().split('ruins_bodies').length - 1;
+  const make = () => new THREE.MeshStandardMaterial();
+
+  const first = make();
+  shadeAnimal(body(THREE, first));
+  const copy = first.clone();
+  assert.equal(times(copy), 0, 'a clone loses the change');
+  shadeAnimal(body(THREE, first, copy));
+  assert.deepEqual([times(first), times(copy)], [1, 1]);
+  assert.ok(compiled(THREE, copy).uniforms.uBodies, 'the copy reads the bodies picture');
+
+  const [shared, rest, own] = [make(), make(), make()];
+  const hero = body(THREE, shared, rest);
+  hero.userData.glbRig = { ready: false };
+  shadeHero(hero);
+  shadeAnimal(body(THREE, shared, own));
+  assert.deepEqual([times(shared), times(rest), times(own)], [0, 0, 1], 'what a late hero shares stays sunlit with him');
+
+  const late = make();
+  const animal = body(THREE, late);
+  animal.userData.animalRig = { ready: false, failed: false };
+  shadeAnimal(animal);
+  assert.equal(times(late), 0, 'a late animal is not half shaded');
+  animal.userData.animalRig.failed = true;
+  shadeAnimal(animal);
+  assert.equal(times(late), 1, 'its stand-in is what will be drawn');
+});
+
+test('Story 168: at #ruins friends, wild animals and Wish are shaded before the first compile and when they appear later, and no Gloom is; elsewhere none', () => {
+  for (const hash of ['#ruins', '#ruins-today', '#timing', '']) {
+    const corner = hash === '#ruins';
+    const h = loadCorner({ hash });
+    // As in a real page, a creature made from now on settles at once: here on its stand-in, as no model arrives.
+    h.sandbox.THREE.GLTFLoader = class { load(url, ok, _progress, no) { no(new Error('no such file here')); } };
+    h.sandbox.THREE.SkeletonUtils = { clone() {} }; // without it a creature never says whether its model is coming
+    const standards = (roots) => roots.flatMap((root) => {
+      const out = [];
+      root.traverse((o) => { if (o.material && o.material.isMeshStandardMaterial) out.push(o.material); });
+      return out;
+    });
+    const shadedOnes = (mats) => mats.filter((m) => String(m.customProgramCacheKey()).includes('ruins_bodies')).length;
+    let atCompile;
+    h.dbg.renderer.compile = () => {
+      if (atCompile) return;
+      const animals = h.scene.children.filter((o) => o.userData.animalRig);
+      const mats = standards(animals);
+      const gloom = standards(h.scene.children.filter((o) => o.userData.eyeMat));
+      atCompile = { animals: animals.length, mats: mats.length, shaded: shadedOnes(mats), gloom: gloom.length, shadedGloom: shadedOnes(gloom) };
+    };
+    h.boot();
+    h.begin();
+    assert.ok(atCompile.animals > 10 && atCompile.mats > 20 && atCompile.gloom > 5, `${hash}: ${JSON.stringify(atCompile)}`);
+    assert.equal(atCompile.shaded, corner ? atCompile.mats : 0, `${hash}: at the first compile`);
+    assert.equal(atCompile.shadedGloom, 0, `${hash}: a ready-made Gloom`);
+
+    // Animals of one kind share materials, shaded at the boot; give each newcomer one of its own as well.
+    const { makeCritter } = h.dbg.Models;
+    h.dbg.Models.makeCritter = (...args) => {
+      const mesh = makeCritter.apply(h.dbg.Models, args);
+      mesh.add(new h.THREE.Mesh(new h.THREE.BufferGeometry(), new h.sandbox.THREE.MeshStandardMaterial()));
+      return mesh;
+    };
+    h.dbg.addFollower(h.dbg.P.x + 1, h.dbg.P.y, h.dbg.P.z, null, h.dbg.Animals.RARE_SPECIES[0]);
+    h.dbg.spawnWild();
+    h.dbg.spawnGloom();
+    const later = [h.dbg.wish.mesh, h.dbg.followers.at(-1).mesh, h.dbg.wild.at(-1).mesh];
+    for (const [i, mesh] of later.entries()) {
+      const mats = standards([mesh]);
+      assert.ok(mats.length > 0, `${hash}: animal ${i} has materials`);
+      assert.equal(shadedOnes(mats), corner ? mats.length : 0, `${hash}: ${['Wish', 'the new friend', 'the new wild animal'][i]}`);
+    }
+    const gloom = standards([h.dbg.glooms.at(-1).mesh]);
+    assert.ok(gloom.length > 0 && shadedOnes(gloom) === 0, `${hash}: a new Gloom keeps today’s materials`);
+  }
+});
+
+test('Story 168: each oak’s crown is 0.45 as bright at its bottom as at its top, near and far, and the bark is as it was', () => {
+  const { world } = realMaterials();
+  const meshes = [];
+  world.traverse((o) => { if (o.isMesh && /^ruins_(leaf|bark)$/.test(o.material.customProgramCacheKey())) meshes.push(o); });
+  assert.equal(meshes.length, 4, 'bark and leaf, near and far');
+  for (const { material, geometry } of meshes) {
+    const { position, color } = geometry.attributes;
+    for (let i = 0; i < position.count; i++) {
+      // the made-up crown is a box, every colour 200: its corners are its very bottom and top
+      const bottom = material.customProgramCacheKey() === 'ruins_leaf' && position.getY(i) < 0;
+      for (const v of [color.getX(i), color.getY(i), color.getZ(i)]) assert.equal(v, bottom ? 90 : 200, `corner ${i}`);
+    }
+  }
+});
+
+test('Story 168: a tuft on ground that sees less of the sky is as much darker than one on open ground', () => {
+  const h = corner164();
+  const tufts = squaresOf(h).filter((s) => s.tufts).flatMap((s) => s.plants.map((p, i) => ({ ...p, red: s.mesh.instanceColor.array[i * 3] })));
+  const inside = tufts.filter((p) => inSquare(p.x, p.z));
+  const dim = inside.filter((p) => within(DIM, p.x, p.z));
+  const open = inside.filter((p) => !within(DIM, p.x, p.z));
+  assert.ok(dim.length > 100 && open.length > 1000, `${dim.length} tufts under the patch, ${open.length} in the open`);
+  for (const p of dim) assert.ok(Math.abs(p.red - open[0].red * 0.4) < 0.001, `at ${p.x}, ${p.z}: ${p.red} of ${open[0].red}`);
+});
+
+// ---------- Story 168: the soft patches under moving things ----------
+const PATCH_POINTS = 49; // 7 x 7 to a patch, the middle one in the middle
+const PATCH_CORNERS = 216; // drawn for one patch
+
+/** The drawn height of `triangles` (nine numbers each) at (x, z), the highest there is; -Infinity where there is none. */
+function drawnAt(triangles, x, z) {
+  let best = -Infinity;
+  for (const [ax, ay, az, bx, by, bz, cx, cy, cz] of triangles) {
+    const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+    if (Math.abs(d) < 1e-6) continue;
+    const u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d;
+    const v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
+    if (u >= -1e-6 && v >= -1e-6 && u + v <= 1 + 1e-6) best = Math.max(best, u * ay + v * by + (1 - u - v) * cy);
+  }
+  return best;
+}
+const trianglesOf = (m) => Array.from({ length: m.index.length / 3 }, (_, t) =>
+  [0, 1, 2].flatMap((k) => m.position.slice(m.index[t * 3 + k] * 3, m.index[t * 3 + k] * 3 + 3)));
+
+/**
+ * SoftPatches alone with the real three.js, on the shipped ground and stones, packed as the real page holds them
+ * (whole numbers, with the node's place and size). `light` is the stored light at every body, per set;
+ * `fog` is [near, far] and `strength` stands in for the ground file's own.
+ */
+function patches({ light = [255, 255, 255], set = [0, 0, 1], fog = null, strength = fileExtras('ruins_ground').softPatches.strength } = {}) {
+  const read = (name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+  const context = vm.createContext({ console });
+  vm.runInContext(read('vendor/three.min.js'), context);
+  vm.runInContext(`const WATER_Y = 0; var land = 5; const heightAt = () => land;
+    var inView = true, asked = []; const sphereInView = (...sphere) => { asked.push(sphere); return inView; };
+    const document = { createElement: () => ({ getContext: () => ({
+      createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+      drawImage(img) { this.img = img; }, getImageData() { return { data: this.img.data }; },
+    }) }) };
+    ${read('soft-patches.js')}
+    var out = { THREE, SoftPatches };`, context);
+  const { THREE, SoftPatches } = context.out;
+  const triangles = [];
+  const load = (key) => {
+    const root = new THREE.Group();
+    const mid = [55, 8, -5];
+    for (const m of readGlb(new URL(`../assets/sd/${key}.glb`, import.meta.url)).meshes) {
+      for (const t of trianglesOf(m)) triangles.push(t);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(Int16Array.from(m.position, (v, i) => Math.round((v - mid[i % 3]) / 32 * 32767)), 3, true));
+      geo.setIndex(new THREE.BufferAttribute(Uint32Array.from(m.index), 1));
+      const mesh = new THREE.Mesh(geo);
+      mesh.position.set(...mid);
+      mesh.scale.setScalar(32);
+      root.add(mesh);
+    }
+    return root;
+  };
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x000000, 0.6));
+  if (fog) scene.fog = new THREE.Fog(0xffffff, ...fog);
+  const ground = load('ruins_ground');
+  const groundOnly = triangles.slice();
+  const stone = load('ruins_stone');
+  SoftPatches.make({
+    scene, square: SQ, ground, stone, shown: { value: set },
+    bodies: { image: { width: 1, height: 1, data: [...light, 255] } },
+    settings: { ...fileExtras('ruins_ground').softPatches, strength },
+  });
+  const sun = new THREE.DirectionalLight(0xffffff, 1);
+  const camera = new THREE.PerspectiveCamera();
+  const mesh = scene.getObjectByName('soft_patches');
+  const a = mesh.geometry.attributes;
+  /** One picture, `seconds` after the last: the sun `height` degrees up towards +x, then the bodies; hands back each drawn patch's points. A body with a `who` is remembered from picture to picture. */
+  const draw = (bodies, height = 47, seconds = 1 / 60) => {
+    sun.position.set(Math.cos(height * Math.PI / 180) * 75, Math.sin(height * Math.PI / 180) * 75, 0);
+    camera.position.set(55, 12, 5);
+    assert.ok(SoftPatches.begin(camera, sun, seconds), 'made');
+    for (const b of bodies) SoftPatches.add(b.x, b.y, b.z, 0.48, 1, b.who);
+    SoftPatches.end();
+    return Array.from({ length: mesh.geometry.drawRange.count / PATCH_CORNERS }, (_, n) => Array.from({ length: PATCH_POINTS }, (_, i) => {
+      const k = n * PATCH_POINTS + i;
+      return { x: a.position.getX(k), y: a.position.getY(k), z: a.position.getZ(k), alpha: a.color.getW(k), dark: a.color.getW(k) * (1 - a.color.getX(k)) };
+    }));
+  };
+  /** As draw(), with the land past the square at `height`: below 0 it is a lake's bed. */
+  const drawOnLand = (height, bodies) => {
+    vm.runInContext(`land = ${height}`, context);
+    return draw(bodies);
+  };
+  const body = (x, z, up = 0) => ({ x, y: drawnAt(triangles, x, z) + up, z });
+  return { THREE, SoftPatches, scene, mesh, draw, drawOnLand, body, triangles, groundOnly, view: context };
+}
+const onGround = once(() => patches());
+const middle = (patch) => patch[24];
+/** A patch's length (away from the light) and width. */
+const sizeOf = (patch) => [Math.hypot(patch[45].x - patch[3].x, patch[45].z - patch[3].z), Math.hypot(patch[27].x - patch[21].x, patch[27].z - patch[21].z)];
+/** True where nothing of stone stands within 3 m. */
+function openGround(p, x, z) {
+  for (let dx = -3; dx <= 3; dx += 0.5) {
+    for (let dz = -3; dz <= 3; dz += 0.5) {
+      if (drawnAt(p.triangles, x + dx, z + dz) - drawnAt(p.groundOnly, x + dx, z + dz) > 0.001) return false;
+    }
+  }
+  return true;
+}
+
+test('Story 168: on flat ground at 0, 3 and 8 lit a patch’s middle is under the body or up to a third of its extra length away from the light', () => {
+  const p = onGround();
+  const at = p.body(50, 8);
+  for (const height of [49, 14, 47]) {
+    const [patch] = p.draw([at], height);
+    const [long, wide] = sizeOf(patch);
+    const away = at.x - middle(patch).x; // the sun stands towards +x
+    assert.ok(away >= -1e-6 && away <= (long - wide) / 3 + 1e-6, `at ${height}°: ${away} of ${long - wide} more length`);
+    assert.ok(Math.abs(middle(patch).z - at.z) < 1e-4, 'and not to a side');
+  }
+});
+
+test('Story 168: every point of a patch lies 10 to 14 cm above the drawn ground, also on the steepest slope, and none more than 0.4 m above the feet', () => {
+  const p = onGround();
+  // the steepest triangle of open ground, well inside the square
+  let steepest = { rise: 0 };
+  for (const t of p.groundOnly) {
+    const x = (t[0] + t[3] + t[6]) / 3, z = (t[2] + t[5] + t[8]) / 3;
+    const rise = Math.max(t[1], t[4], t[7]) - Math.min(t[1], t[4], t[7]);
+    if (rise > steepest.rise && x > 35 && x < 75 && z > -25 && z < 15 && openGround(p, x, z)) steepest = { x, z, rise };
+  }
+  assert.ok(steepest.rise > 0.05, `a slope to stand on: ${steepest.rise} m in one metre`);
+  for (const [x, z] of [[50, 8], [steepest.x, steepest.z]]) {
+    for (const height of [49, 14]) {
+      const at = p.body(x, z);
+      const [patch] = p.draw([at], height);
+      for (const point of patch) {
+        const above = point.y - drawnAt(p.groundOnly, point.x, point.z);
+        assert.ok(above > 0.1 && above < 0.14, `at ${point.x}, ${point.z}: ${above} above the ground`);
+        assert.ok(point.alpha === 0 || point.y - at.y <= 0.4, `${point.y - at.y} above the feet`);
+      }
+    }
+  }
+});
+
+test('Story 168: beside the standing column at (60, -3) a patch never climbs it', () => {
+  const p = onGround();
+  for (const [x, z] of [[58.8, -3], [61.2, -3], [60, -1.8], [60, -4.2]]) {
+    const at = { x, y: drawnAt(p.groundOnly, x, z), z };
+    const [patch] = p.draw([at], 14);
+    // the unseen points too: one high on the wall would pull its neighbours' darkness up with it
+    for (const point of patch) assert.ok(point.y - at.y <= 0.4, `at ${point.x}, ${point.z}: ${point.y - at.y} above the feet`);
+  }
+});
+
+test('Story 168: someone standing on a stone has a flat patch 7 cm above its top that ends at the stone’s edge', () => {
+  const p = onGround();
+  const at = p.body(56.11, -2.21); // on the fallen column
+  assert.ok(at.y - drawnAt(p.groundOnly, at.x, at.z) > 0.8, 'he stands high up on it');
+  const [patch] = p.draw([at]);
+  assert.ok(Math.abs(middle(patch).y - at.y - 0.07) < 0.05 && middle(patch).alpha > 0, `${middle(patch).y - at.y} above his feet`);
+  // clearly past it: nothing high within the 12.5 cm between two kept heights
+  const past = patch.filter((point) => [-0.13, 0, 0.13].every((dx) => [-0.13, 0, 0.13].every((dz) => drawnAt(p.triangles, point.x + dx, point.z + dz) < at.y - 0.4)));
+  assert.ok(past.length > 0, `${past.length} points past the column’s edge`);
+  for (const point of past) assert.equal(point.alpha, 0, `nothing draped down the side at ${point.x}, ${point.z}`);
+  for (const point of patch) assert.ok(point.alpha === 0 || Math.abs(point.y - at.y - 0.07) <= 0.3, `flat: ${point.y - at.y}`);
+});
+
+test('Story 168: along the top of the fallen column a patch never drops into the crack where two broken lengths meet', () => {
+  const p = onGround();
+  const lying = fileExtras('ruins_stone').solids.filter(([x, z, r]) => r <= 0.75 && x > 54 && x < 58.3 && z > -4.6 && z < 0.6);
+  const topOf = (x, z) => Math.max(...lying.filter(([a, b, r]) => Math.hypot(a - x, b - z) <= r).map((c) => c[3])); // what holds him
+  const [from, to] = [[57.53, -0.46], [55.17, -3.37]];
+  const long = Math.hypot(to[0] - from[0], to[1] - from[1]);
+  const [ux, uz] = [(to[0] - from[0]) / long, (to[1] - from[1]) / long];
+  for (const side of [-0.3, 0, 0.3]) {
+    for (let d = 0; d <= long; d += 0.03) {
+      const [x, z] = [from[0] + ux * d - uz * side, from[1] + uz * d + ux * side];
+      const y = topOf(x, z);
+      const [patch] = p.draw([{ x, y, z }]);
+      assert.ok(middle(patch).alpha > 0.5 && middle(patch).y > y - 0.15, `${d.toFixed(2)} m along, ${side} m aside: ${(middle(patch).y - y).toFixed(2)} m from his feet`);
+    }
+  }
+});
+
+test('Story 168: over bare ground between stones a patch is held up only in a gap at most three kept heights wide, never at a point alone in a wider one', () => {
+  const p = onGround();
+  const inside = (triangles) => triangles.filter(([ax, , az, bx, , bz, cx, , cz]) => Math.max(ax, bx, cx) > 52 && Math.min(ax, bx, cx) < 60 && Math.max(az, bz, cz) > -7 && Math.min(az, bz, cz) < 3);
+  const [all, bare] = [inside(p.triangles), inside(p.groundOnly)];
+  const kept = 1 / 8; // patches keep eight heights a metre
+  let held = 0;
+  for (let x = 53; x <= 59; x += kept) {
+    for (let z = -6; z <= 2; z += kept) {
+      const low = drawnAt(bare, x, z);
+      const [patch] = p.draw([{ x, y: low + 1.3, z }], 90); // straight under the light, so its middle is here
+      const at = middle(patch).y - 0.07;
+      if (at < low + 0.3 || drawnAt(all, x, z) > at - 0.1) continue; // on the ground, or on a stone that is there
+      held++;
+      const stoneWithin = (dx, dz) => [1, 2, 3].find((i) => drawnAt(all, x + dx * i * kept, z + dz * i * kept) > at - 0.01) || Infinity;
+      const gap = Math.min(stoneWithin(1, 0) + stoneWithin(-1, 0), stoneWithin(0, 1) + stoneWithin(0, -1)) - 1;
+      assert.ok(gap <= 3, `held ${(at - low).toFixed(2)} m up at ${x}, ${z}, where no crack that narrow is`);
+    }
+  }
+  assert.ok(held > 0, 'the cracks are filled');
+});
+
+test('Story 168: when somebody leaps along the side of the fallen column the patch fades from one surface to the other, and never jumps', () => {
+  const p = onGround();
+  const seen = ([patch]) => (patch ? middle(patch) : { y: NaN, alpha: 0 }); // how high it lies and how strong it is in the middle
+  // from picture to picture
+  const leap = (who) => Array.from({ length: 30 }, (_, i) => {
+    const [x, z] = [54.9 + i * 0.06, -4.6 + i * 0.055];
+    return seen(p.draw([{ x, y: drawnAt(p.groundOnly, x, z) + 1.3, z, who }], 90));
+  });
+  const jumps = (pictures) => pictures.slice(1).filter((now, i) => Math.abs(now.y - pictures[i].y) > 0.3 && Math.max(now.alpha, pictures[i].alpha) > 0.2).length;
+  assert.ok(jumps(leap()) >= 3, 'this way crosses the jagged side of the kept heights again and again');
+  assert.equal(jumps(leap({})), 0);
+
+  // stepping off the column for good: on the ground, at its full strength, within a third of a second
+  const who = {};
+  const [on, off] = [[56.11, -2.21], [58, -5]];
+  const stand = ([x, z]) => seen(p.draw([{ ...p.body(x, z), who }]));
+  const top = stand(on);
+  let ground;
+  for (let i = 0; i < 20; i++) ground = stand(off);
+  assert.ok(top.alpha > 0.9 && ground.alpha > 0.9 && ground.y < top.y - 0.9, `${top.y} at ${top.alpha}, then ${ground.y} at ${ground.alpha}`);
+});
+
+test('Story 168: a patch’s fade takes as long at 20 pictures a second as at 60, never starts on a slope, and starts afresh for somebody who was out of view', () => {
+  const p = patches(); // its own: the land changes
+  const [column, grass] = [[56.11, -2.21], [58, -5]];
+  const strengths = (who, [x, z], count, rate = 60) => Array.from({ length: count }, () => {
+    const [patch] = p.draw([{ ...p.body(x, z), who }], 47, 1 / rate);
+    return patch ? middle(patch).alpha : 0;
+  });
+
+  for (const rate of [20, 60]) {
+    const who = {};
+    strengths(who, column, 1, rate);
+    const took = (strengths(who, grass, rate, rate).findIndex((alpha) => alpha > 0.9) + 1) / rate;
+    assert.ok(Math.abs(took - 0.2) < 0.03, `a tenth of a second out and a tenth in, at ${rate} a second: ${took} s`);
+  }
+
+  const walker = {};
+  for (let i = 0; i < 20; i++) {
+    const y = 5 + Math.abs(i - 10) * 0.25; // down and up again, 0.25 m from picture to picture
+    const [patch] = p.drawOnLand(y, [{ x: 85, y, z: 8, who: walker }]);
+    assert.ok(patch && middle(patch).alpha > 0.9, `at full strength in picture ${i}`);
+  }
+
+  const who = {};
+  strengths(who, column, 1);
+  for (let i = 0; i < 3; i++) p.draw([]);
+  const back = strengths(who, grass, 7);
+  assert.ok(back[0] > 0 && back[6] > 0.9, `on the new ground from the first picture on: ${back}`);
+});
+
+test('Story 168: a patch has its full strength up to 0.1 m off the ground, less at 1.8 m and is gone at 3.5 m', () => {
+  const p = onGround();
+  const at = (up) => p.draw([p.body(50, 8, up)]);
+  const full = middle(at(0)[0]).alpha;
+  assert.ok(full > 0.9, `${full}`);
+  assert.ok(Math.abs(middle(at(0.1)[0]).alpha - full) < 0.005, 'full at 0.1 m');
+  const half = middle(at(1.8)[0]).alpha;
+  assert.ok(half > 0.2 && half < 0.8, `less at 1.8 m: ${half}`);
+  assert.ok(middle(at(3.3)[0]).alpha < half, 'less still higher up');
+  assert.equal(at(3.5).length, 0, 'gone at 3.5 m');
+});
+
+test('Story 168: at the lowest light a patch is 2.5 times as long as wide, no more', () => {
+  const p = onGround();
+  const [long, wide] = sizeOf(p.draw([p.body(50, 8)], 1)[0]);
+  assert.ok(Math.abs(long / wide - 2.5) < 0.001, `${long / wide}`);
+  assert.ok(Math.abs(wide - 0.96) < 0.001, `as wide as the body: ${wide}`);
+});
+
+test('Story 168: where a stored shadow takes the light a patch is under half as strong as in the sun, in the set that shows', () => {
+  const dark = (light) => {
+    const p = patches({ light });
+    return middle(p.draw([p.body(50, 8)])[0]).dark;
+  };
+  const sunlit = dark([0, 0, 255]); // shaded only in the two sets that don't show
+  const shaded = dark([255, 255, 0]);
+  assert.ok(shaded > 0 && shaded < sunlit / 2, `${shaded} in shadow, ${sunlit} in the sun`);
+});
+
+test('Story 168: a patch takes as much of a full shadow as the ground file’s strength says', () => {
+  const leaves = (strength) => {
+    const p = patches({ strength });
+    const { dark, alpha } = middle(p.draw([p.body(50, 8)])[0]);
+    return 1 - dark / alpha;
+  };
+  assert.ok(Math.abs(leaves(0.25) / leaves(0.5) - 1.5) < 0.001, 'three quarters of the light against half');
+});
+
+test('Story 168: a patch fades with its distance as the fog hides the ground, and is gone where the fog is full', () => {
+  const far = Math.hypot(50 - 55, 8 - 5); // from the camera in draw()
+  const at = (fog) => { const p = patches({ fog }); return p.draw([p.body(50, 8)]); };
+  const full = middle(at([far + 1, far + 9])[0]).alpha;
+  assert.ok(Math.abs(middle(at([0, far * 2])[0]).alpha - full / 2) < 0.005, 'half as strong halfway into the fog');
+  assert.equal(at([0, far]).length, 0, 'none where the fog is full');
+});
+
+test('Story 168: with more bodies than patches the first 32 have one, all in one mesh, and no mesh or buffer is made from picture to picture', () => {
+  const p = onGround();
+  const bodies = Array.from({ length: 40 }, (_, i) => p.body(40 + i * 0.5, 8));
+  const [positions, colours] = [p.mesh.geometry.attributes.position.array, p.mesh.geometry.attributes.color.array];
+  const things = p.scene.children.length;
+  let drawn;
+  for (let i = 0; i < 5; i++) drawn = p.draw(bodies);
+  assert.equal(drawn.length, 32);
+  for (const [i, patch] of drawn.entries()) assert.ok(Math.abs(middle(patch).x - bodies[i].x) < 0.3, `patch ${i} is body ${i}’s`);
+  assert.equal(p.scene.children.length, things, 'no new mesh');
+  assert.ok(p.mesh.geometry.attributes.position.array === positions && p.mesh.geometry.attributes.color.array === colours, 'the same buffers');
+  assert.equal(p.draw([]).length, 0, 'and none are left when there is nobody');
+});
+
+test('Story 168: someone in water has no patch, and one on the land past the square has', () => {
+  const p = patches();
+  assert.equal(p.drawOnLand(-0.35, [{ x: 90, y: 0, z: 0 }]).length, 0, 'none in water');
+  assert.equal(p.drawOnLand(5, [{ x: 90, y: 5, z: 0 }]).length, 1, 'one on dry land');
+});
+
+test('Story 168: a body the camera does not see gets no patch, and the ball it is asked about holds the whole patch', () => {
+  const p = patches();
+  for (const height of [47, 1]) { // at 1 degree a patch is at its longest
+    for (const up of [0, 3.4]) {
+      p.view.asked.length = 0;
+      const [patch] = p.draw([p.body(50, 8, up)], height);
+      const [[x, y, z, r]] = p.view.asked;
+      for (const point of patch) assert.ok(Math.hypot(point.x - x, point.y - y, point.z - z) <= r, `${point.x}, ${point.y}, ${point.z} is outside`);
+    }
+  }
+  p.view.inView = false;
+  assert.equal(p.draw([p.body(50, 8)]).length, 0);
+});
+
+test('Story 168: while Wish bobs over the fallen column its patch stays on the stone, and never blinks down to the ground', () => {
+  const h = loadCorner();
+  h.boot();
+  h.begin();
+  for (const key of ['updateGlooms', 'updateWild', 'updateFollowers', 'updateCocoons', 'updateWish']) h.sandbox[key] = () => {};
+  const [x, z] = [56.11, -2.21];
+  const top = drawnAt(readGlb(new URL('../assets/sd/ruins_stone.glb', import.meta.url)).meshes.flatMap(trianglesOf), x, z);
+  const { position, color } = objects(h).find((o) => o.name === 'soft_patches').geometry.attributes;
+  const his = PATCH_POINTS + 24; // the middle of the second patch: the hero has the first
+  // as updateWish holds it: 1.45 m above the feet of a hero on the grass beside the column, 0.22 m up and down
+  for (const bob of [-0.22, -0.11, 0, 0.11, 0.22]) {
+    h.dbg.wish.mesh.position.set(x, h.sandbox.heightAt(55.4, -0.7) + 1.45 + bob, z);
+    h.frames(20); // long enough to have moved to the ground, if that were its place
+    assert.ok(Math.abs(position.getX(his) - x) < 0.2 && Math.abs(position.getZ(his) - z) < 0.2, 'this is Wish’s');
+    assert.ok(Math.abs(position.getY(his) - top - 0.07) < 0.05, `${bob} m: ${(position.getY(his) - top).toFixed(2)} m from the column’s top`);
+    assert.ok(color.array[his * 4 + 3] > 0.2, `${bob} m: it shows`);
+  }
+});
+
+test('Story 168: at #ruins the hero, each friend, each wild animal, Wish, each Gloom and each cocoon has one patch, and whoever is hidden or gone has none', () => {
+  const h = loadCorner();
+  h.boot();
+  h.begin();
+  const { dbg } = h;
+  for (const key of ['updateGlooms', 'updateWild', 'updateFollowers', 'updateCocoons', 'updateWish']) h.sandbox[key] = () => {};
+  dbg.addFollower(dbg.P.x + 1, dbg.P.y, dbg.P.z, null, dbg.Animals.RARE_SPECIES[0]);
+  dbg.spawnWild();
+  dbg.spawnGloom();
+  dbg.spawnCocoon();
+  inGame(h, '(() => { const add = SoftPatches.add; SoftPatches.add = (x, y, z, r, s, who) => { globalThis.__bodies.push([x, z, r, s, who]); add(x, y, z, r, s, who); }; })()');
+  const picture = () => { h.sandbox.__bodies = []; h.frames(1); return Array.from(h.sandbox.__bodies, (b) => Array.from(b)); };
+  const everyone = () => [dbg.wish, ...dbg.glooms, ...dbg.wild, ...dbg.cocoons, ...dbg.followers];
+  const places = (bodies) => bodies.map(([x, z]) => `${x},${z}`).sort();
+  const his = () => `${dbg.P.x},${dbg.P.z}`;
+  const spot = ({ mesh }) => `${mesh.position.x},${mesh.position.z}`;
+
+  let bodies = picture();
+  assert.ok(dbg.glooms.length && dbg.wild.length && dbg.cocoons.length && dbg.followers.length, 'one of each at least');
+  assert.deepEqual(places(bodies), [his(), ...everyone().map(spot)].sort());
+  assert.equal(bodies[0][2], 0.48, 'the hero first');
+  assert.deepEqual(bodies[1].slice(2, 4), [0.3, 0.85], 'then Wish');
+  const who = bodies.map((b) => b[4]);
+  assert.ok(who.every(Boolean) && new Set(who).size === who.length, 'each is remembered as itself');
+  assert.ok(picture().every((b, i) => b[4] === who[i]), 'and is the same one in the next picture');
+  for (const [, , r] of bodies) assert.ok(r >= 0.3 && r <= 1.3, `radius ${r}`);
+
+  const [hidden] = dbg.wild;
+  hidden.mesh.visible = false;
+  dbg.cocoons.length = 0;
+  dbg.player.visible = false; // first person
+  bodies = picture();
+  assert.deepEqual(places(bodies), everyone().filter((e) => e !== hidden).map(spot).sort());
+});
+
+test('Story 168: a packed model that is turned, moved and drawn larger is measured in its own size, without its glows and the body it wore before', () => {
+  const { THREE, SoftPatches } = onGround();
+  const root = new THREE.Group();
+  const geo = new THREE.BufferGeometry();
+  // 1 m wide and 3 m long, as whole numbers with the size in the node
+  geo.setAttribute('position', new THREE.BufferAttribute(Int16Array.from([-8192, 0, -24576, 8192, 0, 24576, 0, 8192, 0]), 3, true));
+  const part = new THREE.Mesh(geo, new THREE.MeshStandardMaterial());
+  part.scale.setScalar(2);
+  const glow = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20), new THREE.MeshBasicMaterial({ transparent: true }));
+  // the body it wore until its model arrived
+  const before = new THREE.Group();
+  before.add(new THREE.Mesh(new THREE.BoxGeometry(9, 9, 9), new THREE.MeshStandardMaterial()));
+  before.visible = false;
+  root.add(part, glow, before);
+  root.position.set(50, 5, 8);
+  root.rotation.y = 1.1;
+  root.scale.setScalar(1.5);
+  const half = SoftPatches.halfWidth(root);
+  assert.ok(Math.abs(half - 1) < 0.001, `mean of 0.5 and 1.5 m: ${half}`);
+});
+
+test('Story 168: an animal’s patch is as wide as it is drawn, inside 0.3 to 0.8 m', () => {
+  const h = loadCorner();
+  h.boot();
+  const { THREE } = h.sandbox;
+  for (const [wide, size, want] of [[1, 1, 0.5], [1, 1.4, 0.7], [0.4, 1, 0.3], [8, 1, 0.8]]) {
+    const mesh = new THREE.Group();
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-wide / 2, 0, -wide / 2, wide / 2, 0, wide / 2, 0, 1, 0]), 3));
+    const part = new THREE.Mesh(geo, { transparent: false });
+    part.isMesh = true;
+    mesh.add(part);
+    mesh.scale.set(size, size, size);
+    h.sandbox.__mesh = mesh;
+    const got = inGame(h, 'patchRadius(__mesh, PATCH_ANIMAL_M)');
+    assert.ok(Math.abs(got - want) < 1e-6, `${wide} m wide at size ${size}: ${got}`);
+  }
+});
+
+test('Story 168: at #ruins-today, #timing, the normal game and a corner that did not load there are no patches', () => {
+  for (const [hash, answer, lines = 0] of [['#ruins-today'], ['#timing'], [''], ['#ruins', () => 'error', 1]]) {
+    const h = loadCorner({ hash, answer });
+    h.boot();
+    h.begin();
+    assert.ok(!objects(h).some((o) => o.name === 'soft_patches'), hash);
+    assert.equal(h.said().length, lines, h.said().join(' | '));
+  }
+});
+
+test('Story 168: when soft-patches.js could not be fetched the corner still gets its shaders ready before Begin, and nobody has a patch', () => {
+  const boot = (patchesFile) => {
+    const h = loadCorner({ patchesFile });
+    let ready = 0;
+    h.dbg.renderer.compile = () => { ready++; };
+    h.boot();
+    h.begin();
+    assert.deepEqual(h.said(), []);
+    return { ready, patches: objects(h).filter((o) => o.name === 'soft_patches').length };
+  };
+  const [whole, without] = [boot(true), boot(false)];
+  assert.equal(whole.patches, 1);
+  assert.equal(without.patches, 0);
+  assert.ok(whole.ready > 10 && without.ready === whole.ready - 1, `all but the patches: ${without.ready} of ${whole.ready}`);
 });

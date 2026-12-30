@@ -448,6 +448,7 @@ let setQuality = () => {};
 let getQuality = () => 'high';
 let getViewRadius = () => 3;
 let updateChunkCulling = () => {};
+let sphereInView = () => true; // could the camera last given to updateChunkCulling see any of the sphere (x, y, z, radius)?
 let isChunkCulled = () => false;
 let setSkyProgress = () => {};
 let getSkyProgress = () => 0;
@@ -2486,6 +2487,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     }
     return true;
   }
+
+  sphereInView = sphereInFrustum;
 
   updateChunkCulling = function updateChunkCullingImpl(cam) {
     if (!cam || !cam.projectionMatrix || !cam.matrixWorldInverse) return;

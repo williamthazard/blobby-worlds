@@ -1,6 +1,7 @@
 // Builds the ruins corner's models (stories 163, 164, 167): node scripts/build_ruins_corner.mjs [output folder]
 // Writes ruins_stone.glb and ruins_ground.glb, each with the .glb.js copy a double-clicked page needs.
 // ruins_plants.glb (the oak) is a finished model and isn't built here; only where the plants stand is.
+// The oaks' shade (story 168) is worked out from the game's own copy of it, whatever the output folder.
 // Places and heights come from the game's own code, so the ground can't drift away from heightAt.
 // Needs cwebp and dwebp (brew install webp) and clang++, which runs bake_ruins_light.cpp for the shadows.
 import fs from 'node:fs';
@@ -11,6 +12,7 @@ import zlib from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { readGlb } from '../tests/helpers/glb.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = process.argv[2] || path.join(ROOT, 'assets/sd');
@@ -22,6 +24,8 @@ const SWITCH_HEIGHT = 24;
 const BODIES = 256; // pixels each way of the hero's light picture, as bake_ruins_light.cpp writes it
 // ---------- the plants (story 164), written into the ground file for the game; story 168 shades from the same oaks ----------
 const FOG_HIDE_PX = 6; // the game leaves undrawn what lies beyond the fog and would be under this many pixels tall
+// the soft patches under everyone (story 168, the design's patch_strength, patch_max_stretch and patch_gone_m)
+const SOFT_PATCHES = { strength: 0.5, maxStretch: 2.5, goneM: 3.5 };
 // [x, z, size, turn]: the three western oaks stand 5 m east of today's trees, so their shade falls in the square
 const OAKS = [[74.5, 7.1, 0.75, 1.52], [39.8, 14.1, 1.01, 1.32], [74.4, -22.1, 0.75, 3.2], [38, -20, 1, 3.42], [50, 17, 0.85, 4.79], [39, 3.5, 0.9, 0]];
 // berry bushes, [x, z, size, turn], one list is one drawn group; the last three are beyond the opening picture
@@ -1087,6 +1091,45 @@ function png(pixels, size, channels) {
   return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', packed), chunk('IEND', Buffer.alloc(0))]);
 }
 
+// ---------- the oaks as the light program sees them (story 168) ----------
+const plants = readGlb(path.join(ROOT, 'assets/sd/ruins_plants.glb'));
+const nearOak = plants.meshes.filter((m) => m.name.startsWith('oak_near_'));
+const LEAF_PICTURE = 'RuinsLeaf colour';
+
+/** The see-through part of a .webp picture, one byte a pixel. Needs dwebp. */
+function coverOf(picture) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruins-'));
+  fs.writeFileSync(path.join(dir, 'a.webp'), picture);
+  execFileSync('dwebp', ['-quiet', path.join(dir, 'a.webp'), '-pam', '-o', path.join(dir, 'a.pam')]);
+  const b = fs.readFileSync(path.join(dir, 'a.pam'));
+  fs.rmSync(dir, { recursive: true });
+  return b.subarray(b.indexOf('ENDHDR\n') + 7).filter((_, k) => k % 4 === 3);
+}
+
+/**
+ * The corners of every oak's triangles, [x, y, z, u, v, leaf], placed as squareOaks in ruins-meadow.js places them.
+ * The near oak's trunk, and every second leaf card: all of them shade the ground nearly black.
+ */
+function oakCorners() {
+  const corners = (mesh, leaf, keep) => {
+    // a card is the triangles that share corners
+    const up = new Map(); const find = (a) => { while (up.get(a) !== a) a = up.get(a); return a; };
+    const tris = Array.from({ length: mesh.index.length / 3 }, (_, t) => mesh.index.slice(t * 3, t * 3 + 3));
+    for (const tri of tris) {
+      for (const i of tri) { if (!up.has(i)) up.set(i, i); up.set(find(i), find(tri[0])); }
+    }
+    const cards = new Map();
+    for (const tri of tris) cards.set(find(tri[0]), [...(cards.get(find(tri[0])) || []), tri]);
+    return [...cards.values()].filter((_, k) => keep(k)).flat(2).map((i) => [...mesh.position.slice(i * 3, i * 3 + 3), ...mesh.uv.slice(i * 2, i * 2 + 2), leaf]);
+  };
+  const [bark, leaf] = ['bark', 'leaf'].map((kind) => nearOak.find((m) => m.name === `oak_near_${kind}`));
+  const oak = [...corners(bark, 0, () => true), ...corners(leaf, 1, (k) => k % 2 === 0)];
+  return OAKS.flatMap(([x, z, size, turn]) => {
+    const c = Math.cos(turn); const s = Math.sin(turn); const foot = heightAt(x, z) - 0.05;
+    return oak.map(([px, py, pz, ...rest]) => [x + (c * px + s * pz) * size, foot + py * size, z + (c * pz - s * px) * size, ...rest]);
+  });
+}
+
 const step = (v) => Math.round(Math.round(v * 31 / 255) * 255 / 31); // 32 steps pack far smaller and look the same
 
 /** The land outside throws no shade in, so all the ground's light fades out over the square's last 3 m. */
@@ -1115,7 +1158,9 @@ function bakeLight() {
   const [, from, count] = ground.parts.find(([name]) => name === 'ground'); // the skirt has no place of its own
   write('ground.f32', ground.i.slice(from, from + count).map((i) => { const w = ground.v[i]; return [...w.p, ...w.n, ...w.uv, 0]; }));
   write('solids.f32', solids.filter((s) => s[4]).map((s) => s.slice(0, 4)));
-  execFileSync(program, [...['stone.f32', 'ground.f32', 'solids.f32'].map((name) => path.join(dir, name)), dir, ...LIGHT_SETS.map(([, height, compass]) => `${height},${compass}`)],
+  write('oak.f32', oakCorners());
+  fs.writeFileSync(path.join(dir, 'leaf.u8'), coverOf(plants.picture(LEAF_PICTURE)));
+  execFileSync(program, [...['stone.f32', 'ground.f32', 'solids.f32', 'oak.f32', 'leaf.u8'].map((name) => path.join(dir, name)), dir, ...LIGHT_SETS.map(([, height, compass]) => `${height},${compass}`)],
     { stdio: 'inherit', timeout: 180000 });
   const planes = (name, count, size) => {
     const raw = fs.readFileSync(path.join(dir, name));
@@ -1156,14 +1201,17 @@ const baked = bakeLight(); // first: the edge stones' place in the light picture
 for (const s of edgeStones) for (const { v } of s.raw) s.tri(...v.map((w) => ({ ...w, uv2: baked.stone.lit })));
 const stoneGeometry = geometry([...shapes, ...edgeStones]);
 const groundGeometry = geometry([ground]);
-// the light belongs to one shape: a rebuilt stone with old shadows fails a test
+// the light belongs to one shape, the oaks' too: a rebuilt stone or a moved oak with old shadows fails a test
 const shapeHash = createHash('sha256');
 for (const { nodes, accessors, data } of [stoneGeometry, groundGeometry]) {
   shapeHash.update(JSON.stringify(nodes));
   for (const a of accessors) shapeHash.update(data[a.bufferView]);
 }
+shapeHash.update(JSON.stringify(OAKS));
+for (const m of nearOak) shapeHash.update(JSON.stringify([m.position, m.uv, m.index]));
+shapeHash.update(plants.picture(LEAF_PICTURE));
 const light = { sets: LIGHT_SETS, switchHeight: SWITCH_HEIGHT, shape: shapeHash.digest('hex') };
 // the stone's light pictures take no mipmaps, which would mix neighbouring pieces
 writeGlb('ruins_stone', stoneGeometry, [{ name: 'RuinsStone', color: WHITE, roughness: 0.9, picture, relief: webp(relief, PIC, PIC, 70), ...baked.stone, lightFilter: 9729, skyUv: 1 }],
   { solids, clear, average: measured.map(Math.round), light });
-writeGlb('ruins_ground', groundGeometry, [{ name: 'RuinsGround', color: WHITE, roughness: 0.86, picture: paintGround(), ...baked.ground, lightFilter: 9987 }], { light, fogHidePx: FOG_HIDE_PX, plants: { oaks: OAKS, bushes: [...BUSHES, ...edgeBushes], patches: PATCHES, edgeFlowers } });
+writeGlb('ruins_ground', groundGeometry, [{ name: 'RuinsGround', color: WHITE, roughness: 0.86, picture: paintGround(), ...baked.ground, lightFilter: 9987 }], { light, fogHidePx: FOG_HIDE_PX, softPatches: SOFT_PATCHES, plants: { oaks: OAKS, bushes: [...BUSHES, ...edgeBushes], patches: PATCHES, edgeFlowers } });

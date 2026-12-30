@@ -19,6 +19,7 @@ const RuinsMeadow = (() => {
   const OAK_TRUNK_R = 0.48, OAK_TALL = 9; // metres at size 1
   const CHUNK_OAK_SCALE = 1.1; // today's oaks outside, drawn as the new one
   const BUSH_TINT = [0.96, 1.02, 0.92]; // as today's bushes
+  const CROWN_DARK = 0.45; // a crown's colour at its bottom, 1 at its top: gives the trees volume
 
   let squares = []; // { m, ranks, x0, x1, z0, z1 }
   let oak = null; // { bark, leaf, near: [bark, leaf shapes], far: [...] }
@@ -38,10 +39,11 @@ const RuinsMeadow = (() => {
     return { d: ctx.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height };
   }
 
-  /** The ground's own colour and stored shadows at (x, z); its pictures cover the square exactly. */
+  /** The ground's own colour, stored shadows and sky shade at (x, z); its pictures cover the square exactly. */
   function groundReader(pictures, square) {
     const colour = pixels(pictures.colour);
     const shadows = pixels(pictures.shadows);
+    const sky = pixels(pictures.sky);
     const at = (pic, x, z) => {
       const px = Math.min(pic.w - 1, Math.max(0, (x - square.x0) / (square.x1 - square.x0) * pic.w | 0));
       const py = Math.min(pic.h - 1, Math.max(0, (z - square.z0) / (square.z1 - square.z0) * pic.h | 0));
@@ -53,6 +55,7 @@ const RuinsMeadow = (() => {
       // path, stone foot or bare earth in the ground's own picture grows nothing
       green: (c) => c[1] >= c[0] * 1.15,
       lit: (x, z) => at(shadows, x, z),
+      sky: (x, z) => at(sky, x, z)[0], // one grey channel
     };
   }
 
@@ -222,7 +225,8 @@ vColor.rgb *= 1.0 - cl * 0.23 * ( 1.0 - clamp( uNightFactor, 0.0, 1.0 ) * 0.78 )
         if (out === 0) {
           const c = ground.colour(x, z);
           if (!ground.green(c)) continue;
-          col.setRGB(c[0], c[1], c[2]).convertSRGBToLinear();
+          // a tuft has no sky picture of its own, so the ground's goes into its colour
+          col.setRGB(c[0], c[1], c[2]).convertSRGBToLinear().multiplyScalar(ground.sky(x, z));
           lit = ground.lit(x, z);
         } else {
           if (out > RING || keep < out / RING) continue;
@@ -289,6 +293,19 @@ vColor.rgb *= 1.0 - cl * 0.23 * ( 1.0 - clamp( uNightFactor, 0.0, 1.0 ) * 0.78 )
       shader.vertexShader = shader.vertexShader.replace('#include <lights_lambert_vertex>',
         '#include <lights_lambert_vertex>\n#ifdef DOUBLE_SIDED\nvLightBack = vLightFront; vIndirectBack = vIndirectFront;\n#endif');
     };
+    for (const lod of ['near', 'far']) {
+      const { position, color } = part(`oak_${lod}_leaf`).geometry.attributes;
+      let low = Infinity, high = -Infinity;
+      for (let i = 0; i < position.count; i++) {
+        low = Math.min(low, position.getY(i));
+        high = Math.max(high, position.getY(i));
+      }
+      // getX and setXYZ work in the file's own whole numbers, so a plain factor is right for them too
+      for (let i = 0; i < color.count; i++) {
+        const k = CROWN_DARK + (1 - CROWN_DARK) * (position.getY(i) - low) / (high - low);
+        color.setXYZ(i, color.getX(i) * k, color.getY(i) * k, color.getZ(i) * k);
+      }
+    }
     const shapes = (lod) => [part(`oak_${lod}_bark`).geometry, part(`oak_${lod}_leaf`).geometry];
     return { bark, leaf, near: shapes('near'), far: shapes('far') };
   }
@@ -381,7 +398,7 @@ vColor.rgb *= 1.0 - cl * 0.23 * ( 1.0 - clamp( uNightFactor, 0.0, 1.0 ) * 0.78 )
 
   /**
    * Makes all the corner's plants and adds them to `scene` in one go; returns the oaks' solid shapes.
-   * pictures: the ground's { colour, shadows } images, which cover `square` exactly; circles: [x, z, r] that stay bare;
+   * pictures: the ground's { colour, shadows, sky } images, which cover `square` exactly; circles: [x, z, r] that stay bare;
    * plants: the ground file's places; shown: the uniform that picks the shadow set; file: the plants model's scene.
    * Throws, with nothing added, if the pictures can't be read.
    */
