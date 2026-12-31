@@ -745,3 +745,22 @@ test('Shadow attachment & telegraph factories return named Groups, cache geometr
   assert.equal(rReal.userData.outerRing.geometry.kind, 'ring', 'Should use RingGeometry when available');
   assert.equal(rReal.userData.innerDisc.geometry.kind, 'ring', 'Should use RingGeometry for innerDisc when available');
 });
+
+test('Story 169: the stand-in hero\'s neck, ears and hands are one brown, no lighter than the approved one, and his eyelids match his face', () => {
+  const { Models: M, THREE } = loadModels();
+  const { torso, headGroup, handL, handR, eyelidL, eyelidR } = M.makePlayer().userData;
+  const neck = torso.children.find((o) => o.geometry?.kind === 'cylinder' && o.position.y === 0.592);
+  const isEar = (o) => o.geometry?.kind === 'sphere' && Math.abs(o.position.x) === 0.184;
+  const ears = headGroup.children.filter(isEar);
+  const fingers = [handL, handR].map((hand) => collectDescendants(hand).filter((o) => o.material === neck.material).length);
+
+  const rgb = [16, 8, 0].map((shift) => (neck.material.color >> shift) & 255);
+  assert.ok(neck.material instanceof THREE.MeshStandardMaterial && !neck.material.map);
+  assert.ok(rgb.every((v, i) => v <= [0x63, 0x39, 0x21][i]), `lighter than #633921: ${rgb}`);
+  assert.ok(rgb[0] > rgb[1] && rgb[1] > rgb[2], `not a brown: ${rgb}`);
+  assert.equal(ears.length, 2);
+  assert.ok(ears.every((ear) => ear.material === neck.material), 'the ears have the neck\'s colour');
+  assert.ok(fingers.every((n) => n >= 5), `five fingers on each hand have the neck's colour: ${fingers}`);
+  const face = collectDescendants(headGroup).find((o) => o.material?.roughness === 0.56 && o.material.metalness === 0.01);
+  for (const lid of [eyelidL, eyelidR]) assert.equal(lid.children[0].material.color, face.material.color, 'a closed eyelid has the face\'s colour');
+});

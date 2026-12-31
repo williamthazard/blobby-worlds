@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 
 const EXPECTED_CLIPS = [
   'Idle', 'IdleStaff', 'Walk', 'Jog', 'Sprint', 'CrouchIdle', 'CrouchFwd',
@@ -236,4 +237,40 @@ test('every channel of every animation clip in starkeeper.glb has matching input
       }
     }
   }
+});
+
+/** The Skin material of starkeeper.glb, the bytes of its picture, and the file's size. */
+function readSkin() {
+  const glbBuf = fs.readFileSync(new URL('../assets/starkeeper.glb', import.meta.url));
+  const gltf = parseGlbJson(glbBuf);
+  const material = gltf.materials.find((m) => m.name === 'Skin');
+  const image = gltf.images[gltf.textures[material.pbrMetallicRoughness.baseColorTexture.index].source];
+  const bv = gltf.bufferViews[image.bufferView];
+  const start = 20 + glbBuf.readUInt32LE(12) + 8 + (bv.byteOffset || 0);
+  return { material, image, picture: glbBuf.subarray(start, start + bv.byteLength), glbSize: glbBuf.length };
+}
+
+test('Story 169: the Skin material stays white, with one 512 x 512 JPEG, and the GLB grows by at most 20 kB', () => {
+  const { material, image, picture, glbSize } = readSkin();
+
+  assert.deepEqual(material.pbrMetallicRoughness.baseColorFactor ?? [1, 1, 1, 1], [1, 1, 1, 1]);
+  assert.equal(image.mimeType, 'image/jpeg');
+  assert.equal(picture.readUInt16BE(0), 0xffd8, 'skin picture must be a JPEG');
+  // Walk the JPEG segments to the start-of-frame marker, which holds height then width
+  let at = 2;
+  while (![0xc0, 0xc1, 0xc2].includes(picture[at + 1])) at += 2 + picture.readUInt16BE(at + 2);
+  assert.deepEqual([picture.readUInt16BE(at + 7), picture.readUInt16BE(at + 5)], [512, 512]);
+  assert.ok(glbSize <= 2_665_456 + 20_000, `GLB size ${glbSize} is more than 20 kB over 2,665,456`);
+});
+
+test('Story 169: the skin picture is the approved darker tone', () => {
+  const APPROVED_SKIN_SHA256 = '473309d708a548daf35e40a35d350c7e2639cf4d456ed0d31d755a2156a3d55e';
+
+  const { picture } = readSkin();
+
+  assert.equal(
+    createHash('sha256').update(picture).digest('hex'),
+    APPROVED_SKIN_SHA256,
+    'The skin picture changed. If that is on purpose, look at him by day, at dusk and by lantern light before changing this number.'
+  );
 });
