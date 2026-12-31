@@ -4583,8 +4583,10 @@ function finishTiming() {
   const name = (q) => QUALITY_LABELS[q].replace('Quality: ', '');
   const now = getQuality();
   const quality = now === timing.quality ? name(now) : `${name(timing.quality)} → ${name(now)}`;
+  // Files that came too late or broken leave today's corner, and its figures must not pass for the new look's (Story 165)
+  const oldLook = timingAddress === '#ruins' && (typeof RuinsCorner === 'undefined' || !RuinsCorner.bounds());
   timingPanel.textContent = [
-    `${timingAddress} · ${quality}`,
+    `${timingAddress} · ${quality}${oldLook ? ' · OLD LOOK, reload the page' : ''}`,
     `On time: ${share.toFixed(1)}% of frames`,
     `Frame: average ${average.toFixed(1)} ms, slowest ${slowest.toFixed(1)} ms`,
     `Most in one picture: ${calls.toLocaleString('en-US')} draw calls, ${triangles.toLocaleString('en-US')} triangles`,

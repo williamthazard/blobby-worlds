@@ -4242,6 +4242,20 @@ test('Story 163: a missing, broken or late file leaves all of today’s corner, 
   }
 });
 
+test('Story 165: a measurement at #ruins says so when the new look did not load, and at #ruins-today it never does', () => {
+  const firstLine = (opts) => {
+    const h = loadCorner(opts);
+    h.boot();
+    h.begin();
+    h.btn().click();
+    h.finish();
+    return h.result().split('\n')[0];
+  };
+  assert.equal(firstLine({}), '#ruins · Fast');
+  assert.equal(firstLine({ answer: () => 'hold' }), '#ruins · Fast · OLD LOOK, reload the page');
+  assert.equal(firstLine({ hash: '#ruins-today' }), '#ruins-today · Fast');
+});
+
 // ---------- Story 167: the corner takes its stored light, one shadow set at a time (Quality profiles F2) ----------
 const SKY_SETS = ['moon', 'moon', 'low', 'low', 'low', 'high', 'high', 'high', 'high']; // at 0 to 8 lit
 const SUN_LINE = 'getDirectionalDirectLightIrradiance( directionalLight, geometry, directLight );';
