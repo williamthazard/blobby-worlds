@@ -998,7 +998,9 @@ const Models = (() => {
 
     shared = {
       // Starkeeper character materials (warm rich medium-deep brown skin + natural braided dark espresso hair)
-      skin: new THREE.MeshStandardMaterial({ color: 0x7e4a2c, roughness: 0.56, metalness: 0.02 }),
+      // Neck, ears and hands: darker than the face's 0x7e4a2c, because the neck catches more light and looked paler (Story 169)
+      skin: new THREE.MeshStandardMaterial({ color: 0x633921, roughness: 0.56, metalness: 0.02 }),
+      lidSkin: new THREE.MeshStandardMaterial({ color: 0x7e4a2c, roughness: 0.56, metalness: 0.02 }),
       faceSkin: new THREE.MeshStandardMaterial({
         color: faceMap ? 0xffffff : 0x7e4a2c,
         map: faceMap,
@@ -1461,7 +1463,7 @@ const Models = (() => {
       const lidPivot = new THREE.Group();
       // Natural warm resting upper eyelid hood (covers top ~18% of iris for friendly, confident gaze!)
       lidPivot.rotation.x = -0.48;
-      const lidMesh = makeMesh(eyelidGeo, s.skin, false, false);
+      const lidMesh = makeMesh(eyelidGeo, s.lidSkin, false, false);
       lidMesh.scale.set(1.13, 0.93, 0.72);
       lidPivot.add(lidMesh);
       eyeSocket.add(lidPivot);
@@ -2111,7 +2113,7 @@ const Models = (() => {
 
       const lidPivot = new THREE.Group();
       lidPivot.rotation.x = -0.82;
-      const lidMesh = makeMesh(eyelidGeo, s.skin);
+      const lidMesh = makeMesh(eyelidGeo, s.lidSkin);
       lidMesh.scale.set(1.05, 1.02, 0.88);
       lidPivot.add(lidMesh);
       eyeGroup.add(lidPivot);

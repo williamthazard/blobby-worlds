@@ -322,12 +322,12 @@ const Env = (() => {
     return null;
   }
 
-  function resolveAssetSource(key, protocol) {
+  function resolveAssetSource(key, protocol, dir = 'env') {
     const p = protocol || (typeof location !== 'undefined' && location ? location.protocol : 'https:');
     if (p === 'file:') {
-      return { mode: 'file-bundle', url: `./assets/env/${key}.glb.js` };
+      return { mode: 'file-bundle', url: `./assets/${dir}/${key}.glb.js` };
     }
-    return { mode: 'glb', url: `./assets/env/${key}.glb` };
+    return { mode: 'glb', url: `./assets/${dir}/${key}.glb` };
   }
 
   function base64ToArrayBuffer(b64) {
@@ -784,13 +784,6 @@ const Env = (() => {
     }
 
     const cfg = deps || {};
-    const THREERef = cfg.THREE || (typeof THREE !== 'undefined' ? THREE : null);
-    const LoaderCtor = cfg.GLTFLoader || (THREERef && THREERef.GLTFLoader);
-    if (typeof LoaderCtor !== 'function') {
-      if (typeof onError === 'function') onError(new Error('THREE.GLTFLoader unavailable'));
-      return;
-    }
-
     pendingLoads.set(key, [{ onReady, onError }]);
 
     const finishReady = (gltf) => {
@@ -831,9 +824,18 @@ const Env = (() => {
       }
     };
 
+    loadGltf(key, 'env', cfg, finishReady, finishError);
+  }
+
+  /** Loads assets/<dir>/<key>.glb as it is (from its .glb.js copy on file:); no caching, no restyling. */
+  function loadGltf(key, dir, deps, finishReady, finishError) {
+    const cfg = deps || {};
     try {
+      const THREERef = cfg.THREE || (typeof THREE !== 'undefined' ? THREE : null);
+      const LoaderCtor = cfg.GLTFLoader || (THREERef && THREERef.GLTFLoader);
+      if (typeof LoaderCtor !== 'function') throw new Error('THREE.GLTFLoader unavailable');
       const loader = new LoaderCtor();
-      const src = resolveAssetSource(key, cfg.protocol);
+      const src = resolveAssetSource(key, cfg.protocol, dir);
       if (src.mode === 'file-bundle') {
         loadFileBundleScript(
           key,
@@ -842,7 +844,7 @@ const Env = (() => {
           (b64) => {
             try {
               const buf = base64ToArrayBuffer(b64);
-              loader.parse(buf, './assets/env/', finishReady, finishError);
+              loader.parse(buf, `./assets/${dir}/`, finishReady, finishError);
             } catch (e) {
               finishError(e);
             }
@@ -1694,6 +1696,7 @@ const Env = (() => {
     resolveAssetSource,
     preloadProp,
     preloadAll,
+    loadGltf,
     getProp,
     onPropReady,
     registerInstancedSwap,

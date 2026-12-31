@@ -1121,6 +1121,8 @@ normal = normalize( ( viewMatrix * vec4( wPerturbed, 0.0 ) ).xyz );
 
   function createTerrainMaterial(textures, opts) {
     const lite = !!(opts && opts.lite);
+    // No mirror shine (the ruins corner): under a low sun it paints a pale line past the last grass.
+    const matte = !!(opts && opts.matte);
     const sets = resolveTextureSets(textures);
     const detailMap = (sets && sets.grass && sets.grass.map) || getFallbackTexture(false);
     const rockMap = (sets && sets.rock && sets.rock.map) || getFallbackTexture(false);
@@ -1131,9 +1133,13 @@ normal = normalize( ( viewMatrix * vec4( wPerturbed, 0.0 ) ).xyz );
       roughness: 0.86,
       metalness: 0.02,
     });
-    mat.customProgramCacheKey = () => (lite ? 'terrain_pbr_v2_lite' : 'terrain_pbr_v2');
+    mat.customProgramCacheKey = () => (lite ? 'terrain_pbr_v2_lite' : 'terrain_pbr_v2') + (matte ? '_matte' : '');
 
     mat.onBeforeCompile = (shader) => {
+      if (matte) {
+        shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>',
+          '#include <lights_fragment_end>\nreflectedLight.directSpecular = vec3( 0.0 );');
+      }
       shader.uniforms.uTime = uniforms.uTime;
       shader.uniforms.uWaterY = uniforms.uWaterY;
       shader.uniforms.uCamPos = uniforms.uCamPos;

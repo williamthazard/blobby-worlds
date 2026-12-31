@@ -107,11 +107,11 @@ const CharacterRig = (() => {
       Grey: makeSkinnedMat(Textures, 'leather', 0x5c3a25, 0x68432b, { roughness: 0.60 }),
       // Gold trims
       Gold: new THREE.MeshStandardMaterial({ color: 0xf0c248, roughness: 0.28, metalness: 0.82, skinning: true }),
-      // Warm mixed-race golden-brown skin matched seamlessly to embedded Quaternius Universal Base Character face texture!
-      SkinBody: linearizeMat(new THREE.MeshStandardMaterial({ color: 0xa47451, roughness: 0.56, metalness: 0.02, skinning: true })),
+      // Spare skin for a model without a skin picture: the average of the picture in starkeeper.glb (Story 169)
+      SkinBody: linearizeMat(new THREE.MeshStandardMaterial({ color: 0x68432d, roughness: 0.56, metalness: 0.02, skinning: true })),
       SkinHead: faceMap
         ? new THREE.MeshStandardMaterial({ color: 0xffffff, map: faceMap, roughness: 0.56, metalness: 0.01, skinning: true, morphTargets: true })
-        : linearizeMat(new THREE.MeshStandardMaterial({ color: 0xa47451, roughness: 0.56, metalness: 0.02, skinning: true, morphTargets: true })),
+        : linearizeMat(new THREE.MeshStandardMaterial({ color: 0x68432d, roughness: 0.56, metalness: 0.02, skinning: true, morphTargets: true })),
       // Natural dark espresso-black braided scalp cap & brows + expressive warm dark-brown eyes
       Hair: linearizeMat(new THREE.MeshStandardMaterial({ color: 0x201814, roughness: 0.54, metalness: 0.06, skinning: true, morphTargets: true })),
       Eye: linearizeMat(new THREE.MeshStandardMaterial({ color: 0x462614, emissive: 0x241208, emissiveIntensity: 0.36, roughness: 0.14, metalness: 0.10, skinning: true, morphTargets: true })),

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { readGlb, readPng } from './helpers/glb.mjs';
 
 function makeMockThree() {
   class Vector2 {
@@ -177,7 +178,9 @@ function makeMockThree() {
       this.itemSize = itemSize;
       this.count = array.length / itemSize;
       this.needsUpdate = false;
+      this.updateRange = { offset: 0, count: -1 };
     }
+    setUsage() { return this; }
     getX(i) { return this.array[i * this.itemSize]; }
     getY(i) { return this.array[i * this.itemSize + 1]; }
     getZ(i) { return this.array[i * this.itemSize + 2]; }
@@ -225,6 +228,12 @@ function makeMockThree() {
     rotateY() { return this; }
     rotateZ() { return this; }
     applyMatrix4() { return this; }
+    computeBoundingSphere() {
+      const p = this.attributes.position;
+      let r = 0;
+      for (let i = 0; i < p.count; i++) r = Math.max(r, Math.hypot(p.getX(i), p.getY(i), p.getZ(i)));
+      this.boundingSphere = new Sphere(new Vector3(), r);
+    }
     translate(tx = 0, ty = 0, tz = 0) {
       const pos = this.attributes.position;
       if (!pos) return this;
@@ -390,6 +399,18 @@ function makeMockThree() {
       this.castShadow = false;
       this.receiveShadow = false;
       this.frustumCulled = true;
+      this.layers = { mask: 1 };
+    }
+    get matrixWorld() { return new Matrix4().compose(this.position, null, null); } // no parents, turns or sizes
+    getObjectByName(name) {
+      let found;
+      this.traverse((o) => { if (o.name === name) found ||= o; });
+      return found;
+    }
+    traverseVisible(fn) {
+      if (!this.visible) return;
+      fn(this);
+      for (const c of this.children) c.traverseVisible(fn);
     }
     add(...items) {
       for (const c of items) {
@@ -469,6 +490,19 @@ function makeMockThree() {
   }
   class Mesh extends Object3D {
     constructor(g, m) { super(); this.type = 'Mesh'; this.geometry = g; this.material = m; }
+  }
+  class LOD extends Object3D {
+    constructor() { super(); this.levels = []; }
+    addLevel(object, distance) { this.levels.push({ object, distance }); this.add(object); }
+  }
+  class Sphere {
+    constructor(center = new Vector3(), radius = 0) { this.center = center; this.radius = radius; }
+    copy(s) { this.center.copy(s.center); this.radius = s.radius; return this; }
+    applyMatrix4(m) { this.center.x += m.elements[12]; this.center.y += m.elements[13]; this.center.z += m.elements[14]; return this; }
+  }
+  class Box3 {}
+  class Float32BufferAttribute extends BufferAttribute {
+    constructor(array, itemSize) { super(new Float32Array(array), itemSize); }
   }
   class Points extends Object3D {
     constructor(g, m) { super(); this.geometry = g; this.material = m; }
@@ -573,6 +607,13 @@ function makeMockThree() {
     Scene,
     Mesh,
     InstancedMesh,
+    LOD,
+    Sphere,
+    Box3,
+    Float32BufferAttribute,
+    InstancedBufferAttribute: BufferAttribute,
+    MeshLambertMaterial: Mat,
+    MirroredRepeatWrapping: 1002,
     Points,
     LineSegments,
     Sprite,
@@ -657,6 +698,7 @@ function makeMockDocument({ withCanvas = false } = {}) {
         for (const entry of list) entry.fn(evObj);
       },
       getListeners: (ev) => listeners[ev] || [],
+      after: (child) => { elements.set(child.id, child); },
       getBoundingClientRect: () => el._rect || { left: 20, top: 400, width: 120, height: 120 },
       click: (extra) => {
         for (const entry of (listeners.click || [])) entry.fn({ target: el, ...extra });
@@ -763,7 +805,7 @@ function makeMockDocument({ withCanvas = false } = {}) {
   return doc;
 }
 
-function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRenderer = '' } = {}) {
+function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRenderer = '', patchesFile = true, beforeRun } = {}) {
   const THREE = makeMockThree();
   const doc = makeMockDocument({ withCanvas: fullWorld, gpuRenderer });
   doc._gpuRenderer = gpuRenderer;
@@ -793,6 +835,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   });
   const winListeners = {};
   const windowObj = {
+    innerHeight: 720,
     addEventListener: (ev, fn, opts) => {
       (winListeners[ev] ||= []).push({ fn, opts });
     },
@@ -828,8 +871,14 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
   const mockCamera = fullWorld ? null : new THREE.PerspectiveCamera();
   const mockRenderer = fullWorld ? null : new THREE.WebGLRenderer();
 
+  // The game's Math with fixed dice: every load deals the same numbers in the same order, so no test passes or fails by luck.
+  let roll = 12345;
+  const fixedMath = Object.create(Math, {
+    random: { value: () => (roll = (Math.imul(roll, 1664525) + 1013904223) >>> 0) / 2 ** 32 },
+  });
+
   const sandbox = {
-    Math,
+    Math: fixedMath,
     Number,
     Array,
     Object,
@@ -900,6 +949,7 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
         createCloudMaterial: () => new THREE.ShaderMaterial({ uniforms: {} }),
       },
       WATER_Y: 0,
+      AT_RUINS_CORNER: hash === '#ruins' || hash === '#ruins-today', // world.js works this out
       DAY_SKY_MAX_LIT: 8,
       heightAt: () => 2.0,
       terrainNormalAt: (_x, _z, out) => {
@@ -943,10 +993,15 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
 
   sandbox.navigator = { userAgent };
   sandbox.globalThis = sandbox;
+  if (beforeRun) beforeRun(sandbox, doc);
 
   const chunksToRun = fullWorld
     ? [
-      audioCode, texturesCode, shadersCode, envCode, regionsCode, worldCode,
+      audioCode, texturesCode, shadersCode, envCode,
+      fs.readFileSync(new URL('../ruins-meadow.js', import.meta.url), 'utf8'),
+      fs.readFileSync(new URL('../ruins-corner.js', import.meta.url), 'utf8'),
+      patchesFile ? fs.readFileSync(new URL('../soft-patches.js', import.meta.url), 'utf8') : '',
+      regionsCode, worldCode,
       modelsCode, rigCode, physicsCode, animalsCode, enemiesCode, flowCode, transitionsCode, gameCode,
     ]
     : [
@@ -972,6 +1027,18 @@ function loadGameHarness({ hash = '', fullWorld = false, userAgent = '', gpuRend
     getSkyProgress: () => skyProgress,
   };
 }
+
+test('two loads of the game play the same ten seconds: same Gloom, creatures, cocoons and stars in the same places', () => {
+  const play = () => {
+    const { dbg, rafQueue } = loadGameHarness({ hash: '#test' });
+    for (let i = 1; i <= 250; i++) rafQueue[rafQueue.length - 1](1000 + i * 40);
+    const where = ({ mesh, position }) => { const p = (mesh || {}).position || position; return [p.x, p.y, p.z]; };
+    return JSON.stringify({ glooms: dbg.glooms.map(where), wild: dbg.wild.map(where), cocoons: dbg.cocoons.map(where), pickups: dbg.pickups.map(where) });
+  };
+  const first = play();
+  assert.ok(JSON.parse(first).glooms.length && JSON.parse(first).wild.length, 'the ten seconds must hold Gloom and creatures to compare');
+  assert.ok(first === play(), 'a second load must repeat the first exactly');
+});
 
 test('index.html fixes typo, loads scripts in exact order, and includes upgraded HUD & Z-target elements', () => {
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
@@ -1009,6 +1076,9 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
     'textures.js',
     'shaders.js',
     'env.js',
+    'ruins-meadow.js', // story 164
+    'ruins-corner.js', // story 163
+    'soft-patches.js', // story 168
     'regions.js',
     'worlddef.js',
     'hub.js',
@@ -2140,8 +2210,20 @@ test('index.html locks mobile zoom via viewport & touch-action rules while keepi
   }
 });
 
+/** Sends a touch on the world as a browser does, to the canvas and then the window. down: the fingers on the screen, each [id, x, y]. */
+function touchWorld(h, type, down, changed = down) {
+  const list = (fingers) => fingers.map(([identifier, clientX, clientY]) => ({ identifier, clientX, clientY }));
+  const canvas = h.dbg.renderer.domElement;
+  const e = { type, target: canvas, touches: list(down), changedTouches: list(changed), prevented: false, preventDefault() { e.prevented = true; } };
+  for (const fn of canvas.listeners[type] || []) fn(e);
+  h.win.dispatchEvent(e);
+  return e;
+}
+
 test('Mobile touch joystick & action buttons prevent zoom, survive 360 turns & multi-touch, and apply console speed curve', () => {
-  const { dbg, doc, win, rafQueue } = loadGameHarness({ hash: '#test' });
+  const h = loadGameHarness({ hash: '#test' });
+  const { dbg, doc, win, rafQueue } = h;
+  doc.body.classList.toggle('touch-ui', true);
   assert.equal(typeof dbg.evalTouchJoy, 'function', 'game.js must expose evalTouchJoy helper on debugHandle');
 
   // 1. Verify console-grade joystick speed curve & sprint hysteresis
@@ -2184,10 +2266,6 @@ test('Mobile touch joystick & action buttons prevent zoom, survive 360 turns & m
   const touchControlsEl = doc.getElementById('touchControls');
   const strikeBtn = doc.getElementById('touchStrike');
 
-  const joyTouchStartListeners = joyBase.getListeners('touchstart');
-  assert.ok(joyTouchStartListeners.length > 0, '#touchJoyBase must register direct touchstart listener');
-  assert.equal(joyTouchStartListeners[0].opts && joyTouchStartListeners[0].opts.passive, false, 'joystick touchstart must be { passive: false }');
-
   const winTouchMoveListeners = win.getListeners('touchmove');
   assert.ok(winTouchMoveListeners.some(l => l.opts && l.opts.passive === false), 'window must register { passive: false } touchmove listener for joystick');
 
@@ -2209,16 +2287,8 @@ test('Mobile touch joystick & action buttons prevent zoom, survive 360 turns & m
   touchControlsEl.dispatchEvent({ type: 'dblclick', preventDefault() { tcDblPrevented = true; }, stopPropagation() {} });
   assert.equal(tcDblPrevented, true, '#touchControls dblclick must call preventDefault');
 
-  // Start joystick touch (center of rect {left:20, top:400, width:120, height:120} is (80, 460), joyMaxR = 50.4)
-  let joyStartPrevented = false;
-  joyBase.dispatchEvent({
-    type: 'touchstart',
-    touches: [{ identifier: 10, clientX: 80, clientY: 460 }],
-    changedTouches: [{ identifier: 10, clientX: 80, clientY: 460 }],
-    preventDefault() { joyStartPrevented = true; },
-    stopPropagation() {},
-  });
-  assert.equal(joyStartPrevented, true);
+  // The thumb lands at (80, 460), so the stick is centred there (joyMaxR = 50.4)
+  assert.equal(touchWorld(h, 'touchstart', [[10, 80, 460]]).prevented, true);
   assert.equal(joyBase.classList.contains('active'), true);
 
   // Move joystick to comfortable run ring (clientY: 432 -> dy=-28, rawMag=0.556 -> full 1.0 run, sprinting=false)
@@ -2334,32 +2404,6 @@ test('Mobile touch joystick & action buttons prevent zoom, survive 360 turns & m
   });
   assert.equal(joyBase.classList.contains('active'), false);
   assert.equal(joyKnob.style.transform, 'translate3d(0px, 0px, 0)');
-
-  // Pointer events with pointerType === 'touch' must be ignored so they never conflict with touch* handlers
-  joyBase.dispatchEvent({
-    type: 'pointerdown',
-    pointerType: 'touch',
-    pointerId: 55,
-    clientX: 80,
-    clientY: 380,
-    preventDefault() {},
-    stopPropagation() {},
-  });
-  assert.equal(joyBase.classList.contains('active'), false, 'pointerdown with pointerType==="touch" must be ignored');
-
-  // Desktop mouse pointerdown still works for non-touch testing!
-  joyBase.dispatchEvent({
-    type: 'pointerdown',
-    pointerType: 'mouse',
-    pointerId: 1,
-    clientX: 80,
-    clientY: 380,
-    preventDefault() {},
-    stopPropagation() {},
-  });
-  assert.equal(joyBase.classList.contains('active'), true, 'pointerdown with pointerType==="mouse" must still work');
-  win.dispatchEvent({ type: 'pointerup', pointerType: 'mouse', pointerId: 1 });
-  assert.equal(joyBase.classList.contains('active'), false);
 });
 
 test('Natural offscreen creature spawning keeps enemies & wild critters out of front camera cone when started', () => {
@@ -2917,4 +2961,2510 @@ test('quality changes from the button and the step-down wait for a crossing to e
   assert.equal(btn.textContent, 'Quality: High');
   assert.equal(dbg.stepQualityDown(), 'balanced');
   assert.equal(btn.textContent, 'Quality: Balanced');
+});
+
+// ---------- Story 161: Measure ----------
+// A made-up walk on the mock's flat ground, well away from the landmarks' colliders (the corner's own is story 162).
+const testWalk = () => ({ points: [[40, 40], [60, 40], [60, 60], [40, 60]], dist: 8, pitch: 0.2 });
+
+/** The game at a test address with a page that can make and keep elements; Begin already pressed. */
+function loadTimed({ hash = '#timing', walk = null, begin = true, fullWorld = false, userAgent = '', patchesFile, beforeRun } = {}) {
+  const page = { made: 0, writes: 0, blurs: 0 };
+  const h = loadGameHarness({
+    hash,
+    fullWorld,
+    userAgent,
+    patchesFile,
+    beforeRun: (sandbox, doc) => {
+      const makeCanvas = doc.createElement; // the full world draws its textures on these
+      doc.createElement = (tag) => {
+        if (tag === 'canvas' && makeCanvas) return makeCanvas(tag);
+        const el = doc.getElementById(`made${page.made++}`);
+        let text = '';
+        Object.defineProperty(el, 'textContent', { get: () => text, set: (v) => { page.writes++; text = String(v); } });
+        el.blur = () => { page.blurs++; };
+        el.setAttribute = (k, v) => { el[k] = v; };
+        return el;
+      };
+      doc.getElementById('topControls').appendChild = (child) => { doc.elements.set(child.id, child); };
+      if (beforeRun) beforeRun(sandbox, doc);
+    },
+  });
+  if (walk) h.dbg.timingWalks[hash] = walk;
+  h.dbg.renderer.info = { render: { calls: 10, triangles: 100 } };
+  h.page = page;
+  h.now = 1000;
+  h.frame = (ms = 50) => { h.now += ms; h.rafQueue[h.rafQueue.length - 1](h.now); };
+  h.frames = (n, ms) => { for (let i = 0; i < n; i++) h.frame(ms); };
+  h.btn = () => h.doc.elements.get('timingBtn');
+  h.result = () => h.doc.elements.get('timingPanel').textContent;
+  /** Runs frames until the panel shows; returns how many it took. */
+  h.finish = (ms = 50) => {
+    let n = 0;
+    while (!h.result() && n < 5000) { h.frame(ms); n++; }
+    assert.ok(h.result(), 'the measurement must end');
+    return n;
+  };
+  h.spot = () => [h.dbg.P.x, h.dbg.P.z];
+  if (begin) {
+    h.doc.getElementById('playBtn').click();
+    h.frames(3);
+  }
+  return h;
+}
+
+/** Walks the made-up loop to the end, lets him settle, and returns where he stands. */
+function walkToTheEnd(h, ms = 50) {
+  h.btn().click();
+  h.finish(ms);
+  h.frames(40);
+  return h.spot();
+}
+const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const touchAt = (x, y) => ({ type: 'touchstart', touches: [{ identifier: 7, clientX: x, clientY: y }], changedTouches: [{ identifier: 7, clientX: x, clientY: y }], preventDefault() {}, stopPropagation() {} });
+const releaseKey = (win, code) => win.dispatchEvent({ type: 'keyup', code, preventDefault() {} });
+
+test('Story 161: 855 of 900 frames on time gives 95, and 34 ms is the last time that counts as on time', () => {
+  const { dbg } = loadGameHarness();
+  const read = (times) => {
+    const tally = dbg.makeFrameTally();
+    for (const ms of times) dbg.addFrameToTally(tally, ms, 0, 0);
+    return dbg.readFrameTally(tally);
+  };
+  assert.equal(read([...Array(855).fill(20), ...Array(45).fill(60)]).share, 95);
+  assert.equal(read([33.3]).share, 100);
+  assert.equal(read([34]).share, 100);
+  assert.equal(read([34.1]).share, 0);
+  assert.equal(read([50]).share, 0);
+  const short = read([10, 20, 60]);
+  assert.equal(short.average, 30);
+  assert.equal(short.slowest, 60);
+});
+
+test('Story 161: a share of 94.96 reads 94.9, and no frames at all give no share', () => {
+  const { dbg } = loadGameHarness();
+  const tally = dbg.makeFrameTally();
+  assert.equal(dbg.readFrameTally(tally).share, null);
+  assert.equal(dbg.readFrameTally(tally).average, null);
+  for (let i = 0; i < 10000; i++) dbg.addFrameToTally(tally, i < 9496 ? 20 : 60, 0, 0);
+  assert.equal(dbg.readFrameTally(tally).share, 94.9);
+});
+
+test('Story 161: Measure at #timing shows 30 s of play with the worst picture counts, and keeps it until pressed again', () => {
+  const h = loadTimed();
+  h.btn().click();
+  assert.equal(h.btn().textContent, 'Measuring…');
+  h.dbg.renderer.info.render = { calls: 300, triangles: 45000 };
+  h.frame(100); // one late frame; the game moves 0.05 s in it
+  h.dbg.renderer.info.render = { calls: 10, triangles: 100 };
+  const n = 1 + h.finish(30);
+  assert.equal(n, 1000, '0.05 s and then 999 frames of 0.03 s');
+  assert.equal(h.result(), [
+    '#timing · High',
+    'On time: 99.9% of frames',
+    'Frame: average 30.1 ms, slowest 100.0 ms',
+    'Most in one picture: 300 draw calls, 45,000 triangles',
+  ].join('\n'));
+  assert.equal(h.btn().textContent, 'Measure');
+  const shown = h.result();
+  h.frames(20);
+  assert.equal(h.result(), shown, 'the panel stays');
+  h.btn().click();
+  assert.equal(h.result(), '', 'the next press takes it away');
+});
+
+test('Story 161: 30 s are 30 s of play, so frames of 100 ms take as many as frames of 50 ms', () => {
+  for (const ms of [50, 100]) {
+    const h = loadTimed();
+    h.btn().click();
+    assert.equal(h.finish(ms), 600, `${ms} ms frames`);
+  }
+});
+
+test('Story 161: the first line names both qualities when the game lowered it on the way', () => {
+  const h = loadTimed();
+  h.btn().click();
+  h.frames(10);
+  h.dbg.setQuality('balanced');
+  h.finish();
+  assert.equal(h.result().split('\n')[0], '#timing · High → Balanced');
+});
+
+test('Story 161: the first line names the address the game was opened at, even when it is edited later', () => {
+  const h = loadTimed();
+  h.sandbox.location.hash = '#ruins'; // no hashchange is sent here, so the page has not reloaded yet
+  h.btn().click();
+  h.finish();
+  assert.equal(h.result().split('\n')[0], '#timing · High');
+});
+
+test('Story 161: a press during a measurement, while paused, before Begin or with no hearts does nothing', () => {
+  const early = loadTimed({ begin: false });
+  early.btn().click();
+  assert.equal(early.btn().textContent, 'Measure', 'before Begin');
+  assert.equal(early.page.blurs, 1, 'the button keeps no focus');
+
+  const paused = loadTimed();
+  paused.dbg.setPaused(true);
+  paused.btn().click();
+  assert.equal(paused.btn().textContent, 'Measure', 'while paused');
+
+  const dead = loadTimed();
+  dead.dbg.damagePlayer(99, 'test');
+  dead.btn().click();
+  assert.equal(dead.btn().textContent, 'Measure', 'with no hearts');
+
+  const twice = loadTimed();
+  twice.btn().click();
+  twice.frames(300);
+  twice.btn().click();
+  assert.equal(twice.btn().textContent, 'Measuring…');
+  assert.equal(twice.finish(), 300, 'the second press did not start again');
+  assert.equal(twice.page.blurs, 2);
+});
+
+test('Story 161: time paused or in a hidden tab is left out, with the long gap before the next picture', () => {
+  const h = loadTimed();
+  h.btn().click();
+  h.frames(100);
+  h.dbg.setPaused(true);
+  h.frames(50, 500);
+  h.dbg.setPaused(false);
+  h.frame(60000);
+  h.frames(99);
+  h.doc.hidden = true;
+  h.doc.dispatchEvent({ type: 'visibilitychange' });
+  h.doc.hidden = false;
+  h.dbg.setPaused(false);
+  h.frame(90000); // the first picture after a hidden tab, which drew nothing meanwhile
+  assert.equal(h.finish(), 399);
+  assert.match(h.result(), /average 50\.0 ms, slowest 50\.0 ms/);
+});
+
+test('Story 161: the walk passes the same points in order and ends at the same spot at 60, 20 and 10 pictures a second', () => {
+  const ends = [];
+  for (const ms of [1000 / 60, 50, 100]) {
+    const walk = testWalk();
+    const h = loadTimed({ walk });
+    h.btn().click();
+    assert.ok(apart(h.spot(), walk.points[0]) < 1e-9, 'he goes to the start');
+    const visits = [];
+    while (!h.result()) {
+      h.frame(ms);
+      const at = walk.points.findIndex((p) => apart(h.spot(), p) < 3);
+      if (at >= 0 && at !== visits[visits.length - 1]) visits.push(at);
+    }
+    assert.equal(visits.join(), '0,1,2,3,0,1,2,3,0', `order at ${ms} ms`);
+    h.frames(40);
+    ends.push(h.spot());
+  }
+  assert.ok(apart(ends[0], ends[1]) <= 0.5 && apart(ends[0], ends[2]) <= 0.5 && apart(ends[1], ends[2]) <= 0.5, JSON.stringify(ends));
+});
+
+test('Story 161: the 30 s begin only when the ground around the start is built', () => {
+  const walk = testWalk();
+  const h = loadTimed({ walk });
+  let pieces = 10;
+  h.sandbox.updateChunks = () => pieces-- > 0;
+  h.btn().click();
+  h.frames(10);
+  assert.ok(apart(h.spot(), walk.points[0]) < 0.01, 'he stands at the start while the ground is built');
+  assert.equal(h.finish(), 601, 'one picture that finds nothing missing, then 600');
+});
+
+test('Story 161: a walk started in the middle of a roll or a jump ends at the same spot', () => {
+  const clean = walkToTheEnd(loadTimed({ walk: testWalk() }));
+  for (const [code, busy] of [['KeyC', (P) => P.rollT > 0], ['Space', (P) => !P.onGround]]) {
+    const h = loadTimed({ walk: testWalk() });
+    pressKey(h.win, 'KeyW', 'w');
+    h.frames(3);
+    pressKey(h.win, code, code);
+    h.frames(3);
+    assert.ok(busy(h.dbg.P), `${code} is under way`);
+    h.btn().click();
+    assert.ok(h.dbg.P.onGround && h.dbg.P.rollT === 0 && h.dbg.P.vy === 0, `${code} is not carried over`);
+    h.finish();
+    h.frames(40);
+    assert.ok(apart(h.spot(), clean) <= 0.5, `${code}: ${apart(h.spot(), clean)} m apart`);
+  }
+});
+
+test('Story 161: keys, mouse, wheel, touch stick and touch buttons move neither him nor the camera on a walk', () => {
+  const run = (meddle) => {
+    const walk = testWalk();
+    const h = loadTimed({ walk });
+    if (meddle) pressKey(h.win, 'KeyA', 'a'); // held before the walk
+    h.btn().click();
+    h.frames(100);
+    const { P, Physics, bolts, glooms } = h.dbg;
+    glooms[0].mesh.position.set(P.x + Math.sin(Physics.camYaw) * 5, P.y + 0.5, P.z + Math.cos(Physics.camYaw) * 5); // something to lock on to
+    if (meddle) {
+      // Compared at once: the walk sets the camera again at the next picture, which would hide a leak.
+      const view = () => [Physics.camYaw, Physics.camPitch, Physics.camDist, !!Physics.lockTarget].join();
+      const before = view();
+      for (const code of ['KeyA', 'KeyS', 'KeyE', 'Space', 'KeyC', 'KeyF', 'KeyV', 'Tab']) pressKey(h.win, code, code);
+      assert.equal(view(), before, 'keys');
+      h.win.dispatchEvent({ type: 'wheel', deltaY: 500 });
+      assert.equal(view(), before, 'wheel');
+      h.doc.pointerLockElement = h.dbg.renderer.domElement;
+      h.win.dispatchEvent({ type: 'mousemove', movementX: 150, movementY: 90 });
+      assert.equal(view(), before, 'mouse');
+      h.doc.body.classList.toggle('touch-ui', true);
+      touchWorld(h, 'touchstart', [[7, 130, 460]]);
+      touchWorld(h, 'touchmove', [[7, 130, 420]]);
+      touchWorld(h, 'touchstart', [[7, 130, 420], [8, 900, 200]], [[8, 900, 200]]);
+      touchWorld(h, 'touchmove', [[7, 130, 420], [8, 960, 230]]);
+      assert.equal(view(), before, 'touch');
+      assert.ok(!h.doc.getElementById('touchJoyBase').classList.contains('active'), 'no stick appears');
+    }
+    for (const id of ['touchJump', 'touchRoll', 'touchStrike', 'touchStar', 'touchLock']) {
+      if (meddle) h.doc.getElementById(id).dispatchEvent(touchAt(0, 0));
+      h.frame(); // one at a time: pressed together, one move hides another
+      assert.ok(P.onGround && !P.jumpPrepT && !P.rollT && !P.meleeT && !P.castT && !bolts.length && !Physics.lockTarget, id);
+    }
+    h.frames(100);
+    return { h, seen: JSON.stringify([P.x, P.z, P.jumpPrepT, P.rollT, P.meleeT, bolts.length, Physics.firstPerson, Physics.camYaw, Physics.camPitch, Physics.camDist]) };
+  };
+  const quiet = run(false);
+  const busy = run(true);
+  assert.equal(busy.seen, quiet.seen);
+  assert.equal(busy.h.dbg.Physics.camDist, 8);
+  assert.equal(busy.h.dbg.Physics.camPitch, 0.2);
+});
+
+test('Story 161: a walk leaves first person and lock-on, and the hero can be seen', () => {
+  const h = loadTimed({ walk: testWalk() });
+  pressKey(h.win, 'KeyV', 'v');
+  h.dbg.Physics.lockTarget = { kind: 'gloom', mesh: { parent: {}, position: { x: 0, y: 2, z: 0 } } };
+  assert.equal(h.dbg.player.visible, false);
+  h.btn().click();
+  assert.equal(h.dbg.Physics.firstPerson, false);
+  assert.ok(h.dbg.Physics.lockTarget === null, 'lock-on is left');
+  assert.equal(h.dbg.player.visible, true);
+});
+
+test('Story 161: the camera looks along the route from behind him, the same on a slow and a fast computer', () => {
+  const yaws = [1000 / 60, 100].map((ms) => {
+    const h = loadTimed({ walk: testWalk() });
+    h.btn().click();
+    h.frames(Math.round(9 / Math.min(ms / 1000, 0.05)), ms); // 9 s of play: 49.5 m, on the third side
+    return h.dbg.Physics.camYaw;
+  });
+  assert.ok(Math.abs(yaws[0] - yaws[1]) < 0.02, `yaws ${yaws}`);
+  assert.ok(Math.abs(yaws[0] - -Math.PI / 2) < 0.02, `looks towards -x, got ${yaws[0]}`);
+});
+
+test('Story 161: the first picture measured is the same wherever Measure was pressed', () => {
+  // The camera glides after him in play; gliding in from afar would count pictures of other places.
+  const firstView = (x, z) => {
+    const h = loadTimed({ walk: testWalk() });
+    h.dbg.P.x = x;
+    h.dbg.P.z = z;
+    h.frames(40);
+    h.btn().click();
+    h.frame();
+    const { x: cx, y: cy, z: cz } = h.dbg.camera.position;
+    return [cx, cy, cz];
+  };
+  const near = firstView(40, 40);
+  const far = firstView(-120, 90);
+  assert.ok(near.every((v, i) => Math.abs(v - far[i]) < 0.01), `${near} and ${far}`);
+});
+
+test('Story 161: after the walk he stands still and the keys steer him again', () => {
+  const h = loadTimed({ walk: testWalk() });
+  const end = walkToTheEnd(h);
+  h.frames(20);
+  assert.ok(apart(h.spot(), end) < 0.01, 'he stands still');
+  pressKey(h.win, 'KeyW', 'w');
+  h.frames(20);
+  releaseKey(h.win, 'KeyW');
+  assert.ok(apart(h.spot(), end) > 1, 'W moves him');
+});
+
+test('Story 161: at #timing there is no walk and the person plays as usual', () => {
+  const h = loadTimed();
+  h.btn().click();
+  const from = h.spot();
+  pressKey(h.win, 'KeyW', 'w');
+  h.frames(20);
+  assert.ok(apart(h.spot(), from) > 1);
+  assert.equal(h.dbg.damagePlayer(1, 'fall'), true);
+});
+
+test('Story 161: nothing hurts him on a walk, and afterwards it does again', () => {
+  const h = loadTimed({ walk: testWalk() });
+  h.btn().click();
+  for (const source of ['gloom', 'fall', 'drown']) assert.equal(h.dbg.damagePlayer(2, source, 5, 5), false, source);
+  assert.equal(h.dbg.P.hp, h.dbg.P.maxHp);
+  h.finish();
+  assert.equal(h.dbg.damagePlayer(2, 'fall'), true);
+});
+
+test('Story 161: pausing in the middle of a walk works, and he carries on to the same end', () => {
+  const clean = walkToTheEnd(loadTimed({ walk: testWalk() }));
+  const h = loadTimed({ walk: testWalk() });
+  h.btn().click();
+  h.frames(200);
+  h.dbg.setPaused(true);
+  const stopped = h.spot();
+  h.frames(100);
+  assert.ok(apart(h.spot(), stopped) === 0, 'paused');
+  h.dbg.setPaused(false);
+  h.finish();
+  h.frames(40);
+  assert.ok(apart(h.spot(), clean) <= 0.5);
+});
+
+test('Story 161: a walk makes no element and changes no text while it runs', () => {
+  const h = loadTimed({ walk: testWalk() });
+  h.btn().click();
+  const { made, writes } = h.page;
+  h.frames(599);
+  assert.equal(h.page.made, made);
+  assert.equal(h.page.writes, writes);
+});
+
+test('Story 161: at any other address there is no button and nothing is measured', () => {
+  for (const hash of ['', '#test', '#Timing', '#timing2']) {
+    const h = loadTimed({ hash, begin: false });
+    assert.equal(h.doc.elements.has('timingBtn'), false, `${hash}: no button`);
+    assert.equal(h.doc.elements.has('timingPanel'), false, `${hash}: no panel`);
+  }
+  for (const hash of ['#timing', '#ruins', '#ruins-today']) {
+    assert.equal(loadTimed({ hash, begin: false }).btn().textContent, 'Measure', hash);
+  }
+});
+
+test('Story 161: #timing reads and writes nothing kept on the device', () => {
+  const used = [];
+  const h = loadTimed({
+    beforeRun: (sandbox) => {
+      for (const name of ['localStorage', 'sessionStorage']) {
+        sandbox[name] = new Proxy({}, {
+          get: (_t, key) => { used.push(`${name}.${String(key)}`); return () => null; },
+          set: (_t, key) => { used.push(`${name}.${String(key)}`); return true; },
+        });
+        sandbox.window[name] = sandbox[name];
+      }
+    },
+  });
+  h.btn().click();
+  h.finish();
+  assert.equal(used.join(), '');
+});
+
+// ---------- Story 162: the ruins corner's test addresses ----------
+const CORNER = ['#ruins', '#ruins-today'];
+const inGame = (h, code) => vm.runInContext(code, h.sandbox); // reads what the game's own code sees
+const skyBtn = (h) => h.doc.elements.get('testSkyBtn');
+/** For beforeRun: notes in `used` every touch of what the device keeps, from the first script on. */
+const trapStorage = (used) => (sandbox, doc) => {
+  Object.defineProperty(doc, 'cookie', { get: () => { used.push('cookie read'); return ''; }, set: () => { used.push('cookie write'); } });
+  for (const name of ['localStorage', 'sessionStorage', 'indexedDB', 'caches']) {
+    sandbox[name] = new Proxy({}, {
+      get: (_t, key) => { used.push(`${name}.${String(key)}`); return () => null; },
+      set: (_t, key) => { used.push(`${name}.${String(key)}`); return true; },
+    });
+    sandbox.window[name] = sandbox[name];
+  }
+};
+
+test('Story 162: only the two exact endings are the ruins corner, and no address at all is not', () => {
+  const worldCode = fs.readFileSync(new URL('../world.js', import.meta.url), 'utf8');
+  const atCorner = (place) => vm.runInNewContext(`${worldCode}\nAT_RUINS_CORNER`, { __WORLD_MATH_ONLY__: true, console, ...place });
+  for (const hash of CORNER) assert.equal(atCorner({ location: { hash } }), true, hash);
+  for (const hash of ['', '#', '#test', '#timing', '#RUINS', '#Ruins-today', '#ruin', '#ruins-', '#ruins-todayx', '#xruins']) {
+    assert.equal(atCorner({ location: { hash } }), false, `'${hash}'`);
+  }
+  assert.equal(atCorner({}), false, 'the Node tests have no location');
+});
+
+test('Story 162: at both addresses he starts on the path facing the arch, under the name Sunlit Ruins', () => {
+  for (const hash of CORNER) {
+    const h = loadTimed({ hash });
+    const { P, Physics, player } = h.dbg;
+    assert.ok(apart(h.spot(), [57, -8.6]) <= 0.5, `${hash}: at ${h.spot()}`);
+    assert.ok(apart([player.position.x, player.position.z], [57, -8.6]) <= 0.5, `${hash}: the model too`);
+    const toArch = Math.atan2(50 - P.x, -6 - P.z);
+    for (const [who, yaw] of [['hero', P.facing], ['camera', Physics.camYaw]]) {
+      assert.ok(Math.abs(Math.atan2(Math.sin(yaw - toArch), Math.cos(yaw - toArch))) < 5 * Math.PI / 180, `${hash}: ${who} ${yaw}`);
+    }
+    assert.equal(Physics.camDist, 10.5);
+    assert.equal(Physics.camPitch, 0.05);
+    assert.equal(h.doc.getElementById('regionPill').textContent, 'Sunlit Ruins', hash);
+  }
+});
+
+test('Story 162: after losing all hearts he wakes at the corner again', () => {
+  for (const hash of CORNER) {
+    const h = loadTimed({ hash });
+    h.dbg.P.x = 10;
+    h.dbg.P.z = 20;
+    h.dbg.damagePlayer(99, 'test');
+    h.dbg.respawnPlayer();
+    assert.ok(apart(h.spot(), [57, -8.6]) < 1e-9, `${hash}: woke at ${h.spot()}`);
+  }
+});
+
+test('Story 162: an ordinary computer gets everything the Chromebook start chooses', () => {
+  for (const hash of CORNER) {
+    const used = [];
+    const h = loadTimed({ hash, fullWorld: true, begin: false, beforeRun: trapStorage(used) });
+    assert.equal(used.join(), '', `${hash}: no script reads what the device keeps while the page loads`);
+    assert.equal(inGame(h, 'lowEndBoot'), true, hash);
+    assert.equal(h.dbg.getQuality(), 'fast', hash);
+    assert.equal(h.dbg.renderer.opts.antialias, false, hash);
+    assert.equal(h.doc.getElementById('qualityBtn').hidden, true, `${hash}: no way to leave Fast`);
+    for (let i = 0; i < 9; i++) skyBtn(h).click();
+    assert.equal(h.dbg.getQuality(), 'fast', `${hash}: the sky button raises nothing`);
+  }
+});
+
+test('Story 162: Gloom are counted from the hilltop, by the game and by the enemies', () => {
+  for (const hash of CORNER) {
+    const h = loadTimed({ hash });
+    const usual = loadTimed({ hash: '#timing' });
+    for (const g of [h, usual]) {
+      g.dbg.P.x = 57;
+      g.dbg.P.z = -8.6;
+    }
+    assert.equal(inGame(h, '[home.x, home.z].join()'), '0,2.5', `${hash}: game.js counts from here`);
+    assert.equal(inGame(h, '[_enemyCtx.getSanctuary().x, _enemyCtx.getSanctuary().z].join()'), '0,2.5', `${hash}: enemies.js counts from here`);
+    assert.equal(inGame(h, 'gloomTargetCount()'), inGame(usual, 'gloomTargetCount()'), hash);
+  }
+});
+
+test('Story 162: the sky button steps from 0 to 8 lit and back to 0, adds no star picture and changes no count', () => {
+  for (const hash of CORNER) {
+    let pictures = 0;
+    const h = loadTimed({ hash });
+    h.sandbox.addConstellation = () => { pictures++; };
+    const counts = () => inGame(h, '[stars, lit, totem.x, totem.z, totem.need].join()');
+    const before = counts();
+    assert.equal(skyBtn(h).textContent, 'Test sky: 0 of 8');
+    assert.equal(h.getSkyProgress(), 0, 'the page opens at 0');
+    for (const step of [1, 2, 3, 4, 5, 6, 7, 8, 0]) {
+      skyBtn(h).click();
+      h.frames(5);
+      assert.equal(h.getSkyProgress(), step, `${hash}: step ${step}`);
+      assert.equal(skyBtn(h).textContent, `Test sky: ${step} of 8`);
+      assert.equal(counts(), before, `${hash}: counts at step ${step}`);
+    }
+    assert.equal(h.page.blurs, 9, 'the button keeps no focus');
+    assert.equal(pictures, 0);
+  }
+});
+
+test('Story 162: the sky button does nothing while a measurement runs, and works again after it', () => {
+  const h = loadTimed({ hash: '#ruins' });
+  h.btn().click();
+  skyBtn(h).click();
+  assert.equal(h.getSkyProgress(), 0);
+  assert.equal(skyBtn(h).textContent, 'Test sky: 0 of 8');
+  h.finish();
+  skyBtn(h).click();
+  assert.equal(h.getSkyProgress(), 1);
+});
+
+test('Story 162: at 8 lit the light does not move in five minutes, while in the normal game it does', () => {
+  const lightAfterFiveMinutes = (hash) => {
+    const h = loadTimed({ hash, fullWorld: true, begin: false });
+    const sun = h.scene.children.find((o) => o.isDirectionalLight);
+    const run = (seconds) => inGame(h, `for (let t = 0; t < ${seconds}; t += 0.05) updateEnvironment(10, 0, 0, t, 0.05, '');`);
+    const light = () => [sun.position.x, sun.position.y, sun.position.z, sun.intensity].map((v) => v.toFixed(3)).join();
+    h.dbg.setSkyProgress(8);
+    run(0.05);
+    const before = light();
+    run(300);
+    return { before, after: light() };
+  };
+  const { before, after } = lightAfterFiveMinutes('#ruins-today'); // one full world per case: each takes seconds
+  assert.equal(after, before);
+  const normal = lightAfterFiveMinutes('');
+  assert.notEqual(normal.after, normal.before);
+});
+
+test('Story 162: the examples compiled before Begin hold one piece of water, taken away with the rest', () => {
+  const h = loadTimed({ hash: '#ruins', fullWorld: true, begin: false });
+  const water = () => {
+    const found = [];
+    h.scene.traverse((o) => { if (o.geometry && o.geometry.attributes && o.geometry.attributes.aBedHeight) found.push(o); });
+    return found;
+  };
+  const before = water().length;
+  const remove = inGame(h, 'buildWarmProps(0, 0, 0)');
+  const added = water();
+  assert.equal(added.length, before + 1);
+  const example = added[added.length - 1];
+  inGame(h, 'for (let i = 0; i < 9; i++) updateChunks(0, 90)'); // the sea: a real piece to compare with
+  const real = water().find((o) => !added.includes(o));
+  assert.ok(real && example.material === real.material, "drawn with the water's own material");
+  let freed = 0;
+  example.geometry.dispose = () => { freed++; };
+  remove();
+  assert.ok(!water().includes(example), 'removed');
+  assert.equal(freed, 1, 'its geometry is freed');
+});
+
+test('Story 162: standing on the first totem with 5 or 50 stars lights nothing and says nothing', () => {
+  const stand = (hash, stars) => {
+    const h = loadTimed({ hash });
+    inGame(h, `stars = ${stars}; P.x = totem.x; P.z = totem.z; P.y = totem.y === undefined ? P.y : totem.y;`);
+    const before = inGame(h, '[stars, lit, totem.need].join()');
+    h.frames(20);
+    return { before, after: inGame(h, '[stars, lit, totem && totem.need].join()'), toast: h.doc.getElementById('toast').textContent };
+  };
+  for (const stars of [5, 50]) {
+    for (const hash of CORNER) {
+      const corner = stand(hash, stars);
+      assert.equal(corner.after, corner.before, `${hash}, ${stars} stars`);
+      assert.doesNotMatch(corner.toast, /totem/i);
+    }
+  }
+  // the same stand elsewhere does react, so the above is not an empty check
+  assert.match(stand('#timing', 0).toast, /totem craves/);
+  const lit = stand('#timing', 50);
+  assert.notEqual(lit.after, lit.before);
+});
+
+test('Story 162: at the corner Wish never asks for a totem, which cannot be lit there', () => {
+  const wishes = (hash) => {
+    const h = loadTimed({ hash });
+    const seen = [];
+    for (let i = 0; i < 10; i++) {
+      seen.push(inGame(h, 'quest.type'));
+      inGame(h, 'for (let stage = questStage; questStage === stage;) questEvent(quest.type)');
+    }
+    return seen;
+  };
+  for (const hash of CORNER) assert.ok(!wishes(hash).includes('totem'), hash);
+  assert.ok(wishes('#timing').includes('totem'), 'elsewhere it does');
+});
+
+test('Story 162: storage is not touched at any test address, through play, pause and waking', () => {
+  for (const hash of ['#timing', ...CORNER]) {
+    const used = [];
+    const h = loadTimed({ hash, beforeRun: trapStorage(used) });
+    pressKey(h.win, 'KeyW', 'w');
+    h.frames(20);
+    releaseKey(h.win, 'KeyW');
+    h.dbg.setPaused(true);
+    h.frames(3);
+    h.dbg.setPaused(false);
+    h.dbg.damagePlayer(99, 'test');
+    h.frames(200);
+    assert.equal(h.dbg.P.dead, false, `${hash}: he woke`);
+    if (skyBtn(h)) skyBtn(h).click();
+    assert.equal(used.join(), '', hash);
+    inGame(h, "localStorage.setItem('probe', '1')");
+    assert.equal(used.join(), 'localStorage.setItem', 'the trap notices a touch');
+  }
+});
+
+test('Story 162: both addresses walk the same loop with the same camera, clear of the totem and the landmark', () => {
+  const h = loadTimed({ hash: '#ruins', begin: false });
+  const walk = h.dbg.timingWalks['#ruins'];
+  assert.ok(walk === h.dbg.timingWalks['#ruins-today'], 'one walk for both');
+  assert.equal(walk.dist, 9);
+  assert.equal(walk.pitch, 0.05);
+  assert.equal(walk.points.length, 13);
+  assert.ok(apart(walk.points[0], h.spot()) < 1e-9, 'it starts where he does');
+  let length = 0;
+  walk.points.forEach((a, i) => {
+    const b = walk.points[(i + 1) % walk.points.length];
+    length += apart(a, b);
+    for (let k = 0; k <= 50; k++) {
+      const p = [a[0] + (b[0] - a[0]) * k / 50, a[1] + (b[1] - a[1]) * k / 50];
+      assert.ok(p[0] >= 31 && p[0] <= 79 && p[1] >= -29 && p[1] <= 19, `outside at ${p}`);
+      assert.ok(apart(p, [70, -10]) > 3.6 && apart(p, [46, -6]) > 3, `too close at ${p}`);
+    }
+  });
+  assert.ok(Math.abs(length - 82.5) < 0.1, `${length} m`);
+});
+
+test('Story 162: going to or from a test address reloads the page once, other endings do not', () => {
+  const reloads = (from, to) => {
+    const h = loadTimed({ hash: from, begin: false });
+    let n = 0;
+    h.sandbox.location.reload = () => { n++; };
+    h.sandbox.location.hash = to;
+    h.win.dispatchEvent({ type: 'hashchange' });
+    return n;
+  };
+  for (const [from, to] of [['', '#ruins'], ['', '#ruins-today'], ['', '#timing'], ['#ruins', '#ruins-today'], ['#ruins-today', ''], ['#timing', '#test'], ['#test', '#ruins']]) {
+    assert.equal(reloads(from, to), 1, `'${from}' to '${to}'`);
+  }
+  for (const [from, to] of [['', '#test'], ['#test', ''], ['', '#RUINS'], ['#x', '#ruins-todayx']]) {
+    assert.equal(reloads(from, to), 0, `'${from}' to '${to}'`);
+  }
+});
+
+test('Story 162: without the two endings the game starts on the hilltop in High, with no sky button', () => {
+  for (const [hash, fullWorld] of [['', true], ['#ruins-todayx', false], ['#test', false], ['#RUINS', false]]) {
+    const h = loadTimed({ hash, fullWorld, begin: false });
+    assert.equal(skyBtn(h), undefined, `'${hash}'`);
+    assert.equal(h.doc.getElementById('regionPill').textContent, 'Star Sanctuary', `'${hash}'`);
+    assert.ok(!h.doc.getElementById('qualityBtn').hidden, `'${hash}': the Quality button shows`);
+    assert.equal(h.dbg.getQuality(), 'high', `'${hash}'`);
+    assert.ok(apart(h.spot(), [0, 2.5]) < 1e-9, `'${hash}': at ${h.spot()}`);
+  }
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /#ruins\b|#timing\b/); // no link and no text names them (#timingBtn is only a style)
+});
+
+// ---------- On-screen fixes: the stick under the thumb, Wish's words, where he wakes ----------
+/** The game with touch controls on, and what the stick shows: [seen, left, top]. */
+function loadTouch() {
+  const h = loadTimed();
+  h.doc.body.classList.toggle('touch-ui', true);
+  h.base = h.doc.getElementById('touchJoyBase');
+  h.stick = () => [h.base.classList.contains('active'), h.base.style.left, h.base.style.top];
+  return h;
+}
+
+test('the stick appears under the thumb, follows a long drag, and goes when the thumb lifts', () => {
+  const h = loadTouch();
+  assert.equal(h.stick()[0], false, 'nothing is drawn before the first touch');
+  touchWorld(h, 'touchstart', [[1, 300, 500]]);
+  assert.deepEqual(h.stick(), [true, '240.0px', '440.0px'], 'centred on the thumb');
+  touchWorld(h, 'touchmove', [[1, 300, 470]]);
+  h.frames(10);
+  assert.deepEqual(h.stick().slice(1), ['240.0px', '440.0px'], 'a short push leaves it in place');
+  assert.ok(Math.hypot(h.dbg.P.vx, h.dbg.P.vz) > 5, 'and he runs');
+  touchWorld(h, 'touchmove', [[1, 300, 400]]);
+  assert.deepEqual(h.stick().slice(1), ['240.0px', '390.4px'], 'a long drag pulls it along');
+  h.frames(10);
+  assert.equal(h.dbg.P.sprinting, true);
+  touchWorld(h, 'touchend', [], [[1, 300, 400]]);
+  assert.equal(h.stick()[0], false, 'gone');
+  h.frames(40);
+  assert.ok(Math.hypot(h.dbg.P.vx, h.dbg.P.vz) < 0.1, 'he stops');
+  touchWorld(h, 'touchstart', [[2, 100, 650]]);
+  assert.deepEqual(h.stick(), [true, '40.0px', '590.0px'], 'the next thumb gets it at its own place');
+  touchWorld(h, 'touchcancel', [], [[2, 100, 650]]);
+  assert.equal(h.stick()[0], false, 'a cancelled touch lets go too');
+});
+
+test('only the lower left of a touch screen is the stick; anywhere else a finger turns the camera', () => {
+  const drag = (h, x, y) => { // from there 40 px to the right
+    const yaw = h.dbg.Physics.camYaw;
+    touchWorld(h, 'touchstart', [[1, x, y]]);
+    const stick = h.stick()[0];
+    touchWorld(h, 'touchmove', [[1, x + 40, y]]);
+    touchWorld(h, 'touchend', [], [[1, x + 40, y]]);
+    return { stick, turned: h.dbg.Physics.camYaw !== yaw };
+  };
+  const h = loadTouch(); // the page is 1280 x 720: 45% of the width, 60% of the height
+  for (const [x, y] of [[0, 719], [576, 288], [80, 460]]) assert.deepEqual(drag(h, x, y), { stick: true, turned: false }, `${x},${y}`);
+  for (const [x, y] of [[577, 460], [80, 287], [900, 600]]) assert.deepEqual(drag(h, x, y), { stick: false, turned: true }, `${x},${y}`);
+  h.doc.body.classList.toggle('touch-ui', false);
+  assert.deepEqual(drag(h, 80, 460), { stick: false, turned: true }, 'touch controls off');
+});
+
+test('with one thumb on the stick, another finger turns the camera wherever it lands, and lifting it stops nothing', () => {
+  for (const [x, y] of [[900, 300], [200, 600]]) {
+    const h = loadTouch();
+    touchWorld(h, 'touchstart', [[1, 300, 500]]);
+    touchWorld(h, 'touchmove', [[1, 300, 460]]);
+    const before = [h.dbg.Physics.camYaw, h.dbg.Physics.camDist];
+    touchWorld(h, 'touchstart', [[1, 300, 460], [2, x, y]], [[2, x, y]]);
+    touchWorld(h, 'touchmove', [[1, 300, 460], [2, x + 40, y]], [[2, x + 40, y]]);
+    assert.notEqual(h.dbg.Physics.camYaw, before[0], `${x},${y}: turned`);
+    assert.equal(h.dbg.Physics.camDist, before[1], 'not a pinch');
+    touchWorld(h, 'touchend', [[1, 300, 460]], [[2, x + 40, y]]);
+    assert.equal(h.stick()[0], true);
+    h.frames(10);
+    assert.ok(Math.hypot(h.dbg.P.vx, h.dbg.P.vz) > 5, 'he still runs');
+  }
+});
+
+test('two fingers outside the stick still zoom', () => {
+  const h = loadTouch();
+  const before = h.dbg.Physics.camDist;
+  touchWorld(h, 'touchstart', [[1, 500, 150], [2, 700, 150]]);
+  touchWorld(h, 'touchmove', [[1, 450, 150], [2, 750, 150]]);
+  assert.ok(h.dbg.Physics.camDist < before - 1);
+  assert.equal(h.stick()[0], false);
+});
+
+test('the page draws the stick only under a thumb, and lets touches through it', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const css = html.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = (name) => css.slice(css.indexOf(`${name} {`), css.indexOf('}', css.indexOf(`${name} {`)));
+  assert.match(rule('#touchJoyBase'), /opacity:\s*0;/);
+  assert.match(rule('#touchJoyBase'), /pointer-events:\s*none;/);
+  const seen = [...css.matchAll(/([^{}]*#touchJoyBase[^{}]*)\{([^{}]*)\}/g)].filter(([, , body]) => /opacity:\s*(?!0;)\S/.test(body)).map(([, names]) => names.trim());
+  assert.deepEqual(seen, ['#touchJoyBase.active'], 'the only state that shows it');
+  assert.match(html, /<div id="touchJoyBase" role/, 'and it does not start in that state');
+});
+
+// ---------- Wish's words stay clear of the hero ----------
+test("Wish's words sit along the bottom at every screen size, and an upright phone's buttons leave them two lines", () => {
+  const css = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''); // without comments
+  const phone = css.slice(css.indexOf('@media (max-width: 640px)'), css.indexOf('@media (max-width: 480px)'));
+  const rules = (text, id) => [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, names]) => names.trim().endsWith(id)).map(([, , body]) => body);
+  const bottoms = (text, id) => rules(text, id).map((body) => /bottom:\s*max\((\d+)px/.exec(body)).filter(Boolean).map((m) => +m[1]);
+  assert.ok(bottoms(css, '#questBar').length >= 4, 'mouse, lock-on, upright phone and sideways phone');
+  for (const px of bottoms(css, '#questBar')) assert.ok(px <= 32, `${px}px up: higher than the lock-on bar needs, so toward the hero`);
+  for (const body of rules(css, '#questBar')) assert.doesNotMatch(body, /left:\s*50%/, 'half the width makes twice the lines');
+  const top = bottoms(phone, '#questBar')[0] + 48; // two lines at the phone's text size
+  assert.ok(bottoms(phone, '#touchActions')[0] >= top, 'the buttons stand on the words');
+});
+
+test("on an upright phone messages and a place's name hang below the top bar, however many lines its buttons take", () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const bar = html.slice(html.indexOf('<header id="topHudBar">'), html.indexOf('</header>'));
+  for (const id of ['toast', 'regionBanner']) assert.ok(bar.includes(`<div id="${id}"`), `${id} is inside the bar, so 100% is the bar's height`);
+  const upright = html.slice(html.indexOf('@media (max-width: 767px) and (orientation: portrait)'));
+  const rules = [...upright.slice(0, upright.indexOf('\n  }\n')).matchAll(/([^{}]+)\{([^{}]*)\}/g)].slice(0, 2);
+  assert.match(rules[0][1], /#topHudBar #toast, #topHudBar #regionBanner/);
+  assert.match(rules[0][2], /position:\s*absolute;\s*top:\s*calc\(100% \+ \d+px\);/);
+  assert.match(rules[1][1], /#topHudBar #regionBanner/);
+  assert.match(rules[1][2], /top:\s*calc\(100% \+ \d+px \+ 4rem\);/, 'under a message of two lines');
+});
+
+test("on every other screen a place's name sits under a message of two lines, not on it", () => {
+  const css = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const top = (text, id) => { // { px: where it starts, notch: the same under a notch, rem: how far below that }
+    const body = text.slice(text.indexOf(`${id} {`), text.indexOf('}', text.indexOf(`${id} {`)));
+    const m = /top:\s*(?:calc\()?max\((\d+)px, (?:calc\()?var\(--safe-top\) \+ (\d+)px\)+(?: \+ ([\d.]+)rem\))?;/.exec(body);
+    assert.ok(m, `${id}: ${body}`);
+    return { px: +m[1], notch: +m[2], rem: +(m[3] || 0) };
+  };
+  const short = css.slice(css.indexOf('@media (max-height: 540px)'));
+  for (const [screen, text, twoLines] of [['wide', css, 66], ['sideways phone', short, 58]]) { // heights measured in Chrome at the usual text size
+    const message = top(text, '#toast');
+    const name = top(text, '#regionBanner');
+    assert.deepEqual([name.px, name.notch], [message.px, message.notch], `${screen}: both start from the same line`);
+    assert.ok(name.rem * 16 > twoLines, `${screen}: ${name.rem * 16}px down, a message takes ${twoLines}px`);
+  }
+  assert.match(short.slice(short.indexOf('#regionBanner {')).split('}')[0], /display:\s*flex;[\s\S]*inline-size:\s*max-content;/, 'on one line there, clear of the hero');
+});
+
+test('losing all hearts at the ruins corner says "back to safety", and everywhere else names the Star Sanctuary', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<p id="deathLine">Wish guides you back to the Star Sanctuary&hellip;<\/p>/);
+  for (const [hash, line, message] of [['#ruins', 'Wish guides you back to safety…', 'Wish guided you back to safety.'], ['#ruins-today', 'Wish guides you back to safety…', 'Wish guided you back to safety.'],
+    ['#timing', '', 'Wish guided you back to the Star Sanctuary.']]) {
+    const h = loadTimed({ hash });
+    assert.equal(h.doc.getElementById('deathLine').textContent || '', line, `${hash}: the page's own words are left alone unless he wakes elsewhere`);
+    h.dbg.damagePlayer(99, 'test');
+    h.dbg.respawnPlayer();
+    assert.equal(h.doc.getElementById('toast').textContent, message, hash);
+  }
+});
+
+// ---------- Story 163: the ruins corner's new stone and ground, swapped in behind the title ----------
+const SQ = { x0: 31, x1: 79, z0: -29, z1: 19 };
+const inSquare = (x, z) => x >= SQ.x0 && x <= SQ.x1 && z >= SQ.z0 && z <= SQ.z1;
+
+/**
+ * Made-up ground pictures, 1 pixel a metre over the square: green but for a brown patch,
+ * and lit in all three sets but for one patch the low sun doesn't reach.
+ */
+const BROWN = { x0: 38, x1: 46, z0: 6, z1: 14 };
+const SHADE = { x0: 64, x1: 72, z0: 8, z1: 16 };
+const DIM = { x0: 52, x1: 60, z0: 6, z1: 14 };
+const within = (b, x, z) => x >= b.x0 && x < b.x1 && z >= b.z0 && z < b.z1;
+function madeUpPicture(at) {
+  const data = new Uint8ClampedArray(48 * 48 * 4);
+  for (let i = 0; i < 48 * 48; i++) data.set(at(SQ.x0 + (i % 48) + 0.5, SQ.z0 + Math.floor(i / 48) + 0.5), i * 4);
+  return { width: 48, height: 48, data };
+}
+const PICTURES = {
+  colour: madeUpPicture((x, z) => (within(BROWN, x, z) ? [130, 100, 60, 255] : [70, 130, 50, 255])),
+  shadows: madeUpPicture((x, z) => [255, within(SHADE, x, z) ? 0 : 255, 255, 255]),
+  // the sky shade: open everywhere but for one patch that sees less of the sky
+  sky: madeUpPicture((x, z) => [within(DIM, x, z) ? 102 : 255, 0, 0, 255]),
+};
+
+/** A stand-in for what GLTFLoader hands over, made from the shipped file, so the tests follow the real one. */
+function shippedScene(THREE, key) {
+  const file = readGlb(new URL(`../assets/sd/${key}.glb`, import.meta.url));
+  const scene = new THREE.Group();
+  Object.assign(scene.userData, file.extras);
+  for (const m of file.meshes) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(m.position), 3));
+    geo.setIndex(new THREE.BufferAttribute(new Uint32Array(m.index), 1)); // the soft patches read the drawn heights
+    const material = new THREE.MeshStandardMaterial({ name: m.material.name, map: { of: key } });
+    if (m.material.occlusionTexture) material.aoMap = { of: key, slot: 'sky' };
+    if (m.material.emissiveTexture) material.emissiveMap = { of: key, slot: 'shadows' };
+    if (m.material.pbrMetallicRoughness.metallicRoughnessTexture) material.roughnessMap = { of: key, slot: 'bodies' };
+    if (key === 'ruins_ground') {
+      material.map.image = PICTURES.colour;
+      material.emissiveMap.image = PICTURES.shadows;
+      if (material.aoMap) material.aoMap.image = PICTURES.sky;
+      if (material.roughnessMap) material.roughnessMap.image = PICTURES.shadows; // the stored light at a body
+    }
+    if (key === 'ruins_plants') geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(m.color), 3));
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.name = m.name;
+    mesh.isMesh = true;
+    mesh.castShadow = mesh.receiveShadow = true; // so the game has to switch them off
+    scene.add(mesh);
+  }
+  return scene;
+}
+
+/**
+ * The full game, still on its title, with a fake loader for the corner's files (today's other models fail at once, as without a loader).
+ * answer(key) is 'now', 'error', 'broken', 'hold' (deliver later with h.deliver()) or 'no <slot>' (that light picture left out).
+ * switchHeight, if given, replaces the one the files carry; with patchesFile false soft-patches.js could not be fetched.
+ */
+function loadCorner({ hash = '#ruins', answer = () => 'now', protocol, clearToo = [], switchHeight, patchesFile } = {}) {
+  const asked = [];
+  const held = [];
+  const lines = [];
+  let THREE;
+  const h = loadTimed({
+    hash,
+    fullWorld: true,
+    begin: false,
+    patchesFile,
+    beforeRun: (sandbox, doc) => {
+      THREE = sandbox.THREE;
+      // The grass reads the ground's pictures back through a canvas.
+      const create = doc.createElement;
+      doc.createElement = (tag) => {
+        const el = create(tag);
+        if (tag !== 'canvas') return el;
+        const context = el.getContext;
+        el.getContext = (type) => {
+          const ctx = context(type);
+          let drawn;
+          ctx.drawImage = (img) => { drawn = img; };
+          ctx.getImageData = () => ({ data: drawn.data });
+          return ctx;
+        };
+        return el;
+      };
+      // The stand-in has one class for every material: give the standard one what three.js r128 gives it.
+      THREE.MeshStandardMaterial = class extends THREE.MeshStandardMaterial {
+        constructor(opts) { super(opts); this.isMeshStandardMaterial = true; }
+        onBeforeCompile() {}
+        customProgramCacheKey() { return this.onBeforeCompile.toString(); }
+      };
+      const say = (...a) => lines.push(a.map(String).join(' '));
+      sandbox.console = { log() {}, warn: say, error: say };
+      sandbox.atob = atob;
+      if (protocol) sandbox.location.protocol = protocol;
+      const reply = (key, ok, no) => {
+        const how = answer(key);
+        const send = () => {
+          const scene = how === 'broken' ? new THREE.Group() : shippedScene(THREE, key);
+          if (scene.userData.clear) scene.userData.clear = [...scene.userData.clear, ...clearToo];
+          if (switchHeight !== undefined) scene.userData.light = { ...scene.userData.light, switchHeight };
+          if (how.startsWith('no ')) scene.traverse((o) => { if (o.isMesh) o.material[how.slice(3)] = null; });
+          ok({ scene });
+        };
+        if (how === 'error') no(new Error('404'));
+        else if (how === 'hold') held.push(send);
+        else send();
+      };
+      THREE.GLTFLoader = class {
+        load(url, ok, _progress, no) {
+          if (!url.includes('/sd/')) return no(new Error('no such file here'));
+          asked.push(url);
+          reply(url.match(/(\w+)\.glb$/)[1], ok, no);
+        }
+        parse(_buffer, path, ok, no) { reply(this.key, ok, no); }
+      };
+      // A double-clicked page: each file is a script that fills window.__ENV_GLB_B64__.
+      doc.head.appendChild = (sc) => {
+        if (!sc.src.includes('/sd/')) return sc.onerror();
+        asked.push(sc.src);
+        const key = sc.src.match(/(\w+)\.glb\.js$/)[1];
+        (sandbox.window.__ENV_GLB_B64__ ||= {})[key] = 'AAAA';
+        const parse = THREE.GLTFLoader.prototype.parse;
+        THREE.GLTFLoader.prototype.parse = function (b, p, ok, no) { this.key = key; return parse.call(this, b, p, ok, no); };
+        sc.onload();
+        THREE.GLTFLoader.prototype.parse = parse;
+      };
+    },
+  });
+  // The loader has its requests by now; taken away, so the creatures made at the boot ask it for nothing.
+  delete h.sandbox.THREE.GLTFLoader;
+  // world.js culls, and then thins the grass and applies the fog rule, only for a camera with matrices; these see everything.
+  const seeAll = new Float32Array(16);
+  seeAll[15] = 1;
+  h.dbg.camera.projectionMatrix = { elements: seeAll };
+  h.dbg.camera.matrixWorldInverse = { elements: seeAll };
+  h.dbg.renderer.info.programs = [];
+  h.asked = asked;
+  /** What the console got, without the hero rig's own note that this stand-in page has no model for him. */
+  h.said = () => lines.filter((line) => !line.startsWith('[CharacterRig]'));
+  h.deliver = () => held.splice(0).forEach((send) => send());
+  h.booting = () => h.doc.getElementById('overlay').classList.contains('booting');
+  h.doc.getElementById('overlay').classList.add('booting');
+  /** Title frames until Begin is offered (or `most` of them). */
+  // On this stand-in page the creatures' models never settle by themselves, so they are settled by hand.
+  h.boot = (most = 600) => {
+    for (let i = 0; i < most && h.booting(); i++) {
+      h.scene.traverse((o) => { const u = o.userData; const r = u && (u.glbRig || u.enemyRig || u.animalRig); if (r) r.ready = true; });
+      h.frame();
+    }
+  };
+  h.begin = () => { h.doc.getElementById('playBtn').click(); h.frames(3); };
+  return h;
+}
+
+const objects = (h) => { const out = []; h.scene.traverse((o) => out.push(o)); return out; };
+const lightCount = (h) => objects(h).filter((o) => /Light$/.test(o.constructor.name)).length;
+const newMeshes = (h) => objects(h).filter((o) => o.isMesh);
+const groundChunks = (h) => objects(h).filter((o) => o.geometry && o.geometry.kind === 'plane' && o.geometry.attributes.color);
+const builtColliders = (h) => inGame(h, 'getNearbyColliders(55, -5, 45, [])').filter((c) => inSquare(c.x, c.z));
+/** Today's ruins still standing: their model holders, lintel and obelisk stones. */
+const oldStones = (h) => h.dbg.worldLandmarks.group.children.filter((c) => {
+  const { x, z } = c.position;
+  if (!inSquare(x, z)) return false;
+  return /^ruin_/.test(c.userData.propKey || '') || (x === 63 && z === -16.5) || (x === 70 && z === -10 && c.geometry && c.geometry.kind === 'cylinder');
+});
+
+/** Every triangle of today's ground, in world metres. */
+function groundTriangles(h) {
+  const out = [];
+  for (const m of groundChunks(h)) {
+    const p = m.geometry.attributes.position;
+    const index = m.geometry.index.array;
+    for (let t = 0; t < index.length; t += 3) {
+      out.push([0, 1, 2].map((k) => [p.getX(index[t + k]) + m.position.x, p.getZ(index[t + k]) + m.position.z]));
+    }
+  }
+  return out;
+}
+
+/** Today's ground: nothing inside the square, nothing missing around it, and its edge exactly on the square's. */
+function assertCut(h, when) {
+  const triangles = groundTriangles(h);
+  const covered = (x, z) => triangles.some((t) => {
+    const side = [0, 1, 2].map((k) => (t[(k + 1) % 3][0] - t[k][0]) * (z - t[k][1]) - (t[(k + 1) % 3][1] - t[k][1]) * (x - t[k][0]));
+    return side.every((s) => s >= -1e-6) || side.every((s) => s <= 1e-6);
+  });
+  for (const t of triangles) {
+    const x = (t[0][0] + t[1][0] + t[2][0]) / 3;
+    const z = (t[0][1] + t[1][1] + t[2][1]) / 3;
+    assert.ok(!(x > SQ.x0 && x < SQ.x1 && z > SQ.z0 && z < SQ.z1), `${when}: ground drawn at ${x}, ${z}`);
+  }
+  for (let along = 0.03; along < 48; along += 3.1) {
+    for (const off of [0.02, 0.5, 1.3, 6]) {
+      for (const [x, z] of [[SQ.x0 - off, SQ.z0 + along], [SQ.x1 + off, SQ.z0 + along], [SQ.x0 + along, SQ.z0 - off], [SQ.x0 + along, SQ.z1 + off]]) {
+        assert.ok(covered(x, z), `${when}: hole at ${x}, ${z}`);
+      }
+    }
+  }
+  const corners = new Set(triangles.flat().map((p) => p.join()));
+  for (const corner of ['31,-29', '31,19', '79,-29', '79,19']) assert.ok(corners.has(corner), `${when}: no corner of the ground at ${corner}`);
+}
+
+const fileExtras = (key) => readGlb(new URL(`../assets/sd/${key}.glb`, import.meta.url)).extras;
+
+/**
+ * Builds the loaded chunks again and returns what world.js had picked for them before the corner cleared anything,
+ * as [type, x, z]: today's plants.
+ */
+function chunkItems(h) {
+  inGame(h, `(() => {
+    if (!globalThis.__wrapped) {
+      const clear = RuinsCorner.clearPlants;
+      RuinsCorner.clearPlants = (byType, colliders) => {
+        for (const type in byType) for (const p of byType[type]) globalThis.__items.push([type, p.x, p.z]);
+        clear(byType, colliders);
+      };
+      globalThis.__wrapped = true;
+    }
+    globalThis.__items = [];
+    rebuildChunks();
+  })()`);
+  return Array.from(h.sandbox.__items, (item) => Array.from(item));
+}
+const spotKey = (x, z) => `${Math.fround(x)},${Math.fround(z)}`;
+/** Every instance of the meshes in `meshes`, as { x, y, z, matrix as text }. */
+const instancesOf = (meshes) => meshes.flatMap((m) => Array.from({ length: m.count }, (_, i) => {
+  const e = m.instanceMatrix.array.subarray(i * 16, i * 16 + 16);
+  return { x: e[12], y: e[13], z: e[14], text: e.join() };
+}));
+const keyOf = (o) => (o.material && o.material.customProgramCacheKey ? o.material.customProgramCacheKey() : '');
+/** Today's grass and flowers are the only things planted 3 and 2 cm into the ground. */
+const isTodaysGrass = (h, p) => [0.03, 0.02].some((d) => Math.abs(p.y - (h.sandbox.heightAt(p.x, p.z) - d)) < 1e-4);
+
+test('Story 163: at #ruins the boot waits for every file, swaps the whole corner before the warm-up, and leaves no light or shadow changed', () => {
+  // Arrange: the files are asked for and held back
+  const h = loadCorner({ answer: () => 'hold' });
+  let compiledNew = null;
+  h.dbg.renderer.compile = () => { if (compiledNew === null) compiledNew = newMeshes(h).length; };
+  assert.deepEqual(h.asked, ['./assets/sd/ruins_stone.glb', './assets/sd/ruins_ground.glb', './assets/sd/ruins_plants.glb']);
+  h.boot(40);
+  assert.ok(h.booting(), 'the boot waits for the corner');
+  assert.equal(compiledNew, null, 'and nothing is compiled yet');
+  assert.ok(oldStones(h).length >= 13, 'today’s corner is built meanwhile');
+  const lights = lightCount(h);
+
+  // Act
+  h.deliver();
+  h.boot();
+
+  // Assert
+  assert.ok(!h.booting());
+  const meshes = newMeshes(h);
+  assert.ok(meshes.length >= 2 && compiledNew === meshes.length, 'swapped before the first shader was made ready');
+  for (const m of meshes) assert.ok(m.castShadow === false && m.receiveShadow === false, `${m.name} takes part in live shadows`);
+  const ground = meshes.find((m) => m.name === 'ground');
+  assert.equal(ground.material.map.of, 'ruins_ground', 'the file’s picture');
+  assert.equal(ground.material.vertexColors, false);
+  assert.equal(ground.material.customProgramCacheKey(), 'ruins_ground_lit', 'today’s ground material, with the stored light');
+  assert.equal(meshes.find((m) => m.name !== 'ground').material.name, 'RuinsStone', 'the stone keeps the file’s material');
+  assert.equal(oldStones(h).length, 0, 'removed, not hidden');
+
+  const landmarkSolids = inGame(h, 'Regions.getNearbyColliders(55, -5, 45, [])').filter((c) => inSquare(c.x, c.z));
+  const want = fileExtras('ruins_stone').solids.concat(fileExtras('ruins_ground').plants.oaks
+    .map(([x, z, size]) => [x, z, 0.48 * size, h.sandbox.heightAt(x, z) + 9 * size, 0]));
+  assert.equal(JSON.stringify(landmarkSolids.map((c) => [c.x, c.z, c.r, c.topY, c.standable ? 1 : 0])), JSON.stringify(want));
+
+  const gold = h.dbg.worldLandmarks.animated.filter((a) => a.mesh.position.x === 70 && a.mesh.position.z === -10);
+  assert.equal(gold.length, 5, 'two collars, the crystal and two rings');
+  for (const a of gold) assert.ok(a.mesh.parent === h.dbg.worldLandmarks.group, 'still in the scene');
+  const turns = () => gold.filter((a) => a.kind !== 'pulse').map((a) => a.mesh.rotation.y);
+  const before = turns();
+  h.begin();
+  h.frames(10);
+  turns().forEach((angle, i) => assert.notEqual(angle, before[i], 'it still turns'));
+  assert.equal(lightCount(h), lights);
+  assert.deepEqual(h.said(), []);
+
+  // the ground, also after he has walked 100 m away and back
+  assertCut(h, 'at the swap');
+  inGame(h, 'for (let i = 0; i < 40; i++) updateChunks(155, 95)');
+  assert.ok(groundChunks(h).every((m) => m.position.x > 79), 'the corner’s chunks were thrown away');
+  inGame(h, 'for (let i = 0; i < 40; i++) updateChunks(57, -8.6)');
+  assertCut(h, 'walked away and back');
+});
+
+test('Story 163: of today’s plants only those outside the square and its rocks, glowing stones and lilypads stay (story 164), the ground keeps its height, and story 162’s walk runs at both addresses', () => {
+  const clear = fileExtras('ruins_stone').clear;
+  const cleared = (x, z) => clear.some((c) => Math.hypot(x - c[0], z - c[1]) <= c[2]);
+  const KEEP = ['rock', 'boulderRock', 'runeStone', 'lilypad'];
+  const look = (hash, clearToo) => {
+    const h = loadCorner({ hash, clearToo });
+    h.boot();
+    inGame(h, 'for (let i = 0; i < 40; i++) updateChunks(57, -8.6)');
+    const items = chunkItems(h);
+    // Everything planted but the corner's own meadow, bushes and oaks, which have tests of their own.
+    const meadow = new Set(objects(h).filter((o) => o.geometry && o.geometry.attributes.aShade).map((o) => o.parent));
+    const plants = instancesOf(objects(h).filter((o) => o.isInstancedMesh && !meadow.has(o.parent) && !/^ruins_(bark|leaf)$/.test(keyOf(o))));
+    const heights = inGame(h, `(() => { const a = []; for (let x = 31; x <= 79; x += 0.25) for (let z = -29; z <= 19; z += 0.25) a.push(heightAt(x, z)); return a.join(); })()`);
+    // Array.from: a list made inside the game is not strictly equal to one made here
+    const chunkSolids = Array.from(builtColliders(h)).filter((c) => !inGame(h, 'Regions.getNearbyColliders(55, -5, 45, [])').includes(c))
+      .filter((c) => c.x !== 46 || c.z !== -6) // the first totem is no plant: it stays
+      .map((c) => [c.x, c.z, c.r, c.topY]);
+    // the walk, watched every frame
+    h.begin();
+    let caught = 0;
+    let nearest = Infinity;
+    h.dbg.P.hurtInvulnT = 0;
+    const hp = h.dbg.P.hp;
+    h.btn().click();
+    for (let n = 0; !h.result() && n < 5000; n++) {
+      h.frame();
+      const { P } = h.dbg;
+      const cam = h.dbg.camera.position;
+      nearest = Math.min(nearest, Math.hypot(cam.x - P.x, cam.z - P.z) / Math.cos(0.05));
+      for (const c of builtColliders(h)) if (c.topY > P.y + 0.18 && Math.hypot(c.x - P.x, c.z - P.z) < c.r + 0.4) caught++;
+    }
+    assert.ok(h.result(), `${hash}: the walk ends`);
+    h.frames(40);
+    assert.equal(caught, 0, `${hash}: he caught on something`);
+    assert.equal(h.dbg.P.hp, hp, `${hash}: hearts`);
+    assert.ok(nearest >= 8.5, `${hash}: the camera came to ${nearest}`);
+    return { h, items, plants, heights, chunkSolids, spot: h.spot() };
+  };
+  const today = look('#ruins-today');
+  const typesAt = new Map();
+  for (const [type, x, z] of today.items) typesAt.set(spotKey(x, z), type);
+  // One more circle, over a solid rock of today's, so a kept plant is surely in the way whatever the file says.
+  const extra = today.chunkSolids.find((c) => !cleared(c[0], c[1]) && KEEP.includes(typesAt.get(spotKey(c[0], c[1]))));
+  const more = [[extra[0], extra[1], 0.3]];
+  clear.push(...more);
+  const now = look('#ruins', more);
+
+  assert.deepEqual(today.h.asked, [], 'nothing is fetched at another address');
+  assert.equal(newMeshes(today.h).length, 0);
+  assert.ok(walkWest(today.h) < 30, `he walks out of the square freely, to ${today.h.dbg.P.x}`);
+  assert.ok(oldStones(today.h).length >= 13, 'today’s ruins stand');
+  assert.ok(groundTriangles(today.h).some((t) => t.every((p) => p[0] > 40 && p[0] < 70 && p[1] > -20 && p[1] < 10)), 'and today’s ground is whole');
+  assert.ok(now.heights === today.heights, 'heightAt differs between the addresses');
+
+  const stays = (x, z) => {
+    const type = typesAt.get(spotKey(x, z));
+    return type !== 'tree' && !cleared(x, z) && (!inSquare(x, z) || KEEP.includes(type));
+  };
+  // grass and flowers go everywhere; trees outside the square are drawn as new oaks
+  const want = today.plants.filter((p) => (typesAt.has(spotKey(p.x, p.z)) ? stays(p.x, p.z) : !isTodaysGrass(today.h, p)));
+  assert.ok(today.plants.filter((p) => isTodaysGrass(today.h, p)).length > 1000, 'today’s grass is there to take away');
+  assert.ok(want.some((p) => typesAt.has(spotKey(p.x, p.z)) && inSquare(p.x, p.z)), 'something of today’s stays in the square');
+  const texts = (list) => list.map((p) => p.text).sort();
+  assert.ok(texts(now.plants).join(';') === texts(want).join(';'), `today’s plants: ${now.plants.length} stand, ${want.length} should`);
+  const solidStays = (c) => stays(c[0], c[1]);
+  assert.ok(today.chunkSolids.some(solidStays) && !today.chunkSolids.every(solidStays), 'some of today’s solid shapes go, some stay');
+  assert.deepEqual(now.chunkSolids.map(String).sort(), today.chunkSolids.filter(solidStays).map(String).sort());
+  assert.ok(apart(now.spot, today.spot) <= 0.5, `the walks end at ${now.spot} and ${today.spot}`);
+});
+
+/** Walks west from 1 m inside the square's edge at x = 31; returns where he is after 30 frames. */
+function walkWest(h) {
+  h.dbg.Physics.placeHero(32, -5);
+  h.dbg.Physics.setCamera(-Math.PI / 2, 0.05, 10);
+  h.dbg.P.facing = -Math.PI / 2;
+  pressKey(h.win, 'KeyW', 'w');
+  h.frames(30);
+  releaseKey(h.win, 'KeyW');
+  return h.dbg.P.x;
+}
+
+/** Walks, rolls, jumps, slams and is thrown at each side and corner from 2 m inside; returns how far past the square he got. */
+function pushAtEveryEdge(h) {
+  const { P, Physics } = h.dbg;
+  const got = [];
+  const free = (x, z, dx, dz) => [0, 0.5, 1, 1.5, 2, 2.5, 3].every((d) => !builtColliders(h).some((c) => Math.hypot(c.x - x - dx * d, c.z - z - dz * d) < c.r + 0.6));
+  for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+    let x = dx < 0 ? 33 : dx > 0 ? 77 : 55;
+    let z = dz < 0 ? -27 : dz > 0 ? 17 : -5;
+    while (!free(x, z, dx, dz)) { if (dx) z -= 0.7; else x -= 0.7; assert.ok(z > -27 && x > 33, 'a clear run to the edge'); }
+    const past = () => Math.max(dx < 0 ? SQ.x0 - P.x : dx > 0 ? P.x - SQ.x1 : -Infinity, dz < 0 ? SQ.z0 - P.z : dz > 0 ? P.z - SQ.z1 : -Infinity);
+    for (const how of ['walk', 'roll', 'jump', 'slam', 'thrown']) {
+      Physics.placeHero(x, z);
+      P.facing = Math.atan2(dx, dz);
+      Physics.setCamera(P.facing, 0.05, 10);
+      pressKey(h.win, 'KeyW', 'w');
+      let furthest = -Infinity;
+      for (let n = 0; n < 40; n++) {
+        if (how === 'roll' && n === 1) pressKey(h.win, 'KeyC', 'c');
+        if (how === 'jump' && n === 1) pressKey(h.win, 'Space', ' ');
+        if (how === 'slam' && n === 1) { P.plunging = true; P.onGround = false; P.y += 2; P.vx = dx * 14; P.vz = dz * 14; }
+        if (how === 'thrown' && n === 1) { P.vx = dx * 40; P.vz = dz * 40; P.vy = 6; P.onGround = false; }
+        h.frame();
+        P.hp = P.maxHp;
+        furthest = Math.max(furthest, past());
+      }
+      releaseKey(h.win, 'KeyW'); releaseKey(h.win, 'KeyC'); releaseKey(h.win, 'Space');
+      got.push([`${how} ${dx},${dz}`, furthest]);
+    }
+  }
+  return got;
+}
+
+test('Story 163: a double-clicked #ruins page reads the .glb.js copies, and nothing takes him out of the square there', () => {
+  const h = loadCorner({ protocol: 'file:' });
+  h.boot();
+  assert.deepEqual(h.asked, ['./assets/sd/ruins_stone.glb.js', './assets/sd/ruins_ground.glb.js', './assets/sd/ruins_plants.glb.js']);
+  assert.equal(oldStones(h).length, 0);
+  h.begin();
+  for (const [what, past] of pushAtEveryEdge(h)) assert.ok(past <= 1e-9 && past > -0.05, `${what}: ${past} past the edge (it must reach it and stop)`);
+});
+
+test('Story 163: a model file with damaged contents is turned down before anything is swapped', () => {
+  const source = fs.readFileSync(new URL('../ruins-corner.js', import.meta.url), 'utf8');
+  const scene = (userData, material) => ({ userData, traverse(see) { see({ isMesh: true, material }); } });
+  const lit = { aoMap: {}, emissiveMap: {} };
+  const light = { switchHeight: 24 };
+  const ground = { map: {}, roughnessMap: {}, ...lit };
+  const plants = { oaks: [[50, 0, 1, 0]], bushes: [[[52, 0, 1, 0]]], patches: [[54, 0, 1, 0xffd21e]], edgeFlowers: [[[56, 0, 1, 0, 0xffd21e]]] };
+  const softPatches = { strength: 0.5, maxStretch: 2.5, goneM: 3.5 };
+  const described = (extras) => scene({ fogHidePx: 6, softPatches, plants, ...extras }, ground);
+  const oakFile = (names, material = { map: {} }) => ({ userData: {}, traverse(see) { for (const name of names) see({ isMesh: true, name, material }); } });
+  const OAK = ['oak_near_bark', 'oak_near_leaf', 'oak_far_bark', 'oak_far_leaf'];
+  const whole = { ruins_stone: scene({ solids: [[50, -6, 1, 2, 1]], clear: [[50, -6, 1]], light }, lit), ruins_ground: described({}), ruins_plants: oakFile(OAK) };
+  const damaged = {
+    'a solid that is no list': { ruins_stone: scene({ solids: [null], clear: [], light }, lit) },
+    'a clear circle that is no list': { ruins_stone: scene({ solids: [], clear: [7], light }, lit) },
+    'no list of solids': { ruins_stone: scene({ clear: [], light }, lit) },
+    'a ground without its picture': { ruins_ground: scene({}, { ...ground, map: null }) },
+    'a stone without its shadows': { ruins_stone: scene({ solids: [], clear: [], light }, { aoMap: {} }) },
+    'a ground without its sky shade': { ruins_ground: scene({}, { ...ground, aoMap: null }) },
+    'a ground without its bodies picture': { ruins_ground: scene({}, { ...ground, roughnessMap: null }) },
+    'a stone without a light description': { ruins_stone: scene({ solids: [], clear: [] }, lit) },
+    'a stone without its switch height': { ruins_stone: scene({ solids: [], clear: [], light: {} }, lit) },
+    'a switch height that is no number': { ruins_stone: scene({ solids: [], clear: [], light: { switchHeight: '24' } }, lit) },
+    'nothing at all': { ruins_stone: null },
+    // story 164
+    'an oak without one of its four meshes': { ruins_plants: oakFile(OAK.slice(1)) },
+    'an oak without its pictures': { ruins_plants: oakFile(OAK, {}) },
+    'a ground without the fog rule’s number': { ruins_ground: described({ fogHidePx: undefined }) },
+    // story 168
+    'a ground without the soft patches’ numbers': { ruins_ground: described({ softPatches: undefined }) },
+    'a soft patch number left out': { ruins_ground: described({ softPatches: { strength: 0.5, maxStretch: 2.5 } }) },
+    'a soft patch number that is nothing': { ruins_ground: described({ softPatches: { ...softPatches, goneM: 0 } }) },
+    'a soft patch number that is no number': { ruins_ground: described({ softPatches: { ...softPatches, strength: '0.5' } }) },
+    'a ground without plant places': { ruins_ground: described({ plants: undefined }) },
+    'an oak place cut short': { ruins_ground: described({ plants: { ...plants, oaks: [[50, 0, 1]] } }) },
+    'a bush group that is no list': { ruins_ground: described({ plants: { ...plants, bushes: [7] } }) },
+    'a patch without its colour': { ruins_ground: described({ plants: { ...plants, patches: [[54, 0, 1]] } }) },
+    'an edge flower without its colour': { ruins_ground: described({ plants: { ...plants, edgeFlowers: [[[56, 0, 1, 0]]] } }) },
+  };
+  for (const [name, files] of Object.entries({ whole: {}, ...damaged })) {
+    const lines = [];
+    const context = vm.createContext({
+      location: { hash: '#ruins' },
+      console: { error: (line) => lines.push(line) },
+      Env: { loadGltf: (key, _dir, _deps, ok) => ok({ scene: { ...whole, ...files }[key] }) },
+    });
+    vm.runInContext(`${source}; RuinsCorner.load({});`, context);
+    assert.equal(vm.runInContext('RuinsCorner.pending()', context), name === 'whole', name);
+    assert.equal(lines.length, name === 'whole' ? 0 : 1, `${name}: ${lines.join(' | ')}`);
+  }
+});
+
+test('Story 163: a missing, broken or late file leaves all of today’s corner, one console line, and the game open', () => {
+  const cases = {
+    missing: (key) => (key === 'ruins_stone' ? 'now' : 'error'),
+    broken: (key) => (key === 'ruins_stone' ? 'broken' : 'now'),
+    late: () => 'hold',
+    'stone without its shadows (story 167)': (key) => (key === 'ruins_stone' ? 'no emissiveMap' : 'now'),
+    'ground without its sky shade (story 167)': (key) => (key === 'ruins_ground' ? 'no aoMap' : 'now'),
+    'ground without its bodies picture (story 167)': (key) => (key === 'ruins_ground' ? 'no roughnessMap' : 'now'),
+  };
+  for (const [name, answer] of Object.entries(cases)) {
+    const h = loadCorner({ answer });
+    const lights = lightCount(h);
+    h.boot();
+    assert.ok(!h.booting(), `${name}: the game opens`);
+    h.deliver(); // too late by now: never swap during play
+    h.begin();
+    h.frames(20);
+    assert.equal(h.said().length, 1, `${name}: ${h.said().join(' | ')}`);
+    assert.match(h.said()[0], /^Ruins corner: .*today's corner stays/, name);
+    assert.equal(newMeshes(h).length, 0, name);
+    assert.ok(oldStones(h).length >= 13, name);
+    assert.equal(lightCount(h), lights, name);
+    assert.ok(groundTriangles(h).some((t) => t.every((p) => p[0] > 40 && p[0] < 70 && p[1] > -20 && p[1] < 10)), `${name}: ground cut`);
+    assert.ok(walkWest(h) < 30, `${name}: no edge, he walked to ${h.dbg.P.x}`);
+  }
+});
+
+test('Story 165: a measurement at #ruins says so when the new look did not load, and at #ruins-today it never does', () => {
+  const firstLine = (opts) => {
+    const h = loadCorner(opts);
+    h.boot();
+    h.begin();
+    h.btn().click();
+    h.finish();
+    return h.result().split('\n')[0];
+  };
+  assert.equal(firstLine({}), '#ruins · Fast');
+  assert.equal(firstLine({ answer: () => 'hold' }), '#ruins · Fast · OLD LOOK, reload the page');
+  assert.equal(firstLine({ hash: '#ruins-today' }), '#ruins-today · Fast');
+});
+
+// ---------- Story 167: the corner takes its stored light, one shadow set at a time (Quality profiles F2) ----------
+const SKY_SETS = ['moon', 'moon', 'low', 'low', 'low', 'high', 'high', 'high', 'high']; // at 0 to 8 lit
+const SUN_LINE = 'getDirectionalDirectLightIrradiance( directionalLight, geometry, directLight );';
+
+/** A #ruins game with the corner swapped in, and the uniform its stone reads to pick a shadow set. */
+function litCorner() {
+  const h = loadCorner();
+  h.boot();
+  h.sandbox.THREE.ShaderChunk = { lights_fragment_begin: SUN_LINE };
+  const shader = { uniforms: {}, vertexShader: '', fragmentShader: '#include <lights_fragment_begin>' };
+  newMeshes(h).find((o) => o.material.name === 'RuinsStone').material.onBeforeCompile(shader);
+  h.shownValue = () => Array.from(shader.uniforms.uShownSet.value);
+  h.shown = () => inGame(h, 'RuinsCorner.shownSet()');
+  return h;
+}
+
+/** The one value the uniform should hold while `set` shows: red moon, green low sun, blue high sun. */
+const channelOf = (set) => ['moon', 'low', 'high'].map((s) => +(s === set));
+
+test('Story 167: F2 picks moon, low or high, and the game’s nine sky steps show the sets in that order', () => {
+  const h = litCorner();
+  const setFor = (height, moon) => inGame(h, `RuinsCorner.setFor(${height}, ${moon})`);
+  assert.equal(setFor(23.999, false), 'low');
+  assert.equal(setFor(24, false), 'high');
+  for (const height of [7, 23.999, 24, 54]) assert.equal(setFor(height, true), 'moon', `the moon at ${height}`);
+  const seen = SKY_SETS.map((_, lit) => { h.dbg.setSkyProgress(lit); return h.shown(); });
+  assert.deepEqual(seen, SKY_SETS);
+  const today = loadCorner({ hash: '#ruins-today' });
+  today.boot();
+  today.dbg.setSkyProgress(8);
+  assert.equal(inGame(today, 'RuinsCorner.shownSet()'), 'moon', 'untouched at another address');
+});
+
+test('Story 167: at every sky step the shown set was made for the compass direction of the game’s own light', () => {
+  const made = readGlb(new URL('../assets/sd/ruins_stone.glb', import.meta.url)).extras.light.sets;
+  const h = litCorner();
+  const sun = objects(h).find((o) => o.constructor.name === 'DirectionalLight');
+  for (let lit = 0; lit <= 8; lit++) {
+    h.dbg.setSkyProgress(lit);
+    const [, , compass] = made.find(([name]) => name === h.shown());
+    const light = Math.atan2(sun.position.x - sun.target.position.x, sun.position.z - sun.target.position.z) * 180 / Math.PI;
+    const off = Math.abs(((light - compass) % 360 + 540) % 360 - 180);
+    assert.ok(off <= 15, `${lit} lit: the light stands at ${light}, the ${h.shown()} set was made for ${compass}`);
+  }
+});
+
+test('Story 167: the shadows change in the same call as the sky, also from the sky button', () => {
+  const h = litCorner();
+  for (const lit of [2, 0, 5, 4, 8]) {
+    h.dbg.setSkyProgress(lit);
+    assert.equal(h.shown(), SKY_SETS[lit], `${lit} lit`);
+    assert.deepEqual(h.shownValue(), channelOf(SKY_SETS[lit]), `${lit} lit`);
+  }
+  h.dbg.setSkyProgress(0);
+  h.begin();
+  for (let lit = 1; lit <= 8; lit++) {
+    skyBtn(h).click(); // no frame between the tap and the look
+    assert.equal(skyBtn(h).textContent, `Test sky: ${lit} of 8`);
+    assert.deepEqual(h.shownValue(), channelOf(SKY_SETS[lit]), `tapped to ${lit} lit`);
+  }
+});
+
+/**
+ * The corner swapped in by the real vendor/three.min.js, shaders.js and both corner scripts (no page needed),
+ * on flat made-up ground. unreadable: the ground's pictures can't be read back.
+ * bushes: their places, a list a drawn group; bushLate: their model comes only when `bushArrives` is called.
+ */
+function realMaterials({ unreadable = false, bushes = [], bushLate = false } = {}) {
+  const read = (name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+  const lines = [];
+  const context = vm.createContext({ location: { hash: '#ruins' }, console: { error: (line) => lines.push(line), warn() {} }, unreadable, lines, bushes, bushLate });
+  vm.runInContext(read('vendor/three.min.js'), context);
+  vm.runInContext(`${read('shaders.js')}
+    ${read('ruins-meadow.js')}
+    ${read('ruins-corner.js')}
+    const heightAt = () => 5, noise2 = () => 0.7, hash2 = () => 0.5, canopyOf = () => ({});
+    const terrainColor = (x, z, h, out) => out.setRGB(0.2, 0.4, 0.1);
+    const Regions = { getTrailWeight: () => 0 };
+    const window = { innerHeight: 720 };
+    const document = { createElement: () => ({ getContext: () => ({
+      drawImage(img) { this.img = img; },
+      getImageData() { if (unreadable) throw new Error('tainted'); return { data: this.img.data }; },
+    }) }) };
+    const green = { width: 1, height: 1, data: [70, 130, 50, 255] };
+    const files = {};
+    for (const key of ['ruins_stone', 'ruins_ground']) {
+      const material = new THREE.MeshStandardMaterial({ map: new THREE.Texture(), aoMap: new THREE.Texture(), emissiveMap: new THREE.Texture() });
+      if (key === 'ruins_ground') material.roughnessMap = new THREE.Texture();
+      const scene = new THREE.Group();
+      Object.assign(scene.userData, { solids: [], clear: [], light: { switchHeight: 24 } });
+      scene.add(new THREE.Mesh(new THREE.BufferGeometry(), material));
+      files[key] = { scene, material, sets: material.emissiveMap, sky: material.aoMap };
+    }
+    files.ruins_ground.material.map.image = files.ruins_ground.material.emissiveMap.image = green;
+    files.ruins_ground.material.aoMap.image = { width: 1, height: 1, data: [255, 255, 255, 255] };
+    Object.assign(files.ruins_ground.scene.userData, { fogHidePx: 6, softPatches: { strength: 0.5, maxStretch: 2.5, goneM: 3.5 },
+      plants: { oaks: [[50, 0, 1, 0]], bushes, patches: [], edgeFlowers: [] } });
+    files.ruins_plants = { scene: new THREE.Group() };
+    for (const name of ['oak_near_bark', 'oak_near_leaf', 'oak_far_bark', 'oak_far_leaf']) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ map: new THREE.Texture() }));
+      // packed as the real file's colours are: whole numbers, four bytes a corner, interleaved
+      const bytes = new THREE.InterleavedBuffer(new Uint8Array(mesh.geometry.attributes.position.count * 4).fill(200), 4);
+      mesh.geometry.setAttribute('color', new THREE.InterleavedBufferAttribute(bytes, 3, 0, true));
+      mesh.name = name;
+      files.ruins_plants.scene.add(mesh);
+    }
+    // The bush model is two parts. As in env.js, one that comes late tells its listeners first and then fills the waiting meshes.
+    const bushShapes = [new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.BoxGeometry(0.2, 0.2, 0.2).translate(0, 0.9, 0)];
+    const listeners = [], waiting = [];
+    const fill = (mesh) => {
+      const berries = new THREE.InstancedMesh(bushShapes[1], mesh.material, mesh.count);
+      berries.instanceMatrix.copy(mesh.instanceMatrix);
+      mesh.parent.add(berries);
+      mesh.geometry = bushShapes[0];
+      mesh.frustumCulled = berries.frustumCulled = false;
+      Object.assign(mesh.userData, { glbSwapped: 'bush_berry', swappedParts: [berries] });
+    };
+    const bushArrives = () => { listeners.forEach((tell) => tell()); waiting.forEach(fill); };
+    const Env = {
+      loadGltf: (key, dir, deps, ok) => ok(files[key]),
+      registerInstancedSwap: (key, mesh) => { if (bushLate) waiting.push(mesh); else fill(mesh); },
+      onPropReady: (key, tell) => listeners.push(tell),
+    };
+    const bodies = files.ruins_ground.scene.children[0].material.roughnessMap;
+    const world = new THREE.Scene();
+    world.fog = new THREE.Fog(0xffffff, 10, 60);
+    let ruinsSwaps = 0;
+    RuinsCorner.load({});
+    RuinsCorner.trySwap({ scene: world, landmarks: { swapCornerRuins() { ruinsSwaps++; } }, textures: null, rebuildChunks() {} });
+    var out = {
+      THREE,
+      Shaders,
+      RuinsCorner,
+      world,
+      lines,
+      ruinsSwaps,
+      bushShapes,
+      bushArrives,
+      shadeHero: RuinsCorner.shadeHero,
+      shadeAnimal: RuinsCorner.shadeAnimal,
+      stone: { ...files.ruins_stone, material: files.ruins_stone.scene.children[0].material },
+      ground: { ...files.ruins_ground, bodies, material: files.ruins_ground.scene.children[0].material },
+    };`, context);
+  return context.out;
+}
+
+test('Story 167: the stored shadow dims only the sun’s or moon’s light, the sky shade is three.js’s own, and each shader has its own key', () => {
+  const { THREE, stone, ground } = realMaterials();
+  const chunk = THREE.ShaderChunk.lights_fragment_begin;
+  const { physical } = THREE.ShaderLib;
+  for (const [name, { material, sets, sky }] of Object.entries({ stone, ground })) {
+    const shader = { uniforms: {}, vertexShader: physical.vertexShader, fragmentShader: physical.fragmentShader };
+    material.onBeforeCompile(shader);
+    const text = shader.fragmentShader;
+
+    const at = text.indexOf('directLight.color *= storedShadow;');
+    assert.ok(at > 0 && at === text.lastIndexOf('directLight.color *= storedShadow;'), `${name}: multiplied once`);
+    assert.equal(text.split('storedShadow').length, 3, `${name}: declared, used once, nothing else`);
+    const loop = text.slice(text.lastIndexOf('#pragma unroll_loop_start', at), text.indexOf('#pragma unroll_loop_end', at));
+    assert.ok(/i < NUM_DIR_LIGHTS;/.test(loop) && !/NUM_(POINT|SPOT)_LIGHTS/.test(loop), `${name}: inside the directional loop`);
+    assert.ok(loop.indexOf(SUN_LINE) >= 0 && loop.indexOf(SUN_LINE) < loop.indexOf('directLight.color *= storedShadow;'), `${name}: after the light is read`);
+    assert.ok(text.includes(chunk.replace(SUN_LINE, `${SUN_LINE}\n\t\tdirectLight.color *= storedShadow;`)), `${name}: the rest of three.js’s text is as it was`);
+    assert.ok(text.indexOf('float storedShadow = dot( texture2D( uStoredShadows, vUv2 ).rgb, uShownSet );') < at, `${name}: sampled once, before the lights`);
+    assert.ok(text.includes('uniform sampler2D uStoredShadows;') && text.includes('uniform vec3 uShownSet;'), name);
+
+    assert.ok(shader.uniforms.uStoredShadows.value === sets, `${name}: its own three sets`);
+    assert.ok(material.aoMap === sky, `${name}: its own sky shade`);
+    assert.ok(material.emissiveMap === null, `${name}: nothing glows`);
+    assert.equal(!!shader.uniforms.uDetailMap, name === 'ground', `${name}: the terrain shader still runs`);
+    assert.throws(() => material.onBeforeCompile({ uniforms: {}, vertexShader: '', fragmentShader: '' }), /light loop not found/);
+  }
+  assert.equal(stone.material.customProgramCacheKey(), 'ruins_stone_lit');
+  assert.equal(ground.material.customProgramCacheKey(), 'ruins_ground_lit');
+  assert.ok(THREE.ShaderChunk.lights_fragment_begin === chunk, 'three.js’s own chunk is unchanged');
+});
+
+test('Story 167: with another switch height in the files the game changes from the low to the high set there, not at 24°', () => {
+  const h = loadCorner({ switchHeight: 30 });
+  h.boot();
+  const setFor = (height) => inGame(h, `RuinsCorner.setFor(${height}, false)`);
+  assert.equal(setFor(24), 'low');
+  assert.equal(setFor(29.999), 'low');
+  assert.equal(setFor(30), 'high');
+  h.dbg.setSkyProgress(5); // the sun stands 29.3° up
+  assert.equal(inGame(h, 'RuinsCorner.shownSet()'), 'low');
+});
+
+test('Story 167: the hero’s materials take only the sun’s or moon’s light by where they stand, and keep their own hook, key and look', () => {
+  const { THREE, Shaders, shadeHero, stone, ground } = realMaterials();
+  const chunk = THREE.ShaderChunk.lights_fragment_begin;
+  const { physical } = THREE.ShaderLib;
+  const make = () => new THREE.MeshStandardMaterial({ color: 0xf0c248, map: new THREE.Texture(), roughness: 0.3, metalness: 0.8 });
+  const mats = {
+    plain: make(),
+    coat: Shaders.patchClothFlow(make(), { tag: 'coat' }),
+    scarf: Shaders.patchClothFlow(make(), { tag: 'scarf', goldHem: true }),
+  };
+  const glow = new THREE.MeshBasicMaterial();
+  const player = new THREE.Group();
+  for (const material of [...Object.values(mats), mats.plain, glow]) player.add(new THREE.Mesh(new THREE.BufferGeometry(), material));
+
+  const compile = (material) => {
+    const shader = { uniforms: {}, vertexShader: physical.vertexShader, fragmentShader: physical.fragmentShader };
+    material.onBeforeCompile(shader);
+    return shader;
+  };
+  const look = (m) => [m.map, m.normalMap, m.aoMap, m.emissiveMap, m.roughnessMap, m.metalnessMap, m.color.getHex(), m.emissive.getHex(), m.roughness, m.metalness, m.side, m.version];
+  const before = Object.values(mats).map((m) => ({ key: m.customProgramCacheKey(), shader: compile(m), look: look(m) }));
+  assert.equal(new Set(before.map((b) => b.key)).size, 3, 'three different keys to begin with');
+  const glowHook = glow.onBeforeCompile;
+
+  shadeHero(player);
+
+  const keys = [];
+  Object.entries(mats).forEach(([name, material], i) => {
+    const old = before[i];
+    const shader = compile(material);
+    const mine = 'vBodiesUv = ( modelMatrix[ 3 ].xz - vec2( 31.0, -29.0 ) ) / vec2( 48.0, 48.0 );';
+    // apart from the added lines, the text is what the material's own hook made
+    assert.ok(shader.vertexShader === 'varying vec2 vBodiesUv;\n' + old.shader.vertexShader.replace('void main() {', `void main() {\n\t${mine}`), `${name}: the mesh’s own place, right after main() opens`);
+    const patched = chunk.replace(SUN_LINE, `${SUN_LINE}\n\t\tdirectLight.color *= bodyLight;`);
+    assert.ok(shader.fragmentShader === 'varying vec2 vBodiesUv;\nuniform sampler2D uBodies;\nuniform vec3 uShownSet;\n' + old.shader.fragmentShader.replace('#include <lights_fragment_begin>',
+      'float bodyLight = dot( texture2D( uBodies, vBodiesUv ).rgb, uShownSet );\n' + patched), `${name}: only the light loop changed`);
+    const text = shader.fragmentShader;
+    const at = text.indexOf('directLight.color *= bodyLight;');
+    assert.equal(text.split('directLight.color *= bodyLight;').length, 2, `${name}: multiplied once`);
+    const loop = text.slice(text.lastIndexOf('#pragma unroll_loop_start', at), text.indexOf('#pragma unroll_loop_end', at));
+    assert.ok(/i < NUM_DIR_LIGHTS;/.test(loop) && !/NUM_(POINT|SPOT)_LIGHTS/.test(loop), `${name}: inside the directional loop`);
+    assert.ok(loop.indexOf(SUN_LINE) >= 0 && loop.indexOf(SUN_LINE) < loop.indexOf('directLight.color *= bodyLight;'), `${name}: after the light is read`);
+    assert.ok(shader.uniforms.uBodies.value === ground.bodies, `${name}: the ground file’s bodies picture`);
+    for (const uniform in old.shader.uniforms) assert.ok(uniform in shader.uniforms, `${name}: ${uniform} of its own hook`);
+    assert.ok(shader.uniforms.uShownSet === compile(stone.material).uniforms.uShownSet, `${name}: the set the stone shows`);
+    assert.deepEqual(look(material), old.look, `${name}: its look`);
+    const key = material.customProgramCacheKey();
+    assert.ok(key.startsWith(old.key) && key !== old.key, `${name}: the old key and more`);
+    keys.push(key);
+  });
+  assert.equal(new Set(keys).size, 3, 'materials with different keys still have different keys');
+  assert.ok(!keys.includes('ruins_stone_lit') && !keys.includes('ruins_ground_lit'));
+  assert.ok(glow.onBeforeCompile === glowHook, 'a material that takes no light is left alone');
+  assert.ok(THREE.ShaderChunk.lights_fragment_begin === chunk, 'three.js’s own chunk is unchanged');
+});
+
+test('Story 167: at #ruins every standard material of the hero is shaded once before the first compile, and none anywhere else', () => {
+  const cases = [['#ruins', () => 'now', true], ['#ruins-today', () => 'now', false], ['', () => 'now', false],
+    ['#ruins', (key) => (key === 'ruins_ground' ? 'error' : 'now'), false],
+    // his own model comes after the wait: all of him stays sunlit, not only its half
+    ['#ruins', () => 'now', false, true]];
+  for (const [hash, answer, shaded, lateModel] of cases) {
+    const h = loadCorner({ hash, answer });
+    if (lateModel) inGame(h, "Object.defineProperties(player.userData.glbRig, { ready: { get: () => false, set() {} }, failed: { get: () => false } })");
+    const mats = Array.from(inGame(h, `(() => { const s = new Set(); player.traverse((o) => { if (o.material && o.material.isMeshStandardMaterial) s.add(o.material); }); return [...s]; })()`));
+    const times = () => mats.map((m) => String(m.customProgramCacheKey()).split('ruins_bodies').length - 1);
+    let atCompile = null;
+    h.dbg.renderer.compile = () => { atCompile ||= times(); };
+    h.boot();
+    assert.ok(mats.length > 10, `${hash}: the hero has ${mats.length} standard materials`);
+    assert.ok(atCompile, `${hash}: something was compiled`);
+    const want = mats.map(() => +shaded);
+    assert.deepEqual(atCompile, want, `${hash}: at the first compile`);
+    assert.deepEqual(times(), want, `${hash}: after the boot`);
+    if (lateModel) assert.ok(inGame(h, 'RuinsCorner.bounds()'), 'the corner itself was swapped in');
+  }
+});
+
+// ---------- Story 164: the corner's grass, flowers, oaks and bushes, and drawing less ----------
+// Checks that change nothing lasting share one boot: each boot takes seconds.
+const OPEN_CIRCLE = [70, 5, 3]; // one more bare circle, over open meadow
+const once = (make) => { let made; return () => (made ||= make()); };
+const chunksAround = (h, x, z) => inGame(h, `for (let i = 0; i < 40; i++) updateChunks(${x}, ${z})`);
+
+/** #ruins, swapped and begun; `atFirstCompile` holds what was in the scene when the first shader was made ready. */
+const corner164 = once(() => {
+  const h = loadCorner({ clearToo: [OPEN_CIRCLE] });
+  h.dbg.renderer.compile = () => {
+    const { P } = h.dbg;
+    const atHim = (o) => !!o.isInstancedMesh && o.instanceMatrix.array[12] === Math.fround(P.x) && o.instanceMatrix.array[14] === Math.fround(P.z);
+    h.atFirstCompile ||= objects(h).filter(keyOf).map((o) => ({ key: keyOf(o), example: atHim(o) }));
+  };
+  h.boot();
+  h.begin();
+  chunksAround(h, 57, -8.6);
+  return h;
+});
+const today164 = once(() => {
+  const h = loadCorner({ hash: '#ruins-today' });
+  h.boot();
+  h.begin();
+  chunksAround(h, 57, -8.6);
+  return h;
+});
+
+/** The meadow's squares: every mesh of tufts or flowers, with where its plants stand. */
+const squaresOf = (h) => objects(h).filter((o) => o.geometry && o.geometry.attributes.aShade).map((mesh) => {
+  const shade = mesh.geometry.attributes.aShade.array;
+  const plants = Array.from({ length: mesh.instanceMatrix.count }, (_, i) => {
+    const e = mesh.instanceMatrix.array.subarray(i * 16, i * 16 + 16);
+    return { x: e[12], y: e[13], z: e[14], wide: e[0], tall: e[5], lit: Array.from(shade.subarray(i * 4, i * 4 + 3)), rank: shade[i * 4 + 3] };
+  });
+  return { mesh, plants, tufts: !mesh.geometry.index };
+});
+
+/** A small mesh far out in the fog: whether the game still draws it after a few dozen pictures. */
+function farMeshIsDrawn(h) {
+  const probe = new h.THREE.Mesh(new h.THREE.SphereGeometry(0.5), new h.THREE.MeshBasicMaterial());
+  probe.isMesh = true;
+  probe.position.set(3000, 0, 3000);
+  h.scene.add(probe);
+  h.frames(40);
+  h.scene.remove(probe);
+  return probe.layers.mask !== 0;
+}
+
+test('Story 164: every grass square has a sphere that holds its plants at full height, is culled by it, and is there once after walking away and back', () => {
+  const h = corner164();
+  const squares = squaresOf(h);
+  assert.ok(squares.filter((s) => s.tufts).length > 40, `${squares.length} squares`);
+  for (const { mesh, plants } of squares) {
+    const { center, radius } = mesh.geometry.boundingSphere;
+    const shape = mesh.geometry.attributes.position;
+    let tall = 0;
+    let wide = 0;
+    for (let i = 0; i < shape.count; i++) {
+      tall = Math.max(tall, shape.getY(i));
+      wide = Math.max(wide, Math.hypot(shape.getX(i), shape.getZ(i)));
+    }
+    assert.equal(mesh.frustumCulled, true);
+    for (const p of plants) {
+      const out = Math.hypot(p.x - center.x, p.z - center.z) + wide * p.wide * 1.8; // far tufts are drawn up to 1.8 times wider
+      for (const y of [p.y, p.y + tall * p.tall]) assert.ok(Math.hypot(out, y - center.y) <= radius, `a plant at ${p.x}, ${p.z} sticks out of its square’s sphere`);
+    }
+  }
+  chunksAround(h, 155, 95);
+  chunksAround(h, 57, -8.6);
+  const after = squaresOf(h);
+  assert.equal(after.length, squares.length);
+  const meshes = new Set(after.map((s) => s.mesh));
+  assert.ok(meshes.size === squares.length && squares.every((s) => meshes.has(s.mesh)), 'the same squares, each once');
+});
+
+test('Story 164: a square beyond 33 m is not drawn, and a nearer one draws every tuft that would still show', () => {
+  const h = corner164();
+  const squares = squaresOf(h);
+  const cam = h.dbg.camera.position;
+  let gone = 0;
+  let thinned = 0;
+  for (const [x, z] of [[55, -5], [57, 6], [25, -5], [100, -5], [-20, -5], [55, 50]]) {
+    cam.set(x, 8, z);
+    inGame(h, 'updateChunkCulling(camera)');
+    for (const { mesh, plants, tufts } of squares) {
+      if (tufts) {
+        // grass squares are 8 m, on a grid that starts 8 m outside the corner
+        const x0 = 23 + 8 * Math.floor((plants[0].x - 23) / 8);
+        const z0 = -37 + 8 * Math.floor((plants[0].z + 37) / 8);
+        if (Math.hypot(Math.max(x0 - x, 0, x - x0 - 8), Math.max(z0 - z, 0, z - z0 - 8)) > 33) {
+          assert.equal(mesh.visible, false, `from ${x}, ${z}: the square at ${x0}, ${z0}`);
+          gone++;
+        }
+      }
+      plants.forEach((p, i) => {
+        const d = Math.hypot(p.x - x, p.y - 8, p.z - z);
+        const near = Math.min(1, Math.max(0, (d - 11) / 9));
+        const keep = 1 - 0.78 * near * near * (3 - 2 * near); // all up to 11 m, 22% from 20 m
+        if (d < 33 && keep * 1.12 > p.rank) assert.ok(mesh.visible && i < mesh.count, `from ${x}, ${z}: the plant at ${p.x}, ${p.z} is missing`);
+      });
+      if (mesh.visible && mesh.count < plants.length) thinned++;
+    }
+  }
+  assert.ok(gone > 0 && thinned > 0, `${gone} squares out of reach, ${thinned} thinned`);
+});
+
+test('Story 164: no tuft or small flower stands on the path, in a bare circle or on brown ground, and each takes the three shadow sets from where it stands', () => {
+  const h = corner164();
+  const trail = inGame(h, 'Regions.getTrailWeight');
+  const circles = fileExtras('ruins_stone').clear.concat([OPEN_CIRCLE]);
+  // listed and edge flowers never thin out (rank 0); these are the tufts and the small flowers
+  const thinning = squaresOf(h).flatMap((s) => s.plants.filter((p) => p.rank > 0).map((p) => ({ ...p, tufts: s.tufts })));
+  assert.ok(thinning.filter((p) => p.tufts).length > 10000 && thinning.filter((p) => !p.tufts).length > 100, 'tufts and small flowers');
+  let shaded = 0;
+  for (const p of thinning) {
+    const at = `at ${p.x}, ${p.z}`;
+    assert.ok(trail(p.x, p.z) <= 0.5001, `${at}: on the path`);
+    assert.ok(!circles.some((c) => Math.hypot(p.x - c[0], p.z - c[1]) < c[2] - 0.001), `${at}: in a bare circle`);
+    assert.ok(!within(BROWN, p.x, p.z), `${at}: on brown ground`);
+    if (!inSquare(p.x, p.z)) continue;
+    if (within(SHADE, p.x, p.z)) shaded++;
+    assert.deepEqual(p.lit, within(SHADE, p.x, p.z) ? [1, 0, 1] : [1, 1, 1], `${at}: its light`);
+  }
+  assert.ok(shaded > 100, `${shaded} in the shade`);
+  const about = (b) => thinning.some((p) => !within(b, p.x, p.z) && within({ x0: b.x0 - 2, x1: b.x1 + 2, z0: b.z0 - 2, z1: b.z1 + 2 }, p.x, p.z));
+  assert.ok(about(BROWN), 'grass grows right up to the brown patch');
+});
+
+test('Story 164: two starts put every plant in the same place', () => {
+  const places = () => {
+    const out = [];
+    realMaterials().world.traverse((o) => { if (o.isInstancedMesh) out.push(Array.from(o.instanceMatrix.array).join()); });
+    return out;
+  };
+  const first = places();
+  assert.ok(first.length > 40);
+  assert.ok(first.join(';') === places().join(';'), 'a second start must plant exactly as the first');
+});
+
+test('Story 164: flowers stand at every listed patch and edge place, a bush at every listed place, and six oaks with a near and a far version', () => {
+  const h = corner164();
+  const { oaks, bushes, patches, edgeFlowers } = fileExtras('ruins_ground').plants;
+  const squares = squaresOf(h);
+  const meadow = squares[0].mesh.parent;
+  const spots = (places) => places.map(([x, z]) => spotKey(x, z)).sort();
+
+  const listed = squares.flatMap((s) => s.plants.filter((p) => p.rank === 0)); // the ones that never thin out
+  for (const [x, z, radius] of patches) {
+    const stand = listed.filter((p) => Math.hypot(p.x - x, p.z - z) <= radius + 0.001).length;
+    assert.ok(stand >= 7 * radius * radius, `${stand} flowers in the patch at ${x}, ${z}`); // half of the 14 a square metre it tries
+  }
+  const outside = listed.filter((p) => !inSquare(p.x, p.z)).map((p) => [p.x, p.z]);
+  assert.ok(edgeFlowers.every((side) => side.length > 0), 'every side has flowers');
+  assert.deepEqual(spots(outside), spots(edgeFlowers.flat()));
+
+  const drawn = instancesOf(objects(h).filter((o) => o.isInstancedMesh && o.parent === meadow && !o.geometry.attributes.aShade));
+  assert.deepEqual(spots(drawn.map((p) => [p.x, p.z])), spots(bushes.flat()));
+
+  const trees = meadow.children.filter((o) => o.levels);
+  assert.deepEqual(spots(trees.map((o) => [o.position.x, o.position.z])), spots(oaks));
+  const corners = (level) => level.object.children.map((o) => o.geometry.attributes.position.count);
+  for (const { levels } of trees) {
+    assert.deepEqual(levels.map((level) => level.distance), [0, 24]);
+    const [near, far] = levels.map(corners);
+    assert.ok(near.length === 2 && far.length === 2 && near.every((n, i) => n > 2 * far[i]), `near ${near}, far ${far}`);
+  }
+});
+
+test('Story 164: once the bush model is in, early or late, each of its parts is culled by a sphere that holds all its bushes', async () => {
+  const places = [[[31, -31, 1.2, 0], [55, -30, 0.8, 1], [79, -31, 1, 2]], [[60, 0, 1, 3]]];
+  for (const bushLate of [false, true]) {
+    const { THREE, world, bushShapes, bushArrives } = realMaterials({ bushes: places, bushLate });
+    if (bushLate) {
+      bushArrives();
+      await null; // the game settles them one tick later
+    }
+    const own = bushShapes.map((shape) => shape.attributes.position);
+    const parts = [];
+    world.traverse((o) => { if (o.isInstancedMesh && own.includes(o.geometry.attributes.position)) parts.push(o); });
+    assert.equal(parts.length, 4, 'two parts for each of the two groups');
+    const at = new THREE.Matrix4();
+    const corner = new THREE.Vector3();
+    for (const part of parts) {
+      assert.equal(part.frustumCulled, true, `late: ${bushLate}`);
+      const { attributes: { position }, boundingSphere } = part.geometry;
+      for (let i = 0; i < part.count; i++) {
+        part.getMatrixAt(i, at);
+        for (let k = 0; k < position.count; k++) {
+          const out = corner.fromBufferAttribute(position, k).applyMatrix4(at).distanceTo(boundingSphere.center) - boundingSphere.radius;
+          assert.ok(out <= 1e-4, `late: ${bushLate}: bush ${i} sticks ${out.toFixed(2)} m out of its sphere`);
+        }
+      }
+    }
+    assert.ok(parts.every((part) => !bushShapes.includes(part.geometry)), 'the model’s own shape, which other bushes use, keeps its sphere');
+  }
+});
+
+test('Story 164: the six oaks are solid and keep the camera out, today’s four trees in the square are gone, and the walk is clear', () => {
+  const h = corner164();
+  const landmarks = inGame(h, 'Regions.getNearbyColliders(55, -5, 45, [])');
+  const points = h.dbg.timingWalks['#ruins'].points;
+  const { oaks } = fileExtras('ruins_ground').plants;
+  assert.equal(oaks.length, 6);
+  const solids = oaks.map(([x, z]) => landmarks.find((c) => c.x === x && c.z === z));
+  solids.forEach((c, i) => {
+    assert.ok(c, `the oak at ${oaks[i]} is not solid`);
+    points.forEach(([ax, az], k) => {
+      const [bx, bz] = points[(k + 1) % points.length];
+      const t = Math.min(1, Math.max(0, ((c.x - ax) * (bx - ax) + (c.z - az) * (bz - az)) / ((bx - ax) ** 2 + (bz - az) ** 2)));
+      assert.ok(Math.hypot(ax + t * (bx - ax) - c.x, az + t * (bz - az) - c.z) > c.r + 0.4, `the walk runs into the oak at ${oaks[i]}`);
+    });
+    assert.ok(c.r > 0.3 && c.r < 0.7, `the oak at ${oaks[i]}: a trunk ${c.r} thick`);
+    assert.ok(c.canopyR > 1 && c.canopyY0 > h.sandbox.heightAt(c.x, c.z) && c.canopyCone === false, `the oak at ${oaks[i]}: a crown`);
+  });
+  const trees = chunkItems(h).filter(([type, x, z]) => type === 'tree' && inSquare(x, z));
+  assert.equal(trees.length, 4, 'today’s trees in the square');
+  const chunkSolids = Array.from(builtColliders(h)).filter((c) => !landmarks.includes(c));
+  for (const [, x, z] of trees) assert.ok(!chunkSolids.some((c) => c.x === x && c.z === z), `today’s tree at ${x}, ${z} is still solid`);
+});
+
+test('Story 164: today’s oaks outside the square are drawn as the new one, with today’s solid shapes, also after walking away and back', () => {
+  const h = corner164();
+  const today = today164();
+  chunksAround(h, 155, 95);
+  chunksAround(h, 57, -8.6);
+  const drawn = (key) => instancesOf(objects(h).filter((o) => o.isInstancedMesh && keyOf(o) === key)).map((p) => spotKey(p.x, p.z)).sort();
+  const bark = drawn('ruins_bark');
+  const leaf = drawn('ruins_leaf');
+  const items = chunkItems(h); // every loaded chunk, built once more
+  const trees = items.filter(([type, x, z]) => type === 'tree' && !inSquare(x, z));
+  const want = trees.map(([, x, z]) => spotKey(x, z)).sort();
+  assert.ok(want.length > 10, `${want.length} oaks`);
+  assert.deepEqual(bark, want);
+  assert.deepEqual(leaf, want);
+  assert.deepEqual(drawn('ruins_bark'), want, 'and none twice after a rebuild');
+  const solid = (game, x, z) => JSON.stringify(game.sandbox.getNearbyColliders(x, z, 0.01, []).filter((c) => c.x === x && c.z === z));
+  for (const [, x, z] of trees) {
+    const was = solid(today, x, z);
+    assert.ok(was !== '[]' && solid(h, x, z) === was, `the oak at ${x}, ${z}: ${solid(h, x, z)} for ${was}`);
+  }
+});
+
+test('Story 164: what the fog hides and is only a few pixels tall is left out of the picture, and nothing else', () => {
+  const { THREE, RuinsCorner, world } = realMaterials(); // the fog ends at 60 m
+  const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 20000);
+  const basic = (opts) => new THREE.MeshBasicMaterial(opts);
+  const at = (object, d) => { object.position.z = -d; world.add(object); return object; };
+  const ball = (r, d, opts) => at(new THREE.Mesh(new THREE.SphereGeometry(r), basic(opts)), d);
+  const lost = { 'a small far mesh': ball(0.5, 200), 'a small far sprite': at(new THREE.Sprite(new THREE.SpriteMaterial()), 300) };
+  const left = {
+    'a large one, however far': ball(41, 10000),
+    'a near one, however small': ball(0.01, 10),
+    'one half in the fog': ball(0.2, 60.1),
+    'one still 6 pixels tall': ball(2, 200),
+    'an instanced one': at(new THREE.InstancedMesh(new THREE.SphereGeometry(0.5), basic(), 1), 200),
+    'one the fog does not touch': ball(0.5, 200, { fog: false }),
+    'a light': at(new THREE.PointLight(), 200),
+  };
+  const pictures = () => { world.updateMatrixWorld(); camera.updateMatrixWorld(); for (let i = 0; i < 40; i++) RuinsCorner.beforePicture(camera); };
+  pictures();
+  for (const [name, o] of Object.entries(lost)) assert.ok(o.layers.mask === 0 && o.visible, `${name} is drawn`);
+  for (const [name, o] of Object.entries(left)) assert.equal(o.layers.mask, 1, `${name} is left out`);
+  camera.position.z = -190;
+  pictures();
+  assert.equal(lost['a small far mesh'].layers.mask, 1, 'drawn again from close by');
+});
+
+test('Story 164: with the plants file missing, broken or late, or the ground’s pictures unreadable, today’s grass, trees and ground stay and nothing is left out', () => {
+  const today = today164();
+  const planted = (h) => instancesOf(objects(h).filter((o) => o.isInstancedMesh)).map((p) => p.text).sort().join(';');
+  const reference = planted(today);
+  assert.ok(instancesOf(objects(today).filter((o) => o.isInstancedMesh)).filter((p) => isTodaysGrass(today, p)).length > 1000, 'today’s grass is there to compare');
+  assert.equal(farMeshIsDrawn(corner164()), false, 'the same far mesh is left out at #ruins');
+  const cases = { missing: 'error', broken: 'broken', late: 'hold' };
+  for (const [name, how] of Object.entries(cases)) {
+    const h = loadCorner({ answer: (key) => (key === 'ruins_plants' ? how : 'now') });
+    h.boot();
+    h.deliver(); // too late by now
+    h.begin();
+    chunksAround(h, 57, -8.6);
+    assert.equal(h.said().length, 1, `${name}: ${h.said().join(' | ')}`);
+    assert.ok(planted(h) === reference, `${name}: today’s grass, flowers and trees`);
+    assert.ok(groundChunks(h).every((m) => keyOf(m) === 'terrain_pbr_v2_lite'), `${name}: today’s ground material`);
+    assert.equal(newMeshes(h).length, 0, name);
+    assert.ok(farMeshIsDrawn(h), `${name}: the fog rule is off`);
+  }
+  const unreadable = realMaterials({ unreadable: true });
+  assert.equal(unreadable.lines.length, 1, unreadable.lines.join(' | '));
+  assert.ok(unreadable.world.children.length === 0 && unreadable.ruinsSwaps === 0 && unreadable.RuinsCorner.bounds() === null, 'nothing was changed');
+});
+
+test('Story 164: at #ruins-today, #timing and the normal game no corner file is asked for, and grass, trees, ground material and layers are today’s', () => {
+  for (const hash of ['#ruins-today', '#timing', '']) {
+    const h = hash === '#ruins-today' ? today164() : loadCorner({ hash });
+    if (hash !== '#ruins-today') chunksAround(h, 0, 0);
+    h.frames(40);
+    assert.deepEqual(h.asked, [], hash);
+    assert.equal(squaresOf(h).length, 0, hash);
+    assert.ok(!objects(h).some((o) => /^ruins_|matte/.test(keyOf(o))), `${hash}: something of the corner’s`);
+    const chunks = instancesOf(objects(h).filter((o) => o.isInstancedMesh));
+    assert.ok(chunks.filter((p) => isTodaysGrass(h, p)).length > 1000, `${hash}: today’s grass`);
+    const spots = new Set(chunks.map((p) => spotKey(p.x, p.z)));
+    const trees = chunkItems(h).filter(([type]) => type === 'tree');
+    assert.ok(trees.length > 0 && trees.every(([, x, z]) => spots.has(spotKey(x, z))), `${hash}: today’s trees`);
+    assert.ok(groundChunks(h).every((m) => /^terrain_pbr_v2(_lite)?$/.test(keyOf(m))), `${hash}: today’s ground material`);
+    assert.ok(objects(h).every((o) => o.layers.mask === 1), `${hash}: layers`);
+  }
+});
+
+test('Story 164: grass, bark, leaf and the new ground each have their own shader key and are in the scene at the first compile', () => {
+  const h = corner164();
+  for (const key of ['ruins_meadow', 'ruins_bark', 'ruins_leaf', 'ruins_stone_lit', 'ruins_ground_lit', 'terrain_pbr_v2_lite_matte']) {
+    assert.ok(h.atFirstCompile.some((o) => o.key === key), `${key} is not there at the first compile`);
+  }
+  // Chunks built during play draw instanced oaks, a shader of their own: the boot's example oak where he stands
+  // has it made, whether or not a chunk loaded by then holds an oak.
+  for (const key of ['ruins_bark', 'ruins_leaf']) assert.ok(h.atFirstCompile.some((o) => o.key === key && o.example), `no example of instanced ${key}`);
+  assert.ok(groundChunks(h).every((m) => keyOf(m) === 'terrain_pbr_v2_lite_matte'), 'every chunk around takes the new ground material');
+});
+
+test('Story 164: the grass shader builds from three.js’s own, and the mirror shine is out of the new ground’s text only', () => {
+  const { THREE, Shaders, world, stone, ground } = realMaterials();
+  const compile = (material, lib = THREE.ShaderLib.physical) => {
+    const shader = { uniforms: {}, vertexShader: lib.vertexShader, fragmentShader: lib.fragmentShader };
+    material.onBeforeCompile(shader);
+    return shader;
+  };
+  const mats = new Map();
+  world.traverse((o) => { if (o.material) mats.set(o.material.customProgramCacheKey(), o.material); });
+  const grass = compile(mats.get('ruins_meadow'), THREE.ShaderLib.lambert);
+  assert.ok(grass.vertexShader.includes('directLight.color *= dot( aShade.rgb, uShownSet );'), 'the stored shadows dim the grass');
+  assert.ok(grass.uniforms.uShownSet === compile(stone.material).uniforms.uShownSet, 'the set the stone shows');
+  assert.ok(mats.has('ruins_bark') && mats.has('ruins_leaf'));
+
+  const END = '#include <lights_fragment_end>';
+  const NO_SHINE = 'reflectedLight.directSpecular = vec3( 0.0 );';
+  const plain = compile(Shaders.createTerrainMaterial(null, { lite: true })).fragmentShader;
+  const matte = compile(Shaders.createTerrainMaterial(null, { lite: true, matte: true })).fragmentShader;
+  assert.ok(!plain.includes(NO_SHINE));
+  assert.ok(matte === plain.replace(END, `${END}\n${NO_SHINE}`), 'only that line differs');
+  assert.ok(compile(ground.material).fragmentShader.includes(NO_SHINE), 'the square’s ground has no shine');
+  assert.ok(!compile(stone.material).fragmentShader.includes(NO_SHINE), 'the stone keeps its shine');
+});
+
+// ---------- Story 168: animals in the shade, darker crowns, darker tufts ----------
+/** One mesh a material, under one group: a hero or an animal as shadeHero and shadeAnimal see one. */
+const body = (THREE, ...materials) => new THREE.Group().add(...materials.map((m) => new THREE.Mesh(new THREE.BufferGeometry(), m)));
+const compiled = (THREE, material) => {
+  const { physical } = THREE.ShaderLib;
+  const shader = { uniforms: {}, vertexShader: physical.vertexShader, fragmentShader: physical.fragmentShader };
+  material.onBeforeCompile(shader);
+  return shader;
+};
+
+test('Story 168: an animal in a column’s stored shadow has under 0.2 of the sun’s or moon’s light, and all of it outside the square', () => {
+  const { THREE, shadeHero, shadeAnimal, ground } = realMaterials();
+  const [mine, his] = [new THREE.MeshStandardMaterial(), new THREE.MeshStandardMaterial()];
+  shadeHero(body(THREE, his));
+  shadeAnimal(body(THREE, mine));
+  const shader = compiled(THREE, mine);
+  // one shader for all of them: nothing more to compile
+  assert.equal(mine.customProgramCacheKey(), his.customProgramCacheKey());
+  assert.ok(shader.fragmentShader === compiled(THREE, his).fragmentShader && shader.vertexShader === compiled(THREE, his).vertexShader);
+
+  // Where the shader reads the picture, and what it makes of the value there.
+  assert.ok(shader.vertexShader.includes('vBodiesUv = ( modelMatrix[ 3 ].xz - vec2( 31.0, -29.0 ) ) / vec2( 48.0, 48.0 );'));
+  assert.ok(shader.uniforms.uBodies.value === ground.bodies);
+  assert.ok(shader.fragmentShader.includes('directLight.color *= bodyLight;'));
+
+  // The shipped bodies picture, beside the column at (60, -3) and clear of every solid.
+  const file = readGlb(new URL('../assets/sd/ruins_ground.glb', import.meta.url));
+  const { width, height, channels, data } = readPng(file.picture('RuinsGround bodies'));
+  const solids = fileExtras('ruins_stone').solids;
+  // Outside the square the picture gives its outermost pixels, not its other side: those are fully lit.
+  const { textures, samplers, materials } = file.json;
+  const wrap = samplers[textures[materials[0].pbrMetallicRoughness.metallicRoughnessTexture.index].sampler];
+  assert.deepEqual([wrap.wrapS, wrap.wrapT], [33071, 33071], 'clamped to its edge');
+  for (let k = 0; k < width; k++) {
+    for (const at of [k, (height - 1) * width + k, k * width, k * width + width - 1]) {
+      for (let c = 0; c < 3; c++) assert.ok(data[at * channels + c] >= 250, `outermost pixel ${at}, channel ${c}: ${data[at * channels + c]}`);
+    }
+  }
+  for (const [channel, set] of ['moon', 'low', 'high'].entries()) {
+    let darkest = [1];
+    for (let x = 55; x <= 65; x += 0.25) {
+      for (let z = -8; z <= 2; z += 0.25) {
+        if (solids.some((c) => Math.hypot(x - c[0], z - c[1]) <= c[2])) continue;
+        const px = Math.floor((x - SQ.x0) / 48 * width);
+        const py = Math.floor((z - SQ.z0) / 48 * height);
+        const value = data[(py * width + px) * channels + channel] / 255;
+        if (value < darkest[0]) darkest = [value, x, z];
+      }
+    }
+    assert.ok(darkest[0] < 0.2, `${set}: ${darkest[0]} of the light in the column’s shadow, at ${darkest[1]}, ${darkest[2]}`);
+  }
+});
+
+test('Story 168: a copy of an animal’s changed material is changed again, and a model still on its way leaves its owner sunlit', () => {
+  const { THREE, shadeHero, shadeAnimal } = realMaterials();
+  const times = (m) => m.customProgramCacheKey().split('ruins_bodies').length - 1;
+  const make = () => new THREE.MeshStandardMaterial();
+
+  const first = make();
+  shadeAnimal(body(THREE, first));
+  const copy = first.clone();
+  assert.equal(times(copy), 0, 'a clone loses the change');
+  shadeAnimal(body(THREE, first, copy));
+  assert.deepEqual([times(first), times(copy)], [1, 1]);
+  assert.ok(compiled(THREE, copy).uniforms.uBodies, 'the copy reads the bodies picture');
+
+  const [shared, rest, own] = [make(), make(), make()];
+  const hero = body(THREE, shared, rest);
+  hero.userData.glbRig = { ready: false };
+  shadeHero(hero);
+  shadeAnimal(body(THREE, shared, own));
+  assert.deepEqual([times(shared), times(rest), times(own)], [0, 0, 1], 'what a late hero shares stays sunlit with him');
+
+  const late = make();
+  const animal = body(THREE, late);
+  animal.userData.animalRig = { ready: false, failed: false };
+  shadeAnimal(animal);
+  assert.equal(times(late), 0, 'a late animal is not half shaded');
+  animal.userData.animalRig.failed = true;
+  shadeAnimal(animal);
+  assert.equal(times(late), 1, 'its stand-in is what will be drawn');
+});
+
+test('Story 168: at #ruins friends, wild animals and Wish are shaded before the first compile and when they appear later, and no Gloom is; elsewhere none', () => {
+  for (const hash of ['#ruins', '#ruins-today', '#timing', '']) {
+    const corner = hash === '#ruins';
+    const h = loadCorner({ hash });
+    // As in a real page, a creature made from now on settles at once: here on its stand-in, as no model arrives.
+    h.sandbox.THREE.GLTFLoader = class { load(url, ok, _progress, no) { no(new Error('no such file here')); } };
+    h.sandbox.THREE.SkeletonUtils = { clone() {} }; // without it a creature never says whether its model is coming
+    const standards = (roots) => roots.flatMap((root) => {
+      const out = [];
+      root.traverse((o) => { if (o.material && o.material.isMeshStandardMaterial) out.push(o.material); });
+      return out;
+    });
+    const shadedOnes = (mats) => mats.filter((m) => String(m.customProgramCacheKey()).includes('ruins_bodies')).length;
+    let atCompile;
+    h.dbg.renderer.compile = () => {
+      if (atCompile) return;
+      const animals = h.scene.children.filter((o) => o.userData.animalRig);
+      const mats = standards(animals);
+      const gloom = standards(h.scene.children.filter((o) => o.userData.eyeMat));
+      atCompile = { animals: animals.length, mats: mats.length, shaded: shadedOnes(mats), gloom: gloom.length, shadedGloom: shadedOnes(gloom) };
+    };
+    h.boot();
+    h.begin();
+    assert.ok(atCompile.animals > 10 && atCompile.mats > 20 && atCompile.gloom > 5, `${hash}: ${JSON.stringify(atCompile)}`);
+    assert.equal(atCompile.shaded, corner ? atCompile.mats : 0, `${hash}: at the first compile`);
+    assert.equal(atCompile.shadedGloom, 0, `${hash}: a ready-made Gloom`);
+
+    // Animals of one kind share materials, shaded at the boot; give each newcomer one of its own as well.
+    const { makeCritter } = h.dbg.Models;
+    h.dbg.Models.makeCritter = (...args) => {
+      const mesh = makeCritter.apply(h.dbg.Models, args);
+      mesh.add(new h.THREE.Mesh(new h.THREE.BufferGeometry(), new h.sandbox.THREE.MeshStandardMaterial()));
+      return mesh;
+    };
+    h.dbg.addFollower(h.dbg.P.x + 1, h.dbg.P.y, h.dbg.P.z, null, h.dbg.Animals.RARE_SPECIES[0]);
+    h.dbg.spawnWild();
+    h.dbg.spawnGloom();
+    const later = [h.dbg.wish.mesh, h.dbg.followers.at(-1).mesh, h.dbg.wild.at(-1).mesh];
+    for (const [i, mesh] of later.entries()) {
+      const mats = standards([mesh]);
+      assert.ok(mats.length > 0, `${hash}: animal ${i} has materials`);
+      assert.equal(shadedOnes(mats), corner ? mats.length : 0, `${hash}: ${['Wish', 'the new friend', 'the new wild animal'][i]}`);
+    }
+    const gloom = standards([h.dbg.glooms.at(-1).mesh]);
+    assert.ok(gloom.length > 0 && shadedOnes(gloom) === 0, `${hash}: a new Gloom keeps today’s materials`);
+  }
+});
+
+test('Story 168: each oak’s crown is 0.45 as bright at its bottom as at its top, near and far, and the bark is as it was', () => {
+  const { world } = realMaterials();
+  const meshes = [];
+  world.traverse((o) => { if (o.isMesh && /^ruins_(leaf|bark)$/.test(o.material.customProgramCacheKey())) meshes.push(o); });
+  assert.equal(meshes.length, 4, 'bark and leaf, near and far');
+  for (const { material, geometry } of meshes) {
+    const { position, color } = geometry.attributes;
+    for (let i = 0; i < position.count; i++) {
+      // the made-up crown is a box, every colour 200: its corners are its very bottom and top
+      const bottom = material.customProgramCacheKey() === 'ruins_leaf' && position.getY(i) < 0;
+      for (const v of [color.getX(i), color.getY(i), color.getZ(i)]) assert.equal(v, bottom ? 90 : 200, `corner ${i}`);
+    }
+  }
+});
+
+test('Story 168: a tuft on ground that sees less of the sky is as much darker than one on open ground', () => {
+  const h = corner164();
+  const tufts = squaresOf(h).filter((s) => s.tufts).flatMap((s) => s.plants.map((p, i) => ({ ...p, red: s.mesh.instanceColor.array[i * 3] })));
+  const inside = tufts.filter((p) => inSquare(p.x, p.z));
+  const dim = inside.filter((p) => within(DIM, p.x, p.z));
+  const open = inside.filter((p) => !within(DIM, p.x, p.z));
+  assert.ok(dim.length > 100 && open.length > 1000, `${dim.length} tufts under the patch, ${open.length} in the open`);
+  for (const p of dim) assert.ok(Math.abs(p.red - open[0].red * 0.4) < 0.001, `at ${p.x}, ${p.z}: ${p.red} of ${open[0].red}`);
+});
+
+// ---------- Story 168: the soft patches under moving things ----------
+const PATCH_POINTS = 49; // 7 x 7 to a patch, the middle one in the middle
+const PATCH_CORNERS = 216; // drawn for one patch
+
+/** The drawn height of `triangles` (nine numbers each) at (x, z), the highest there is; -Infinity where there is none. */
+function drawnAt(triangles, x, z) {
+  let best = -Infinity;
+  for (const [ax, ay, az, bx, by, bz, cx, cy, cz] of triangles) {
+    const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+    if (Math.abs(d) < 1e-6) continue;
+    const u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d;
+    const v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
+    if (u >= -1e-6 && v >= -1e-6 && u + v <= 1 + 1e-6) best = Math.max(best, u * ay + v * by + (1 - u - v) * cy);
+  }
+  return best;
+}
+const trianglesOf = (m) => Array.from({ length: m.index.length / 3 }, (_, t) =>
+  [0, 1, 2].flatMap((k) => m.position.slice(m.index[t * 3 + k] * 3, m.index[t * 3 + k] * 3 + 3)));
+
+/**
+ * SoftPatches alone with the real three.js, on the shipped ground and stones, packed as the real page holds them
+ * (whole numbers, with the node's place and size). `light` is the stored light at every body, per set;
+ * `fog` is [near, far] and `strength` stands in for the ground file's own.
+ */
+function patches({ light = [255, 255, 255], set = [0, 0, 1], fog = null, strength = fileExtras('ruins_ground').softPatches.strength } = {}) {
+  const read = (name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+  const context = vm.createContext({ console });
+  vm.runInContext(read('vendor/three.min.js'), context);
+  vm.runInContext(`const WATER_Y = 0; var land = 5; const heightAt = () => land;
+    var inView = true, asked = []; const sphereInView = (...sphere) => { asked.push(sphere); return inView; };
+    const document = { createElement: () => ({ getContext: () => ({
+      createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+      drawImage(img) { this.img = img; }, getImageData() { return { data: this.img.data }; },
+    }) }) };
+    ${read('soft-patches.js')}
+    var out = { THREE, SoftPatches };`, context);
+  const { THREE, SoftPatches } = context.out;
+  const triangles = [];
+  const load = (key) => {
+    const root = new THREE.Group();
+    const mid = [55, 8, -5];
+    for (const m of readGlb(new URL(`../assets/sd/${key}.glb`, import.meta.url)).meshes) {
+      for (const t of trianglesOf(m)) triangles.push(t);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(Int16Array.from(m.position, (v, i) => Math.round((v - mid[i % 3]) / 32 * 32767)), 3, true));
+      geo.setIndex(new THREE.BufferAttribute(Uint32Array.from(m.index), 1));
+      const mesh = new THREE.Mesh(geo);
+      mesh.position.set(...mid);
+      mesh.scale.setScalar(32);
+      root.add(mesh);
+    }
+    return root;
+  };
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x000000, 0.6));
+  if (fog) scene.fog = new THREE.Fog(0xffffff, ...fog);
+  const ground = load('ruins_ground');
+  const groundOnly = triangles.slice();
+  const stone = load('ruins_stone');
+  SoftPatches.make({
+    scene, square: SQ, ground, stone, shown: { value: set },
+    bodies: { image: { width: 1, height: 1, data: [...light, 255] } },
+    settings: { ...fileExtras('ruins_ground').softPatches, strength },
+  });
+  const sun = new THREE.DirectionalLight(0xffffff, 1);
+  const camera = new THREE.PerspectiveCamera();
+  const mesh = scene.getObjectByName('soft_patches');
+  const a = mesh.geometry.attributes;
+  /** One picture, `seconds` after the last: the sun `height` degrees up towards +x, then the bodies; hands back each drawn patch's points. A body with a `who` is remembered from picture to picture. */
+  const draw = (bodies, height = 47, seconds = 1 / 60) => {
+    sun.position.set(Math.cos(height * Math.PI / 180) * 75, Math.sin(height * Math.PI / 180) * 75, 0);
+    camera.position.set(55, 12, 5);
+    assert.ok(SoftPatches.begin(camera, sun, seconds), 'made');
+    for (const b of bodies) SoftPatches.add(b.x, b.y, b.z, 0.48, 1, b.who);
+    SoftPatches.end();
+    return Array.from({ length: mesh.geometry.drawRange.count / PATCH_CORNERS }, (_, n) => Array.from({ length: PATCH_POINTS }, (_, i) => {
+      const k = n * PATCH_POINTS + i;
+      return { x: a.position.getX(k), y: a.position.getY(k), z: a.position.getZ(k), alpha: a.color.getW(k), dark: a.color.getW(k) * (1 - a.color.getX(k)) };
+    }));
+  };
+  /** As draw(), with the land past the square at `height`: below 0 it is a lake's bed. */
+  const drawOnLand = (height, bodies) => {
+    vm.runInContext(`land = ${height}`, context);
+    return draw(bodies);
+  };
+  const body = (x, z, up = 0) => ({ x, y: drawnAt(triangles, x, z) + up, z });
+  return { THREE, SoftPatches, scene, mesh, draw, drawOnLand, body, triangles, groundOnly, view: context };
+}
+const onGround = once(() => patches());
+const middle = (patch) => patch[24];
+/** A patch's length (away from the light) and width. */
+const sizeOf = (patch) => [Math.hypot(patch[45].x - patch[3].x, patch[45].z - patch[3].z), Math.hypot(patch[27].x - patch[21].x, patch[27].z - patch[21].z)];
+/** True where nothing of stone stands within 3 m. */
+function openGround(p, x, z) {
+  for (let dx = -3; dx <= 3; dx += 0.5) {
+    for (let dz = -3; dz <= 3; dz += 0.5) {
+      if (drawnAt(p.triangles, x + dx, z + dz) - drawnAt(p.groundOnly, x + dx, z + dz) > 0.001) return false;
+    }
+  }
+  return true;
+}
+
+test('Story 168: on flat ground at 0, 3 and 8 lit a patch’s middle is under the body or up to a third of its extra length away from the light', () => {
+  const p = onGround();
+  const at = p.body(50, 8);
+  for (const height of [49, 14, 47]) {
+    const [patch] = p.draw([at], height);
+    const [long, wide] = sizeOf(patch);
+    const away = at.x - middle(patch).x; // the sun stands towards +x
+    assert.ok(away >= -1e-6 && away <= (long - wide) / 3 + 1e-6, `at ${height}°: ${away} of ${long - wide} more length`);
+    assert.ok(Math.abs(middle(patch).z - at.z) < 1e-4, 'and not to a side');
+  }
+});
+
+test('Story 168: every point of a patch lies 10 to 14 cm above the drawn ground, also on the steepest slope, and none more than 0.4 m above the feet', () => {
+  const p = onGround();
+  // the steepest triangle of open ground, well inside the square
+  let steepest = { rise: 0 };
+  for (const t of p.groundOnly) {
+    const x = (t[0] + t[3] + t[6]) / 3, z = (t[2] + t[5] + t[8]) / 3;
+    const rise = Math.max(t[1], t[4], t[7]) - Math.min(t[1], t[4], t[7]);
+    if (rise > steepest.rise && x > 35 && x < 75 && z > -25 && z < 15 && openGround(p, x, z)) steepest = { x, z, rise };
+  }
+  assert.ok(steepest.rise > 0.05, `a slope to stand on: ${steepest.rise} m in one metre`);
+  for (const [x, z] of [[50, 8], [steepest.x, steepest.z]]) {
+    for (const height of [49, 14]) {
+      const at = p.body(x, z);
+      const [patch] = p.draw([at], height);
+      for (const point of patch) {
+        const above = point.y - drawnAt(p.groundOnly, point.x, point.z);
+        assert.ok(above > 0.1 && above < 0.14, `at ${point.x}, ${point.z}: ${above} above the ground`);
+        assert.ok(point.alpha === 0 || point.y - at.y <= 0.4, `${point.y - at.y} above the feet`);
+      }
+    }
+  }
+});
+
+test('Story 168: beside the standing column at (60, -3) a patch never climbs it', () => {
+  const p = onGround();
+  for (const [x, z] of [[58.8, -3], [61.2, -3], [60, -1.8], [60, -4.2]]) {
+    const at = { x, y: drawnAt(p.groundOnly, x, z), z };
+    const [patch] = p.draw([at], 14);
+    // the unseen points too: one high on the wall would pull its neighbours' darkness up with it
+    for (const point of patch) assert.ok(point.y - at.y <= 0.4, `at ${point.x}, ${point.z}: ${point.y - at.y} above the feet`);
+  }
+});
+
+test('Story 168: someone standing on a stone has a flat patch 7 cm above its top that ends at the stone’s edge', () => {
+  const p = onGround();
+  const at = p.body(56.11, -2.21); // on the fallen column
+  assert.ok(at.y - drawnAt(p.groundOnly, at.x, at.z) > 0.8, 'he stands high up on it');
+  const [patch] = p.draw([at]);
+  assert.ok(Math.abs(middle(patch).y - at.y - 0.07) < 0.05 && middle(patch).alpha > 0, `${middle(patch).y - at.y} above his feet`);
+  // clearly past it: nothing high within the 12.5 cm between two kept heights
+  const past = patch.filter((point) => [-0.13, 0, 0.13].every((dx) => [-0.13, 0, 0.13].every((dz) => drawnAt(p.triangles, point.x + dx, point.z + dz) < at.y - 0.4)));
+  assert.ok(past.length > 0, `${past.length} points past the column’s edge`);
+  for (const point of past) assert.equal(point.alpha, 0, `nothing draped down the side at ${point.x}, ${point.z}`);
+  for (const point of patch) assert.ok(point.alpha === 0 || Math.abs(point.y - at.y - 0.07) <= 0.3, `flat: ${point.y - at.y}`);
+});
+
+test('Story 168: along the top of the fallen column a patch never drops into the crack where two broken lengths meet', () => {
+  const p = onGround();
+  const lying = fileExtras('ruins_stone').solids.filter(([x, z, r]) => r <= 0.75 && x > 54 && x < 58.3 && z > -4.6 && z < 0.6);
+  const topOf = (x, z) => Math.max(...lying.filter(([a, b, r]) => Math.hypot(a - x, b - z) <= r).map((c) => c[3])); // what holds him
+  const [from, to] = [[57.53, -0.46], [55.17, -3.37]];
+  const long = Math.hypot(to[0] - from[0], to[1] - from[1]);
+  const [ux, uz] = [(to[0] - from[0]) / long, (to[1] - from[1]) / long];
+  for (const side of [-0.3, 0, 0.3]) {
+    for (let d = 0; d <= long; d += 0.03) {
+      const [x, z] = [from[0] + ux * d - uz * side, from[1] + uz * d + ux * side];
+      const y = topOf(x, z);
+      const [patch] = p.draw([{ x, y, z }]);
+      assert.ok(middle(patch).alpha > 0.5 && middle(patch).y > y - 0.15, `${d.toFixed(2)} m along, ${side} m aside: ${(middle(patch).y - y).toFixed(2)} m from his feet`);
+    }
+  }
+});
+
+test('Story 168: over bare ground between stones a patch is held up only in a gap at most three kept heights wide, never at a point alone in a wider one', () => {
+  const p = onGround();
+  const inside = (triangles) => triangles.filter(([ax, , az, bx, , bz, cx, , cz]) => Math.max(ax, bx, cx) > 52 && Math.min(ax, bx, cx) < 60 && Math.max(az, bz, cz) > -7 && Math.min(az, bz, cz) < 3);
+  const [all, bare] = [inside(p.triangles), inside(p.groundOnly)];
+  const kept = 1 / 8; // patches keep eight heights a metre
+  let held = 0;
+  for (let x = 53; x <= 59; x += kept) {
+    for (let z = -6; z <= 2; z += kept) {
+      const low = drawnAt(bare, x, z);
+      const [patch] = p.draw([{ x, y: low + 1.3, z }], 90); // straight under the light, so its middle is here
+      const at = middle(patch).y - 0.07;
+      if (at < low + 0.3 || drawnAt(all, x, z) > at - 0.1) continue; // on the ground, or on a stone that is there
+      held++;
+      const stoneWithin = (dx, dz) => [1, 2, 3].find((i) => drawnAt(all, x + dx * i * kept, z + dz * i * kept) > at - 0.01) || Infinity;
+      const gap = Math.min(stoneWithin(1, 0) + stoneWithin(-1, 0), stoneWithin(0, 1) + stoneWithin(0, -1)) - 1;
+      assert.ok(gap <= 3, `held ${(at - low).toFixed(2)} m up at ${x}, ${z}, where no crack that narrow is`);
+    }
+  }
+  assert.ok(held > 0, 'the cracks are filled');
+});
+
+test('Story 168: when somebody leaps along the side of the fallen column the patch fades from one surface to the other, and never jumps', () => {
+  const p = onGround();
+  const seen = ([patch]) => (patch ? middle(patch) : { y: NaN, alpha: 0 }); // how high it lies and how strong it is in the middle
+  // from picture to picture
+  const leap = (who) => Array.from({ length: 30 }, (_, i) => {
+    const [x, z] = [54.9 + i * 0.06, -4.6 + i * 0.055];
+    return seen(p.draw([{ x, y: drawnAt(p.groundOnly, x, z) + 1.3, z, who }], 90));
+  });
+  const jumps = (pictures) => pictures.slice(1).filter((now, i) => Math.abs(now.y - pictures[i].y) > 0.3 && Math.max(now.alpha, pictures[i].alpha) > 0.2).length;
+  assert.ok(jumps(leap()) >= 3, 'this way crosses the jagged side of the kept heights again and again');
+  assert.equal(jumps(leap({})), 0);
+
+  // stepping off the column for good: on the ground, at its full strength, within a third of a second
+  const who = {};
+  const [on, off] = [[56.11, -2.21], [58, -5]];
+  const stand = ([x, z]) => seen(p.draw([{ ...p.body(x, z), who }]));
+  const top = stand(on);
+  let ground;
+  for (let i = 0; i < 20; i++) ground = stand(off);
+  assert.ok(top.alpha > 0.9 && ground.alpha > 0.9 && ground.y < top.y - 0.9, `${top.y} at ${top.alpha}, then ${ground.y} at ${ground.alpha}`);
+});
+
+test('Story 168: a patch’s fade takes as long at 20 pictures a second as at 60, never starts on a slope, and starts afresh for somebody who was out of view', () => {
+  const p = patches(); // its own: the land changes
+  const [column, grass] = [[56.11, -2.21], [58, -5]];
+  const strengths = (who, [x, z], count, rate = 60) => Array.from({ length: count }, () => {
+    const [patch] = p.draw([{ ...p.body(x, z), who }], 47, 1 / rate);
+    return patch ? middle(patch).alpha : 0;
+  });
+
+  for (const rate of [20, 60]) {
+    const who = {};
+    strengths(who, column, 1, rate);
+    const took = (strengths(who, grass, rate, rate).findIndex((alpha) => alpha > 0.9) + 1) / rate;
+    assert.ok(Math.abs(took - 0.2) < 0.03, `a tenth of a second out and a tenth in, at ${rate} a second: ${took} s`);
+  }
+
+  const walker = {};
+  for (let i = 0; i < 20; i++) {
+    const y = 5 + Math.abs(i - 10) * 0.25; // down and up again, 0.25 m from picture to picture
+    const [patch] = p.drawOnLand(y, [{ x: 85, y, z: 8, who: walker }]);
+    assert.ok(patch && middle(patch).alpha > 0.9, `at full strength in picture ${i}`);
+  }
+
+  const who = {};
+  strengths(who, column, 1);
+  for (let i = 0; i < 3; i++) p.draw([]);
+  const back = strengths(who, grass, 7);
+  assert.ok(back[0] > 0 && back[6] > 0.9, `on the new ground from the first picture on: ${back}`);
+});
+
+test('Story 168: a patch has its full strength up to 0.1 m off the ground, less at 1.8 m and is gone at 3.5 m', () => {
+  const p = onGround();
+  const at = (up) => p.draw([p.body(50, 8, up)]);
+  const full = middle(at(0)[0]).alpha;
+  assert.ok(full > 0.9, `${full}`);
+  assert.ok(Math.abs(middle(at(0.1)[0]).alpha - full) < 0.005, 'full at 0.1 m');
+  const half = middle(at(1.8)[0]).alpha;
+  assert.ok(half > 0.2 && half < 0.8, `less at 1.8 m: ${half}`);
+  assert.ok(middle(at(3.3)[0]).alpha < half, 'less still higher up');
+  assert.equal(at(3.5).length, 0, 'gone at 3.5 m');
+});
+
+test('Story 168: at the lowest light a patch is 2.5 times as long as wide, no more', () => {
+  const p = onGround();
+  const [long, wide] = sizeOf(p.draw([p.body(50, 8)], 1)[0]);
+  assert.ok(Math.abs(long / wide - 2.5) < 0.001, `${long / wide}`);
+  assert.ok(Math.abs(wide - 0.96) < 0.001, `as wide as the body: ${wide}`);
+});
+
+test('Story 168: where a stored shadow takes the light a patch is under half as strong as in the sun, in the set that shows', () => {
+  const dark = (light) => {
+    const p = patches({ light });
+    return middle(p.draw([p.body(50, 8)])[0]).dark;
+  };
+  const sunlit = dark([0, 0, 255]); // shaded only in the two sets that don't show
+  const shaded = dark([255, 255, 0]);
+  assert.ok(shaded > 0 && shaded < sunlit / 2, `${shaded} in shadow, ${sunlit} in the sun`);
+});
+
+test('Story 168: a patch takes as much of a full shadow as the ground file’s strength says', () => {
+  const leaves = (strength) => {
+    const p = patches({ strength });
+    const { dark, alpha } = middle(p.draw([p.body(50, 8)])[0]);
+    return 1 - dark / alpha;
+  };
+  assert.ok(Math.abs(leaves(0.25) / leaves(0.5) - 1.5) < 0.001, 'three quarters of the light against half');
+});
+
+test('Story 168: a patch fades with its distance as the fog hides the ground, and is gone where the fog is full', () => {
+  const far = Math.hypot(50 - 55, 8 - 5); // from the camera in draw()
+  const at = (fog) => { const p = patches({ fog }); return p.draw([p.body(50, 8)]); };
+  const full = middle(at([far + 1, far + 9])[0]).alpha;
+  assert.ok(Math.abs(middle(at([0, far * 2])[0]).alpha - full / 2) < 0.005, 'half as strong halfway into the fog');
+  assert.equal(at([0, far]).length, 0, 'none where the fog is full');
+});
+
+test('Story 168: with more bodies than patches the first 32 have one, all in one mesh, and no mesh or buffer is made from picture to picture', () => {
+  const p = onGround();
+  const bodies = Array.from({ length: 40 }, (_, i) => p.body(40 + i * 0.5, 8));
+  const [positions, colours] = [p.mesh.geometry.attributes.position.array, p.mesh.geometry.attributes.color.array];
+  const things = p.scene.children.length;
+  let drawn;
+  for (let i = 0; i < 5; i++) drawn = p.draw(bodies);
+  assert.equal(drawn.length, 32);
+  for (const [i, patch] of drawn.entries()) assert.ok(Math.abs(middle(patch).x - bodies[i].x) < 0.3, `patch ${i} is body ${i}’s`);
+  assert.equal(p.scene.children.length, things, 'no new mesh');
+  assert.ok(p.mesh.geometry.attributes.position.array === positions && p.mesh.geometry.attributes.color.array === colours, 'the same buffers');
+  assert.equal(p.draw([]).length, 0, 'and none are left when there is nobody');
+});
+
+test('Story 168: someone in water has no patch, and one on the land past the square has', () => {
+  const p = patches();
+  assert.equal(p.drawOnLand(-0.35, [{ x: 90, y: 0, z: 0 }]).length, 0, 'none in water');
+  assert.equal(p.drawOnLand(5, [{ x: 90, y: 5, z: 0 }]).length, 1, 'one on dry land');
+});
+
+test('Story 168: a body the camera does not see gets no patch, and the ball it is asked about holds the whole patch', () => {
+  const p = patches();
+  for (const height of [47, 1]) { // at 1 degree a patch is at its longest
+    for (const up of [0, 3.4]) {
+      p.view.asked.length = 0;
+      const [patch] = p.draw([p.body(50, 8, up)], height);
+      const [[x, y, z, r]] = p.view.asked;
+      for (const point of patch) assert.ok(Math.hypot(point.x - x, point.y - y, point.z - z) <= r, `${point.x}, ${point.y}, ${point.z} is outside`);
+    }
+  }
+  p.view.inView = false;
+  assert.equal(p.draw([p.body(50, 8)]).length, 0);
+});
+
+test('Story 168: while Wish bobs over the fallen column its patch stays on the stone, and never blinks down to the ground', () => {
+  const h = loadCorner();
+  h.boot();
+  h.begin();
+  for (const key of ['updateGlooms', 'updateWild', 'updateFollowers', 'updateCocoons', 'updateWish']) h.sandbox[key] = () => {};
+  const [x, z] = [56.11, -2.21];
+  const top = drawnAt(readGlb(new URL('../assets/sd/ruins_stone.glb', import.meta.url)).meshes.flatMap(trianglesOf), x, z);
+  const { position, color } = objects(h).find((o) => o.name === 'soft_patches').geometry.attributes;
+  const his = PATCH_POINTS + 24; // the middle of the second patch: the hero has the first
+  // as updateWish holds it: 1.45 m above the feet of a hero on the grass beside the column, 0.22 m up and down
+  for (const bob of [-0.22, -0.11, 0, 0.11, 0.22]) {
+    h.dbg.wish.mesh.position.set(x, h.sandbox.heightAt(55.4, -0.7) + 1.45 + bob, z);
+    h.frames(20); // long enough to have moved to the ground, if that were its place
+    assert.ok(Math.abs(position.getX(his) - x) < 0.2 && Math.abs(position.getZ(his) - z) < 0.2, 'this is Wish’s');
+    assert.ok(Math.abs(position.getY(his) - top - 0.07) < 0.05, `${bob} m: ${(position.getY(his) - top).toFixed(2)} m from the column’s top`);
+    assert.ok(color.array[his * 4 + 3] > 0.2, `${bob} m: it shows`);
+  }
+});
+
+test('Story 168: at #ruins the hero, each friend, each wild animal, Wish, each Gloom and each cocoon has one patch, and whoever is hidden or gone has none', () => {
+  const h = loadCorner();
+  h.boot();
+  h.begin();
+  const { dbg } = h;
+  for (const key of ['updateGlooms', 'updateWild', 'updateFollowers', 'updateCocoons', 'updateWish']) h.sandbox[key] = () => {};
+  dbg.addFollower(dbg.P.x + 1, dbg.P.y, dbg.P.z, null, dbg.Animals.RARE_SPECIES[0]);
+  dbg.spawnWild();
+  dbg.spawnGloom();
+  dbg.spawnCocoon();
+  inGame(h, '(() => { const add = SoftPatches.add; SoftPatches.add = (x, y, z, r, s, who) => { globalThis.__bodies.push([x, z, r, s, who]); add(x, y, z, r, s, who); }; })()');
+  const picture = () => { h.sandbox.__bodies = []; h.frames(1); return Array.from(h.sandbox.__bodies, (b) => Array.from(b)); };
+  const everyone = () => [dbg.wish, ...dbg.glooms, ...dbg.wild, ...dbg.cocoons, ...dbg.followers];
+  const places = (bodies) => bodies.map(([x, z]) => `${x},${z}`).sort();
+  const his = () => `${dbg.P.x},${dbg.P.z}`;
+  const spot = ({ mesh }) => `${mesh.position.x},${mesh.position.z}`;
+
+  let bodies = picture();
+  assert.ok(dbg.glooms.length && dbg.wild.length && dbg.cocoons.length && dbg.followers.length, 'one of each at least');
+  assert.deepEqual(places(bodies), [his(), ...everyone().map(spot)].sort());
+  assert.equal(bodies[0][2], 0.48, 'the hero first');
+  assert.deepEqual(bodies[1].slice(2, 4), [0.3, 0.85], 'then Wish');
+  const who = bodies.map((b) => b[4]);
+  assert.ok(who.every(Boolean) && new Set(who).size === who.length, 'each is remembered as itself');
+  assert.ok(picture().every((b, i) => b[4] === who[i]), 'and is the same one in the next picture');
+  for (const [, , r] of bodies) assert.ok(r >= 0.3 && r <= 1.3, `radius ${r}`);
+
+  const [hidden] = dbg.wild;
+  hidden.mesh.visible = false;
+  dbg.cocoons.length = 0;
+  dbg.player.visible = false; // first person
+  bodies = picture();
+  assert.deepEqual(places(bodies), everyone().filter((e) => e !== hidden).map(spot).sort());
+});
+
+test('Story 168: a packed model that is turned, moved and drawn larger is measured in its own size, without its glows and the body it wore before', () => {
+  const { THREE, SoftPatches } = onGround();
+  const root = new THREE.Group();
+  const geo = new THREE.BufferGeometry();
+  // 1 m wide and 3 m long, as whole numbers with the size in the node
+  geo.setAttribute('position', new THREE.BufferAttribute(Int16Array.from([-8192, 0, -24576, 8192, 0, 24576, 0, 8192, 0]), 3, true));
+  const part = new THREE.Mesh(geo, new THREE.MeshStandardMaterial());
+  part.scale.setScalar(2);
+  const glow = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20), new THREE.MeshBasicMaterial({ transparent: true }));
+  // the body it wore until its model arrived
+  const before = new THREE.Group();
+  before.add(new THREE.Mesh(new THREE.BoxGeometry(9, 9, 9), new THREE.MeshStandardMaterial()));
+  before.visible = false;
+  root.add(part, glow, before);
+  root.position.set(50, 5, 8);
+  root.rotation.y = 1.1;
+  root.scale.setScalar(1.5);
+  const half = SoftPatches.halfWidth(root);
+  assert.ok(Math.abs(half - 1) < 0.001, `mean of 0.5 and 1.5 m: ${half}`);
+});
+
+test('Story 168: an animal’s patch is as wide as it is drawn, inside 0.3 to 0.8 m', () => {
+  const h = loadCorner();
+  h.boot();
+  const { THREE } = h.sandbox;
+  for (const [wide, size, want] of [[1, 1, 0.5], [1, 1.4, 0.7], [0.4, 1, 0.3], [8, 1, 0.8]]) {
+    const mesh = new THREE.Group();
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-wide / 2, 0, -wide / 2, wide / 2, 0, wide / 2, 0, 1, 0]), 3));
+    const part = new THREE.Mesh(geo, { transparent: false });
+    part.isMesh = true;
+    mesh.add(part);
+    mesh.scale.set(size, size, size);
+    h.sandbox.__mesh = mesh;
+    const got = inGame(h, 'patchRadius(__mesh, PATCH_ANIMAL_M)');
+    assert.ok(Math.abs(got - want) < 1e-6, `${wide} m wide at size ${size}: ${got}`);
+  }
+});
+
+test('Story 168: at #ruins-today, #timing, the normal game and a corner that did not load there are no patches', () => {
+  for (const [hash, answer, lines = 0] of [['#ruins-today'], ['#timing'], [''], ['#ruins', () => 'error', 1]]) {
+    const h = loadCorner({ hash, answer });
+    h.boot();
+    h.begin();
+    assert.ok(!objects(h).some((o) => o.name === 'soft_patches'), hash);
+    assert.equal(h.said().length, lines, h.said().join(' | '));
+  }
+});
+
+test('Story 168: when soft-patches.js could not be fetched the corner still gets its shaders ready before Begin, and nobody has a patch', () => {
+  const boot = (patchesFile) => {
+    const h = loadCorner({ patchesFile });
+    let ready = 0;
+    h.dbg.renderer.compile = () => { ready++; };
+    h.boot();
+    h.begin();
+    assert.deepEqual(h.said(), []);
+    return { ready, patches: objects(h).filter((o) => o.name === 'soft_patches').length };
+  };
+  const [whole, without] = [boot(true), boot(false)];
+  assert.equal(whole.patches, 1);
+  assert.equal(without.patches, 0);
+  assert.ok(whole.ready > 10 && without.ready === whole.ready - 1, `all but the patches: ${without.ready} of ${whole.ready}`);
 });

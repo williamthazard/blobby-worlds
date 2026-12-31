@@ -23,6 +23,8 @@ const WATER_Y = 0;
 const CHUNK = 32;
 let VIEW_RADIUS = 3; // streamed chunk radius: 3 (7x7) on High/Balanced, 1 (3x3) on Fast
 const DAY_SKY_MAX_LIT = 8;
+// The ruins corner's two test addresses (story 162); read once, because the scene is built from it.
+const AT_RUINS_CORNER = typeof location !== 'undefined' && (location.hash === '#ruins' || location.hash === '#ruins-today');
 
 const HALF_CHUNK = CHUNK * 0.5;
 const CHUNK_STRIDE = 65536;
@@ -446,12 +448,14 @@ let setQuality = () => {};
 let getQuality = () => 'high';
 let getViewRadius = () => 3;
 let updateChunkCulling = () => {};
+let sphereInView = () => true; // could the camera last given to updateChunkCulling see any of the sphere (x, y, z, radius)?
 let isChunkCulled = () => false;
 let setSkyProgress = () => {};
 let getSkyProgress = () => 0;
 let updateEnvironment = () => {};
 let addConstellation = () => {};
 let buildWarmProps = () => () => {};
+let rebuildChunks = () => {};
 // True once Env.preloadAll has settled every prop GLB (loaded or failed); the boot warm waits on it.
 let propsLoaded = false;
 let worldLandmarks = null;
@@ -511,9 +515,9 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
           if (loseCtx && typeof loseCtx.loseContext === 'function') loseCtx.loseContext();
         }
       }
-      return { isCros, softwareGPU, lowEnd: isCros || softwareGPU };
+      return { isCros, softwareGPU, lowEnd: AT_RUINS_CORNER || isCros || softwareGPU };
     } catch (_) {
-      return { isCros: false, softwareGPU: false, lowEnd: false };
+      return { isCros: false, softwareGPU: false, lowEnd: AT_RUINS_CORNER };
     }
   }
   const lowEndDevice = detectLowEndDevice();
@@ -1493,6 +1497,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
   const terrainMat = (typeof Shaders !== 'undefined' && typeof Shaders.createTerrainMaterial === 'function')
     ? Shaders.createTerrainMaterial(typeof Textures !== 'undefined' ? Textures : null, { lite: lowEndBoot })
     : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
+  // The ground without mirror shine, for the swapped ruins corner: made when its swap rebuilds the chunks, before Begin.
+  let matteTerrainMat = null;
 
   const waterMat = (typeof Shaders !== 'undefined' && typeof Shaders.createWaterMaterial === 'function')
     ? Shaders.createWaterMaterial(typeof Textures !== 'undefined' ? Textures : null)
@@ -1802,6 +1808,9 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     chunk.waterRes = wRes;
   }
 
+  /** True once the ruins corner's files are in (#ruins only). */
+  const ruinsSwapped = () => typeof RuinsCorner !== 'undefined' && !!RuinsCorner.bounds();
+
   function buildChunkGrass(chunk) {
     const cx = chunk.cx;
     const cz = chunk.cz;
@@ -1818,7 +1827,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     chunk.grassMeshes.length = 0;
     chunk.grassDirty = false;
 
-    if (!chunk.hasDryLand) return;
+    // The swapped ruins corner has its own grass and flowers; today's would show as a dark band behind them.
+    if (!chunk.hasDryLand || ruinsSwapped()) return;
 
     const qSet = QUALITY_SETTINGS[qualityMode] || QUALITY_SETTINGS.high;
     const grassGrid = qSet.grassGrid;
@@ -1991,8 +2001,12 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
       }
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    if (typeof RuinsCorner !== 'undefined') RuinsCorner.cutGround(geo, ox, oz, step, heightAt, terrainColor);
 
-    const terrain = new THREE.Mesh(geo, terrainMat);
+    if (ruinsSwapped() && !matteTerrainMat) {
+      matteTerrainMat = Shaders.createTerrainMaterial(typeof Textures !== 'undefined' ? Textures : null, { lite: lowEndBoot, matte: true });
+    }
+    const terrain = new THREE.Mesh(geo, matteTerrainMat || terrainMat);
     terrain.position.set(ox, 0, oz);
     terrain.receiveShadow = true;
     terrain.castShadow = false;
@@ -2141,10 +2155,20 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
       }
     }
 
+    if (typeof RuinsCorner !== 'undefined') RuinsCorner.clearPlants(byType, colliders);
     buildChunkProps(byType, chunk, meshes);
     buildChunkGrass(chunk);
     chunks.set(chunkKey(cx, cz), chunk);
   }
+
+  /** Throws every built chunk away and builds it again, after the ruins corner was swapped in. */
+  rebuildChunks = () => {
+    for (const [key, chunk] of [...chunks]) {
+      disposeChunk(chunk);
+      chunks.delete(key);
+      buildChunk(chunk.cx, chunk.cz);
+    }
+  };
 
   function newPropsByType() {
     return {
@@ -2169,7 +2193,9 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
   }
 
   function buildChunkProps(byType, chunk, meshes) {
-    if (byType.tree.length) {
+    if (byType.tree.length && ruinsSwapped()) {
+      RuinsMeadow.chunkOaks(scene, byType.tree, meshes);
+    } else if (byType.tree.length) {
       const trunkMesh = makeInstances('trunk', byType.tree, 1.0, true, true, _tintNeutral);
       const canopyMesh = makeInstances('oakCanopy', byType.tree, 1.0, true, true, _tintOak);
       meshes.push(trunkMesh, canopyMesh);
@@ -2278,6 +2304,15 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
       disposeChunk(chunk); // never leave half a set of examples standing at the spawn
       throw err;
     }
+    // Water too: a start with no water near would compile its shader in the middle of play.
+    const wGeo = new THREE.PlaneGeometry(1, 1);
+    wGeo.rotateX(-Math.PI / 2);
+    wGeo.setAttribute('aBedHeight', new THREE.BufferAttribute(new Float32Array(wGeo.attributes.position.count), 1));
+    const water = new THREE.Mesh(wGeo, waterMat);
+    water.position.set(x, y, z);
+    scene.add(water);
+    chunk.meshes.push(water);
+    chunk.uniqueGeos.push(wGeo);
     return () => disposeChunk(chunk);
   };
 
@@ -2453,6 +2488,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     return true;
   }
 
+  sphereInView = sphereInFrustum;
+
   updateChunkCulling = function updateChunkCullingImpl(cam) {
     if (!cam || !cam.projectionMatrix || !cam.matrixWorldInverse) return;
     if (!cam.projectionMatrix.elements || !cam.matrixWorldInverse.elements) return;
@@ -2467,6 +2504,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
         if (mesh && mesh.visible !== visible) mesh.visible = visible;
       }
     }
+    if (typeof RuinsCorner !== 'undefined') RuinsCorner.beforePicture(cam);
   };
 
   isChunkCulled = function isChunkCulledImpl(cx, cz) {
@@ -2686,6 +2724,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     waterY: WATER_Y,
     regionId: '',
     underwater: false,
+    cycleTime: AT_RUINS_CORNER ? 0 : undefined, // a number holds the day still
   };
 
   let skyProgress = 0;
@@ -2720,6 +2759,8 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
     } else if (cel.sunDir) {
       _shadowLightDir.copy(_sunDir);
     }
+    // The corner's stored shadows change in the same call as the light.
+    if (typeof RuinsCorner !== 'undefined') RuinsCorner.followSky(cel);
     if (typeof cel.dayProgress === 'number') {
       skyProgress = cel.dayProgress < 0 ? 0 : (cel.dayProgress > 1 ? 1 : cel.dayProgress);
     }
@@ -2821,6 +2862,7 @@ if (typeof __WORLD_MATH_ONLY__ === 'undefined') {
         Shaders: typeof Shaders !== 'undefined' ? Shaders : null,
         Textures: typeof Textures !== 'undefined' ? Textures : null,
       }, () => { propsLoaded = true; });
+      if (typeof RuinsCorner !== 'undefined') RuinsCorner.load({ THREE });
     } else {
       propsLoaded = true;
     }

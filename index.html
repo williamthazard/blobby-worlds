@@ -204,7 +204,7 @@
   /* Atmospheric Zelda-style Region Title Banner */
   #regionBanner {
     position: fixed;
-    top: max(92px, calc(var(--safe-top) + 86px));
+    top: calc(max(96px, var(--safe-top) + 92px) + 4.5rem); /* under a message (#toast) of two lines */
     left: 50%;
     transform: translate(-50%, -10px);
     z-index: 6;
@@ -484,8 +484,10 @@
   #questBar {
     position: fixed;
     bottom: max(14px, var(--safe-bottom));
-    left: 50%;
-    transform: translateX(-50%);
+    left: 0;
+    right: 0;
+    margin-inline: auto;
+    inline-size: fit-content; /* not left: 50%, which leaves the words only half the screen's width */
     z-index: 5;
     background: rgba(14, 20, 40, 0.76);
     -webkit-backdrop-filter: blur(8px);
@@ -654,6 +656,23 @@
   }
   #toast.show { opacity: 1; }
 
+  /* The Measure button's result (test addresses only): a row of its own under the buttons, so it covers nothing */
+  #timingPanel {
+    flex: 0 0 100%;
+    box-sizing: border-box;
+    padding: 6px 10px;
+    border-radius: 14px;
+    background: rgba(14, 20, 40, 0.84);
+    border: 1px solid rgba(255, 217, 59, 0.45);
+    font-size: 12px;
+    line-height: 1.35;
+    text-align: right;
+    white-space: pre-line;
+    pointer-events: none;
+  }
+  #timingPanel:empty { display: none; }
+  #timingBtn, #testSkyBtn { font-size: max(12px, clamp(0.72rem, 0.68rem + 0.22vw, 0.85rem)); } /* its neighbours go down to 11px on phones */
+
   /* Mobile / Touch Virtual Controls (auto-shown on coarse pointers & toggleable in Controls) */
   #touchControls {
     position: fixed;
@@ -670,9 +689,7 @@
     display: block;
   }
   #touchJoyBase {
-    position: fixed;
-    left: max(18px, calc(var(--safe-left) + 14px));
-    bottom: max(20px, calc(var(--safe-bottom) + 14px));
+    position: fixed; /* placed by game.js, under the thumb */
     width: 120px;
     height: 120px;
     border-radius: 50%;
@@ -682,14 +699,16 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    pointer-events: auto;
+    opacity: 0; /* seen only under a thumb */
+    pointer-events: none; /* the world takes the touch and hands it on (takeStickTouch) */
     touch-action: none;
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
-    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    transition: opacity 0.16s ease, border-color 0.14s ease, box-shadow 0.14s ease;
   }
   #touchJoyBase.active {
+    opacity: 1;
     border-color: rgba(255, 217, 59, 0.65);
   }
   #touchJoyBase.sprinting {
@@ -705,19 +724,6 @@
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45), 0 0 12px rgba(255, 217, 59, 0.35);
     pointer-events: none;
     will-change: transform;
-  }
-  #touchJoyHint {
-    position: absolute;
-    bottom: -18px;
-    left: 50%;
-    transform: translateX(-50%);
-    font-size: 10px;
-    letter-spacing: 0.6px;
-    text-transform: uppercase;
-    color: rgba(235, 228, 205, 0.72);
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
-    white-space: nowrap;
-    pointer-events: none;
   }
   #touchActions {
     position: fixed;
@@ -812,9 +818,9 @@
     box-shadow: 0 0 16px rgba(255, 217, 59, 0.55);
     color: #fff8d0;
   }
+  /* Along the bottom, between the stick and the buttons: any higher and it covers the hero */
   body.touch-ui.game-started #questBar {
-    bottom: max(182px, calc(var(--safe-bottom) + 176px));
-    max-inline-size: min(86dvw, 440px);
+    max-inline-size: min(calc(100dvw - 434px), 440px);
     padding: 6px 14px;
   }
 
@@ -953,13 +959,28 @@
     #touchJoyBase {
       width: 112px;
       height: 112px;
-      left: max(12px, calc(var(--safe-left) + 8px));
-      bottom: max(28px, calc(var(--safe-bottom) + 22px));
     }
     #touchActions {
       right: max(10px, calc(var(--safe-right) + 8px));
-      bottom: max(16px, calc(var(--safe-bottom) + 12px));
+      bottom: max(64px, calc(var(--safe-bottom) + 60px));
     }
+    /* No room between them here: two lines fit underneath */
+    body.touch-ui.game-started #questBar {
+      bottom: max(8px, var(--safe-bottom));
+      max-inline-size: calc(100dvw - 42px);
+      padding: 5px 12px;
+    }
+  }
+
+  /* Upright phones: the top buttons wrap onto more lines, so messages and then a place's name hang below the bar */
+  @media (max-width: 767px) and (orientation: portrait) {
+    #topHudBar #toast, #topHudBar #regionBanner {
+      position: absolute;
+      top: calc(100% + 6px);
+      inline-size: max-content; /* left: 50% alone leaves them only half the screen's width */
+      box-sizing: border-box;
+    }
+    #topHudBar #regionBanner { top: calc(100% + 12px + 4rem); } /* under a message of two lines */
   }
 
   /* Compact phones (<= 480px) */
@@ -977,16 +998,22 @@
     .pill { padding: 3px 8px; font-size: 11.5px; }
     .hudBtn { padding: 4px 9px; font-size: 11.5px; min-block-size: 30px; }
     .heartIcon { width: 14px; height: 14px; }
-    #touchJoyBase { width: 102px; height: 102px; bottom: max(14px, var(--safe-bottom)); }
+    #touchJoyBase { width: 102px; height: 102px; }
     #touchJoyKnob { width: 42px; height: 42px; }
     #touchActions { transform: scale(0.88); transform-origin: right bottom; bottom: max(10px, var(--safe-bottom)); }
     body.touch-ui.game-started #questBar {
       bottom: max(10px, var(--safe-bottom));
-      max-inline-size: min(44dvw, 320px);
+      max-inline-size: min(44dvw, 320px, max(140px, calc(100dvw - 368px))); /* the last part keeps it off Roll on the smallest phones */
       font-size: 12px;
       padding: 5px 10px;
     }
-    #regionBanner { top: max(70px, calc(var(--safe-top) + 64px)); }
+    #regionBanner { /* on one line, or it would reach the hero */
+      top: calc(max(70px, var(--safe-top) + 64px) + 3.9rem);
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      inline-size: max-content;
+    }
     #toast { top: max(70px, calc(var(--safe-top) + 64px)); padding: 7px 14px; }
     #overlay h1 { margin-bottom: 2px; }
     #overlay h2 { margin-bottom: 8px; }
@@ -1046,17 +1073,18 @@
     <button id="qualityBtn" class="hudBtn" type="button">Quality: High</button>
     <button id="soundBtn" class="hudBtn" type="button">Sound: On</button>
   </div>
+  <div id="toast"></div>
+  <div id="regionBanner" aria-live="polite">
+    <h3 id="regionBannerTitle">Star Sanctuary</h3>
+    <p id="regionBannerSub">Ancient Hilltop of the First Lantern</p>
+  </div>
 </header>
 
-<div id="regionBanner" aria-live="polite">
-  <h3 id="regionBannerTitle">Star Sanctuary</h3>
-  <p id="regionBannerSub">Ancient Hilltop of the First Lantern</p>
-</div>
 <div id="aimReticle"><div id="aimDot"></div></div>
 <div id="damageFlash"></div>
 <div id="deathOverlay">
   <h2>The Gloom Overwhelmed You</h2>
-  <p>Wish guides you back to the Star Sanctuary&hellip;</p>
+  <p id="deathLine">Wish guides you back to the Star Sanctuary&hellip;</p>
 </div>
 <div id="pauseOverlay" role="dialog" aria-modal="true" aria-labelledby="pauseTitle" aria-hidden="true" inert>
   <h2 id="pauseTitle">Paused</h2>
@@ -1100,12 +1128,10 @@
     <button id="touchToggleBtn" class="hudBtn" type="button">Touch Controls: Off</button>
   </div>
 </aside>
-<div id="toast"></div>
 
 <div id="touchControls" aria-label="Touch game controls">
   <div id="touchJoyBase" role="application" aria-label="Move and sprint joystick">
     <div id="touchJoyKnob"></div>
-    <span id="touchJoyHint" aria-hidden="true">Push far to sprint</span>
   </div>
   <div id="touchActions">
     <button id="touchStrike" class="touchBtn" type="button" aria-label="Staff melee strike"><span class="tGlyph" aria-hidden="true">&#9876;</span>Strike</button>
@@ -1133,7 +1159,7 @@
     Move &amp; swim: W A S D / Arrows &nbsp;&nbsp; Sprint: Hold Shift &nbsp;&nbsp; Directional Roll: Hold C / X + Direction &nbsp;&nbsp; Jump / Swim up: Space<br>
     Staff Melee Combo / Roll-Strike / Air Slam: Left-Click &nbsp;&nbsp; Aimed Star Bolt: F &nbsp;&nbsp; Lock-on: Tab / Right-Click<br>
     Dive: aim camera down + move &nbsp;&nbsp; Camera: move the mouse (or Q / E) &nbsp;&nbsp; Zoom: wheel &nbsp;&nbsp; View: V &nbsp;&nbsp; Controls help: H
-    <div class="touchOnlyHint">Touch: Left stick to move &amp; sprint &bull; Drag screen to look &bull; Pinch to zoom &bull; Right buttons to strike, cast, jump, roll &amp; lock</div>
+    <div class="touchOnlyHint">Touch: Left thumb to move, push far to sprint &bull; Drag elsewhere to look &bull; Pinch to zoom &bull; Right buttons to strike, cast, jump, roll &amp; lock</div>
   </div>
 </div>
 
@@ -1146,6 +1172,9 @@
 <script src="textures.js"></script>
 <script src="shaders.js"></script>
 <script src="env.js"></script>
+<script src="ruins-meadow.js"></script>
+<script src="ruins-corner.js"></script>
+<script src="soft-patches.js"></script>
 <script src="regions.js"></script>
 <script src="worlddef.js"></script>
 <script src="hub.js"></script>

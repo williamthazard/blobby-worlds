@@ -39,6 +39,9 @@ UBC_CACHE_PATH = "/tmp/ubc_cache/Universal-Base-Characters-Standard.zip"
 UAL_GLTF_URL = "https://raw.githubusercontent.com/J-Ponzo/gltf-universal-animation-library/main/glTF/AnimationLibrary_Godot_Standard.gltf"
 UAL_BIN_URL = "https://raw.githubusercontent.com/J-Ponzo/gltf-universal-animation-library/main/glTF/AnimationLibrary_Godot_Standard.bin"
 
+# Linear-light R, G, B factors for the skin picture: daylight lifted the old tone to a pale one (tone picked 2026-12-30, Story 169).
+SKIN_LINEAR_TINT = (0.42, 0.37, 0.34)
+
 # Canonical bone name rename table: UBC / Modular Fantasy Ranger 65-bone names -> Starkeeper canonical names
 UBC_BONE_RENAME = {
     "root": "Root",
@@ -469,6 +472,25 @@ def encode_image_bytes(raw_png_bytes, size, fmt="JPEG", quality=92):
         return out.getvalue(), "image/png"
     except Exception:
         return raw_png_bytes, "image/png"
+
+
+def darken_skin(raw_png_bytes):
+    """
+    Multiplies the skin picture by SKIN_LINEAR_TINT in linear light and returns it as PNG bytes.
+    Unlike encode_image_bytes there is no fallback: without Pillow this raises, so the pale tone
+    cannot come back unnoticed.
+    """
+    from PIL import Image
+    table = []
+    for factor in SKIN_LINEAR_TINT:
+        for v in range(256):
+            c = v / 255.0
+            lin = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4) * factor
+            out_c = lin * 12.92 if lin <= 0.0031308 else 1.055 * lin ** (1 / 2.4) - 0.055
+            table.append(round(out_c * 255))
+    out = io.BytesIO()
+    Image.open(io.BytesIO(raw_png_bytes)).convert("RGB").point(table).save(out, format="PNG")
+    return out.getvalue()
 
 
 def restyle_ranger_albedo(raw_png_bytes, size=512, quality=90):
@@ -1413,7 +1435,7 @@ def main():
     ranger_col_tex = embed_tex(*restyle_ranger_albedo(ranger_base_raw, 512, 88), "Ranger_Starkeeper_Albedo")
     ranger_nrm_tex = embed_tex(*encode_image_bytes(ranger_norm_raw, 256, "PNG"), "Ranger_Normal")
     ranger_orm_tex = embed_tex(*encode_image_bytes(ranger_orm_raw, 256, "JPEG", 86), "Ranger_ORM")
-    skin_col_tex = embed_tex(*encode_image_bytes(skin_base_raw, 512, "JPEG", 88), "UBC_Face_Dark")
+    skin_col_tex = embed_tex(*encode_image_bytes(darken_skin(skin_base_raw), 512, "JPEG", 88), "UBC_Face_Dark")
     skin_nrm_tex = embed_tex(*encode_image_bytes(skin_norm_raw, 256, "PNG"), "UBC_Face_Normal")
     eye_col_tex = embed_tex(*eye_tex_pair, "UBC_Eye_Brown")
 

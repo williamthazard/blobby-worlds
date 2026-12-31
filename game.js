@@ -752,9 +752,11 @@ if (typeof Regions !== 'undefined' && Regions && typeof Regions.getElevationMod 
   }
   home = home || { x: 0, z: 0, h: heightAt(0, 0) };
 }
-P.x = home.x;
-P.y = home.h;
-P.z = home.z;
+// The ruins corner's start and wake spot (story 162). home stays: Gloom are counted from it.
+const RUINS_START = { x: 57, z: -8.6 };
+P.x = AT_RUINS_CORNER ? RUINS_START.x : home.x;
+P.z = AT_RUINS_CORNER ? RUINS_START.z : home.z;
+P.y = AT_RUINS_CORNER ? heightAt(P.x, P.z) : home.h;
 player.position.set(P.x, P.y, P.z);
 
 const wish = { mesh: Models.makeWish(), t: 0, species: WISH_SPECIES, phys: null };
@@ -1666,6 +1668,7 @@ function updateCombatVfx(dt) {
 
 const heartsHudEl = document.getElementById('heartsHud');
 const deathOverlayEl = document.getElementById('deathOverlay');
+if (AT_RUINS_CORNER) document.getElementById('deathLine').textContent = 'Wish guides you back to safety…';
 const aimReticleEl = document.getElementById('aimReticle');
 let aimPulseTimer = null;
 
@@ -1699,6 +1702,7 @@ function healPlayer(amount) {
 }
 
 function damagePlayer(amount, source = 'gloom', knockX = 0, knockZ = 0) {
+  if (isWalking()) return false; // a measured walk must reach its end (story 161)
   if (P.dead || amount <= 0) return false;
   if (source === 'gloom' && (P.invulnT > 0 || P.hurtInvulnT > 0)) return false;
 
@@ -1750,9 +1754,10 @@ function respawnPlayer() {
   P.vx = 0;
   P.vy = 0;
   P.vz = 0;
-  P.x = sanctuary.x;
-  P.z = sanctuary.z;
-  P.y = heightAt(sanctuary.x, sanctuary.z);
+  const wake = AT_RUINS_CORNER ? RUINS_START : sanctuary;
+  P.x = wake.x;
+  P.z = wake.z;
+  P.y = heightAt(wake.x, wake.z);
   player.position.set(P.x, P.y, P.z);
 
   const lost = Math.min(3, stars);
@@ -1800,7 +1805,7 @@ function respawnPlayer() {
   toast(
     followers.length > 0
       ? 'Wish guided you back to safety — your friends rallied to your side!'
-      : 'Wish guided you back to the Star Sanctuary.',
+      : AT_RUINS_CORNER ? 'Wish guided you back to safety.' : 'Wish guided you back to the Star Sanctuary.',
     3000
   );
 }
@@ -2866,6 +2871,7 @@ function addFollower(x, y, z, message, sp, givenName, statsOverride) {
       phys = Animals.createPhysicsState(x, spawnY, z, use);
     }
   }
+  if (typeof RuinsCorner !== 'undefined') RuinsCorner.shadeAnimal(mesh);
   scene.add(mesh);
   const baseHp = (stats && typeof stats.maxHp === 'number')
     ? stats.maxHp
@@ -2981,6 +2987,7 @@ function spawnWild() {
       phys = Animals.createPhysicsState(spot.x, spot.h, spot.z, sp);
     }
   }
+  if (typeof RuinsCorner !== 'undefined') RuinsCorner.shadeAnimal(mesh);
   scene.add(mesh);
   wild.push({
     mesh,
@@ -3485,7 +3492,8 @@ function updateTotem(dt, nowTime) {
   totemHintT -= dt;
   const d = Math.hypot(totem.x - P.x, totem.z - P.z);
   const dy = Math.abs((totem.y !== undefined ? totem.y : P.y) - P.y);
-  if (d < 3.0 && (!totem.underwater || dy < 4.5)) {
+  // At the ruins corner only the sky button moves the sky.
+  if (!AT_RUINS_CORNER && d < 3.0 && (!totem.underwater || dy < 4.5)) {
     if (stars >= totem.need) {
       lightTotem();
     } else if (totemHintT <= 0) {
@@ -3655,6 +3663,8 @@ const regionBannerTitleEl = document.getElementById('regionBannerTitle');
 const regionBannerSubEl = document.getElementById('regionBannerSub');
 const secretCountEl = document.getElementById('secretCount');
 const relicBadgeEl = document.getElementById('relicBadge');
+// The pill otherwise changes only on walking into another place.
+if (regionPillEl && currentRegion) regionPillEl.textContent = currentRegion.name;
 
 function showRegionBanner(reg) {
   if (!reg) return;
@@ -3855,7 +3865,7 @@ let questStage = 0;
 let quest = null;
 
 function makeQuest() {
-  const pattern = lit >= DAY_SKY_MAX_LIT
+  const pattern = lit >= DAY_SKY_MAX_LIT || AT_RUINS_CORNER // no totem can be lit at the corner
     ? ['stars', 'rescue', 'befriend', 'bop']
     : ['stars', 'rescue', 'befriend', 'bop', 'totem'];
   const kind = pattern[questStage % pattern.length];
@@ -4029,6 +4039,7 @@ function setPaused(next) {
     if (Flow.status.paused) Sound.pause(); else Sound.resume();
   }
   if (Flow.status.paused) {
+    if (timing) timing.skip = true; // the gap across a pause is no slow frame
     releasePointer();
     // Focus Resume so Space/Enter cannot re-trigger the Pause button that was just clicked.
     if (resumeBtnEl && resumeBtnEl.focus) resumeBtnEl.focus({ preventScroll: true });
@@ -4161,54 +4172,70 @@ function evalTouchJoy(dx, dy, maxR, wasSprinting, out = _joyOut) {
   return out;
 }
 
+// The stick has no fixed place: it appears under the thumb, low on the left, and goes when the thumb lifts.
+const STICK_ZONE = { width: 0.45, height: 0.6 }; // shares of the screen, from its lower left corner
 const touchJoyBase = document.getElementById('touchJoyBase');
 const touchJoyKnob = document.getElementById('touchJoyKnob');
-if (touchJoyBase && touchJoyKnob && typeof touchJoyBase.addEventListener === 'function') {
+/** Physics asks this about every new finger on the world; true when the stick takes it, so it turns no camera. */
+let takeStickTouch = () => false;
+if (touchJoyBase && touchJoyKnob && touchJoyBase.classList) {
   let joyTouchId = null;
-  let joyPid = null;
   let joyCx = 0;
   let joyCy = 0;
+  let joyHalf = 60;
   let joyMaxR = 50;
   let joySprinting = false;
   let lastJoyTouchEv = null;
-  let lastJoyPtrEv = null;
+
+  const placeJoy = () => {
+    touchJoyBase.style.left = `${(joyCx - joyHalf).toFixed(1)}px`;
+    touchJoyBase.style.top = `${(joyCy - joyHalf).toFixed(1)}px`;
+    touchJoyBase.style.bottom = 'auto';
+  };
 
   const updateJoyFromPoint = (clientX, clientY) => {
+    const dx = clientX - joyCx;
+    const dy = clientY - joyCy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > joyMaxR) { // the ring follows a long drag, so turning back answers at once
+      joyCx += dx * (1 - joyMaxR / dist);
+      joyCy += dy * (1 - joyMaxR / dist);
+      placeJoy();
+    }
     const res = evalTouchJoy(clientX - joyCx, clientY - joyCy, joyMaxR, joySprinting, _joyOut);
     joySprinting = res.sprinting;
     touchJoyKnob.style.transform = `translate3d(${res.ox.toFixed(1)}px, ${res.oy.toFixed(1)}px, 0)`;
-    if (touchJoyBase.classList) touchJoyBase.classList.toggle('sprinting', joySprinting);
-    if (typeof Physics.setTouchMove === 'function') {
-      Physics.setTouchMove(res.nx, res.ny, joySprinting);
-    }
+    touchJoyBase.classList.toggle('sprinting', joySprinting);
+    Physics.setTouchMove(res.nx, res.ny, joySprinting);
   };
 
   const resetJoy = () => {
+    if (joyTouchId === null) return;
     joyTouchId = null;
-    joyPid = null;
     joySprinting = false;
     touchJoyKnob.style.transform = 'translate3d(0px, 0px, 0)';
-    if (touchJoyBase.classList) {
-      touchJoyBase.classList.remove('active');
-      touchJoyBase.classList.remove('sprinting');
-    }
-    if (typeof Physics.setTouchMove === 'function') Physics.setTouchMove(0, 0, false);
+    touchJoyBase.classList.remove('active');
+    touchJoyBase.classList.remove('sprinting');
+    Physics.setTouchMove(0, 0, false);
   };
 
-  const measureJoyRect = () => {
-    const rect = typeof touchJoyBase.getBoundingClientRect === 'function'
-      ? touchJoyBase.getBoundingClientRect()
-      : { left: 0, top: 0, width: 120, height: 120 };
-    const rectW = rect && rect.width > 0 ? rect.width : 120;
-    const rectH = rect && rect.height > 0 ? rect.height : rectW;
-    joyCx = (rect ? rect.left : 0) + rectW * 0.5;
-    joyCy = (rect ? rect.top : 0) + rectH * 0.5;
-    joyMaxR = Math.max(36, rectW * 0.42);
+  takeStickTouch = (t, touches) => {
+    if (joyTouchId !== null && findTouchById(touches, joyTouchId)) return t.identifier === joyTouchId;
+    if (!document.body.classList.contains('touch-ui')) return false;
+    if (t.clientX > innerWidth * STICK_ZONE.width || t.clientY < innerHeight * (1 - STICK_ZONE.height)) return false;
+    joyTouchId = t.identifier;
+    joyHalf = (touchJoyBase.offsetWidth || 120) / 2;
+    joyMaxR = Math.max(36, joyHalf * 0.84);
+    joyCx = t.clientX;
+    joyCy = t.clientY;
+    placeJoy();
+    touchJoyBase.classList.add('active');
+    updateJoyFromPoint(t.clientX, t.clientY);
+    return true;
   };
 
   const onJoyTouchMove = e => {
-    if (!e || e === lastJoyTouchEv) return;
-    if (joyTouchId === null) return;
+    if (!e || e === lastJoyTouchEv || joyTouchId === null) return;
     const t = findTouchById(e.touches, joyTouchId) || findTouchById(e.changedTouches, joyTouchId);
     if (!t) return;
     lastJoyTouchEv = e;
@@ -4217,82 +4244,15 @@ if (touchJoyBase && touchJoyKnob && typeof touchJoyBase.addEventListener === 'fu
   };
 
   const onJoyTouchEnd = e => {
-    if (e && e === lastJoyTouchEv) return;
     if (joyTouchId === null) return;
-    if (e && e.changedTouches) {
-      if (!findTouchById(e.changedTouches, joyTouchId)) return;
-    } else if (e && e.touches && findTouchById(e.touches, joyTouchId)) {
-      return;
-    }
-    lastJoyTouchEv = e || null;
+    if (e && e.changedTouches && !findTouchById(e.changedTouches, joyTouchId)) return;
     resetJoy();
   };
-
-  touchJoyBase.addEventListener('touchstart', e => {
-    if (Flow.status.phase !== 'Playing') return;
-    if (typeof e.preventDefault === 'function') e.preventDefault();
-    if (typeof e.stopPropagation === 'function') e.stopPropagation();
-    if (joyTouchId !== null && (!e.touches || findTouchById(e.touches, joyTouchId))) return;
-    const t = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]);
-    if (!t) return;
-    measureJoyRect();
-    joyTouchId = t.identifier;
-    joyPid = null;
-    if (touchJoyBase.classList) touchJoyBase.classList.add('active');
-    updateJoyFromPoint(t.clientX, t.clientY);
-  }, { passive: false });
-  touchJoyBase.addEventListener('touchmove', onJoyTouchMove, { passive: false });
-  touchJoyBase.addEventListener('touchend', onJoyTouchEnd, { passive: false });
-  touchJoyBase.addEventListener('touchcancel', onJoyTouchEnd, { passive: false });
-  touchJoyBase.addEventListener('dblclick', e => {
-    if (e && typeof e.preventDefault === 'function') e.preventDefault();
-    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
-  });
 
   if (winTarget && typeof winTarget.addEventListener === 'function') {
     winTarget.addEventListener('touchmove', onJoyTouchMove, { passive: false });
     winTarget.addEventListener('touchend', onJoyTouchEnd, { passive: false });
     winTarget.addEventListener('touchcancel', onJoyTouchEnd, { passive: false });
-  }
-
-  // Non-touch pointer fallback for desktop mouse/pen testing (never conflicts with touch*)
-  const onJoyPointerMove = e => {
-    if (!e || e === lastJoyPtrEv || e.pointerType === 'touch') return;
-    if (joyPid === null) return;
-    if (e.pointerId !== undefined && e.pointerId !== joyPid) return;
-    lastJoyPtrEv = e;
-    if (typeof e.preventDefault === 'function') e.preventDefault();
-    updateJoyFromPoint(e.clientX, e.clientY);
-  };
-
-  const onJoyPointerUp = e => {
-    if (e && (e === lastJoyPtrEv || e.pointerType === 'touch')) return;
-    if (joyPid === null) return;
-    if (e && e.pointerId !== undefined && e.pointerId !== joyPid) return;
-    lastJoyPtrEv = e || null;
-    resetJoy();
-  };
-
-  touchJoyBase.addEventListener('pointerdown', e => {
-    if (Flow.status.phase !== 'Playing' || e.pointerType === 'touch') return;
-    if (joyTouchId !== null) return;
-    if (typeof e.preventDefault === 'function') e.preventDefault();
-    if (typeof e.stopPropagation === 'function') e.stopPropagation();
-    measureJoyRect();
-    joyPid = e.pointerId !== undefined ? e.pointerId : 0;
-    if (touchJoyBase.classList) touchJoyBase.classList.add('active');
-    updateJoyFromPoint(e.clientX, e.clientY);
-  });
-  touchJoyBase.addEventListener('pointermove', onJoyPointerMove);
-  touchJoyBase.addEventListener('pointerup', onJoyPointerUp);
-  touchJoyBase.addEventListener('pointercancel', onJoyPointerUp);
-  touchJoyBase.addEventListener('lostpointercapture', e => {
-    if (joyPid !== null) onJoyPointerUp(e);
-  });
-  if (winTarget && typeof winTarget.addEventListener === 'function') {
-    winTarget.addEventListener('pointermove', onJoyPointerMove);
-    winTarget.addEventListener('pointerup', onJoyPointerUp);
-    winTarget.addEventListener('pointercancel', onJoyPointerUp);
     winTarget.addEventListener('blur', resetJoy);
   }
 }
@@ -4370,22 +4330,25 @@ function bindTouchBtn(id, onDown, onUp) {
   }
 }
 
-bindTouchBtn('touchStrike', () => { if (!P.dead) meleeAttack(); });
-bindTouchBtn('touchStar', () => { if (!P.dead) shoot(); });
+const touchActs = () => !P.dead && !isWalking();
+bindTouchBtn('touchStrike', () => { if (touchActs()) meleeAttack(); });
+bindTouchBtn('touchStar', () => { if (touchActs()) shoot(); });
 bindTouchBtn(
   'touchJump',
-  () => { if (!P.dead && typeof Physics.setTouchJump === 'function') Physics.setTouchJump(true); },
+  () => { if (touchActs() && typeof Physics.setTouchJump === 'function') Physics.setTouchJump(true); },
   () => { if (typeof Physics.setTouchJump === 'function') Physics.setTouchJump(false); }
 );
-bindTouchBtn('touchRoll', () => { if (!P.dead) Physics.startRoll(true); });
-bindTouchBtn('touchLock', () => { if (!P.dead) Physics.toggleLockOn(); });
+bindTouchBtn('touchRoll', () => { if (touchActs()) Physics.startRoll(true); });
+bindTouchBtn('touchLock', () => { if (touchActs()) Physics.toggleLockOn(); });
 
 // Made on the first V press, not at boot: three.js draws object ids from Math.random, so creating it
 // at boot would shift the world's random spawns.
 let firstPersonLightStandIn = null;
 
 Physics.init(renderer.domElement, {
-  isStarted: () => Flow.status.phase === 'Playing' && !Flow.status.paused,
+  isStarted: () => Flow.status.phase === 'Playing' && !Flow.status.paused && !isWalking(),
+  getBounds: () => (typeof RuinsCorner !== 'undefined' ? RuinsCorner.bounds() : null),
+  onStickTouch: (t, touches) => takeStickTouch(t, touches),
   onShoot: shoot,
   onMelee: () => {
     // swallow only the click that really captured the mouse; a refused lock must not eat strikes
@@ -4414,6 +4377,12 @@ Physics.init(renderer.domElement, {
     else scene.add(firstPersonLightStandIn);
   },
 });
+
+// At the ruins corner he and the camera face the arch from the first picture.
+if (AT_RUINS_CORNER) {
+  P.facing = Math.atan2(50 - RUINS_START.x, -6 - RUINS_START.z);
+  Physics.setCamera(P.facing, Physics.camPitch, Physics.camDist);
+}
 
 renderHeartsUI();
 
@@ -4474,6 +4443,202 @@ function stepQualityDown() {
     toast(`Dropping to ${QUALITY_LABELS[applied] || applied} to keep the game smooth`, 3000);
   });
   return applied;
+}
+
+// ---------- Measure: how smooth 30 s of play is (story 161; test addresses only) ----------
+const TIMING_SEC = 30; // play time, so a slow computer walks as far as a fast one
+const FRAME_ON_TIME_MS = 34; // Quality profiles F1
+const WALK_SPOT_SPEED = 5.5; // m/s: slower than his 7.0 walk, so he keeps up with the spot
+const WALK_CAM_SMOOTH_M = 5.5; // the camera looks from this far behind the spot to this far ahead
+// A walk is { points: [[x, z], ...] as a loop, dist, pitch } for the camera.
+// It never turns straight back (the camera would flip round) and has no point twice in a row.
+const RUINS_WALK = {
+  points: [[RUINS_START.x, RUINS_START.z], [55.4, -10.4], [50, -6], [40.2, 6.3], [40.3, 9.7], [46.4, 12.9],
+    [52.6, 7.7], [55.5, 4.3], [58.9, 3.5], [66.7, 4.3], [69.9, -0.2], [66.5, -6.5], [61, -9.7]],
+  dist: 9, // at the usual 10.5 the camera is pushed in by a column or a tree
+  pitch: 0.05,
+};
+// The addresses that offer Measure, each with its walk; at #timing you play yourself.
+const TIMING_WALKS = { '#timing': null, '#ruins': RUINS_WALK, '#ruins-today': RUINS_WALK };
+const timingAddress = location.hash; // as opened: editing it later does not change what is on screen
+
+/**
+ * Running sums for a measurement; nothing grows with its length.
+ * Example: const tally = makeFrameTally(); addFrameToTally(tally, 16.7, 90, 40000);
+ */
+function makeFrameTally() {
+  return { frames: 0, onTime: 0, totalMs: 0, slowestMs: 0, calls: 0, triangles: 0 };
+}
+
+/**
+ * Adds one frame: its time in ms and the draw calls and triangles of its picture.
+ * Example: addFrameToTally(tally, 33.3, 120, 52000);
+ */
+function addFrameToTally(tally, ms, calls, triangles) {
+  tally.frames++;
+  if (ms <= FRAME_ON_TIME_MS) tally.onTime++;
+  tally.totalMs += ms;
+  tally.slowestMs = Math.max(tally.slowestMs, ms);
+  tally.calls = Math.max(tally.calls, calls);
+  tally.triangles = Math.max(tally.triangles, triangles);
+}
+
+/**
+ * The results. share is percent on time, one decimal, rounded down; it and average are null without frames.
+ * Example: const { share, average, slowest, calls, triangles } = readFrameTally(tally);
+ */
+function readFrameTally(tally) {
+  const { frames, onTime, totalMs, slowestMs, calls, triangles } = tally;
+  return {
+    share: frames ? Math.floor(1000 * onTime / frames) / 10 : null, // whole numbers first: 94.96 stays 94.9
+    average: frames ? totalMs / frames : null,
+    slowest: slowestMs,
+    calls,
+    triangles,
+  };
+}
+
+let timing = null; // the measurement under way
+let timingBtn = null;
+let timingPanel = null;
+const walkBehind = { x: 0, z: 0 };
+const walkAhead = { x: 0, z: 0 };
+
+function isWalking() {
+  return !!(timing && timing.walk);
+}
+
+function spotOnLoop(points, metres, out) {
+  const n = points.length;
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    total += Math.hypot(points[(i + 1) % n][0] - points[i][0], points[(i + 1) % n][1] - points[i][1]);
+  }
+  let left = ((metres % total) + total) % total;
+  for (let i = 0; i < n; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (left <= len || i === n - 1) {
+      out.x = a[0] + (b[0] - a[0]) * (left / len);
+      out.z = a[1] + (b[1] - a[1]) * (left / len);
+      break;
+    }
+    left -= len;
+  }
+  return out;
+}
+
+/** Turns the camera along the route and pushes the stick at the spot moving round it. */
+function steerWalk(walk, playedSec) {
+  const at = WALK_SPOT_SPEED * playedSec;
+  spotOnLoop(walk.points, at - WALK_CAM_SMOOTH_M, walkBehind);
+  spotOnLoop(walk.points, at + WALK_CAM_SMOOTH_M, walkAhead);
+  const yaw = Math.atan2(walkAhead.x - walkBehind.x, walkAhead.z - walkBehind.z);
+  Physics.setCamera(yaw, walk.pitch, walk.dist);
+  const spot = spotOnLoop(walk.points, at, walkAhead);
+  const dx = spot.x - P.x;
+  const dz = spot.z - P.z;
+  const ease = Math.max(1, Math.hypot(dx, dz)); // full stick beyond 1 m, easing off inside it
+  const wx = dx / ease;
+  const wz = dz / ease;
+  const s = Math.sin(yaw);
+  const c = Math.cos(yaw);
+  // the stick is relative to the camera: this undoes physics.js computeMoveInput
+  Physics.setTouchMove(-c * wx + s * wz, -(s * wx + c * wz), false);
+}
+
+function startTiming() {
+  if (timing || Flow.status.paused || Flow.status.phase !== 'Playing' || P.dead) return;
+  const walk = TIMING_WALKS[timingAddress];
+  timing = { walk, waiting: !!walk, skip: false, playedSec: 0, quality: getQuality(), tally: makeFrameTally() };
+  timingBtn.textContent = 'Measuring…';
+  timingPanel.textContent = '';
+  if (walk) {
+    steerWalk(walk, 0); // turns the camera first: placeHero puts it behind him
+    Physics.placeHero(walk.points[0][0], walk.points[0][1]);
+    P.facing = Physics.camYaw;
+  }
+}
+
+/** One picture of a measurement, before the hero moves: the last picture's time and counts go in. */
+function stepTiming(frameSec, dt) {
+  if (!timing.waiting) {
+    if (!timing.skip) {
+      const drawn = renderer.info.render;
+      addFrameToTally(timing.tally, frameSec * 1000, drawn.calls, drawn.triangles);
+    }
+    timing.playedSec += dt;
+    if (timing.playedSec >= TIMING_SEC - 1e-9) { // 600 steps of 0.05 add up to just under 30
+      finishTiming();
+      return;
+    }
+  }
+  timing.skip = false;
+  if (timing.walk) steerWalk(timing.walk, timing.playedSec);
+}
+
+function finishTiming() {
+  const { share, average, slowest, calls, triangles } = readFrameTally(timing.tally);
+  const name = (q) => QUALITY_LABELS[q].replace('Quality: ', '');
+  const now = getQuality();
+  const quality = now === timing.quality ? name(now) : `${name(timing.quality)} → ${name(now)}`;
+  // Files that came too late or broken leave today's corner, and its figures must not pass for the new look's (Story 165)
+  const oldLook = timingAddress === '#ruins' && (typeof RuinsCorner === 'undefined' || !RuinsCorner.bounds());
+  timingPanel.textContent = [
+    `${timingAddress} · ${quality}${oldLook ? ' · OLD LOOK, reload the page' : ''}`,
+    `On time: ${share.toFixed(1)}% of frames`,
+    `Frame: average ${average.toFixed(1)} ms, slowest ${slowest.toFixed(1)} ms`,
+    `Most in one picture: ${calls.toLocaleString('en-US')} draw calls, ${triangles.toLocaleString('en-US')} triangles`,
+  ].join('\n');
+  timingBtn.textContent = 'Measure';
+  if (timing.walk) Physics.setTouchMove(0, 0, false);
+  timing = null;
+}
+
+if (timingAddress in TIMING_WALKS) {
+  const bar = document.getElementById('topControls');
+  timingBtn = document.createElement('button');
+  timingBtn.id = 'timingBtn';
+  timingBtn.type = 'button';
+  timingBtn.className = 'hudBtn';
+  timingBtn.textContent = 'Measure';
+  timingBtn.addEventListener('click', () => {
+    timingBtn.blur(); // or Space and Enter press it again
+    startTiming();
+  });
+  timingPanel = document.createElement('div');
+  timingPanel.id = 'timingPanel';
+  timingPanel.setAttribute('role', 'status');
+  bar.appendChild(timingBtn);
+  bar.appendChild(timingPanel);
+}
+
+// A test address changes what was built at load, so going to or from one needs a fresh page.
+if (typeof addEventListener === 'function') {
+  addEventListener('hashchange', () => {
+    if (timingAddress in TIMING_WALKS || location.hash in TIMING_WALKS) location.reload();
+  });
+}
+
+// The ruins corner's sky button, in the Quality button's place: these addresses stay on Fast.
+if (AT_RUINS_CORNER && qualityBtn) {
+  let step = 0;
+  const skyText = () => `Test sky: ${step} of ${DAY_SKY_MAX_LIT}`;
+  const skyBtn = document.createElement('button');
+  skyBtn.id = 'testSkyBtn';
+  skyBtn.type = 'button';
+  skyBtn.className = 'hudBtn';
+  skyBtn.textContent = skyText();
+  skyBtn.addEventListener('click', () => {
+    skyBtn.blur(); // or Space and Enter press it again
+    if (timing) return;
+    step = (step + 1) % (DAY_SKY_MAX_LIT + 1);
+    setSkyProgress(step);
+    skyBtn.textContent = skyText();
+  });
+  qualityBtn.hidden = true;
+  qualityBtn.after(skyBtn);
 }
 
 // ---------- Boot warm (Game flow Rule 2, Booting; story 010) ----------
@@ -4563,8 +4728,22 @@ function stepBootWarm(frameSec) {
   try {
     if (w.phase === 'load') {
       if (!w.creatures) w.creatures = makeWarmCreatures();
+      // The ruins corner is swapped in here or never, so its new materials are compiled with the rest.
+      const corner = typeof RuinsCorner !== 'undefined' ? RuinsCorner : null;
+      if (corner && corner.pending()) {
+        corner.trySwap({ scene, landmarks: worldLandmarks, textures: Textures, rebuildChunks });
+      }
       const settled = propsLoaded && chunksIdle && !modelsLoading();
-      if (!settled && w.elapsed < BOOT_LOAD_TIMEOUT_S) return;
+      if ((!settled || (corner && corner.pending())) && w.elapsed < BOOT_LOAD_TIMEOUT_S) return;
+      if (corner) corner.giveUp(`the files were not there after ${BOOT_LOAD_TIMEOUT_S} s`);
+      // Now, so the changed materials are compiled with the rest. He goes first: Wish shares some of his.
+      if (corner) {
+        corner.shadeHero(player);
+        // Friends, wild animals, Wish and the ready-made creatures of the boot.
+        for (const o of scene.children) if (o.userData.animalRig) corner.shadeAnimal(o);
+        const parts = corner.patchParts();
+        if (parts && typeof SoftPatches !== 'undefined') SoftPatches.make({ scene, ...parts });
+      }
       if (!settled) console.error(`Boot warm: models still loading after ${BOOT_LOAD_TIMEOUT_S} s; warming what is built`);
       setupFirstSky();
       w.removeProps = buildWarmProps(P.x, P.y, P.z);
@@ -4611,6 +4790,7 @@ function loop(now) {
   const dt = Math.min(frameSec, 0.05);
   lastTime = now; // keeps ticking while paused, so resume has no dt jump
   if (Flow.status.paused) return; // nothing moves or renders; watchdog never sees the pause
+  if (timing) stepTiming(frameSec, dt); // here the counts are the last picture's, wherever it was drawn
   // Uncapped time: dt tops out at 0.05s (20 FPS), above the watchdog's threshold
   if (Flow.status.phase === 'Playing') perfWatchdog.tick(frameSec);
   if (Flow.status.phase !== 'Playing') {
@@ -4651,7 +4831,8 @@ function loop(now) {
   updateFootprints(dt, time);
   updateCombatVfx(dt);
   updateLockHUD();
-  updateChunks(P.x, P.z);
+  const building = updateChunks(P.x, P.z);
+  if (timing && !building) timing.waiting = false; // the 30 s start on built ground
   const fallbackReg = (!currentRegion || !currentRegion.id) && typeof Regions !== 'undefined' && Regions && typeof Regions.regionAt === 'function'
     ? Regions.regionAt(P.x, P.z)
     : null;
@@ -4687,9 +4868,57 @@ function loop(now) {
     player.userData.staffLight.intensity = Math.max(0.18, 1.55 * lanternScale + Math.sin(time * 3.4) * 0.08);
   }
 
+  drawPatches(dt);
   renderer.render(scene, camera);
 }
 requestAnimationFrame(loop);
+
+// ---------- soft patches (story 168) ----------
+// Half-widths in metres. Gloom and animals are measured by their own shape, once each, inside these limits.
+const PATCH_HERO_M = 0.48;
+const PATCH_WISH_M = 0.3;
+const PATCH_COCOON_M = 0.5;
+const PATCH_GLOOM_M = [0.35, 1.3];
+const PATCH_ANIMAL_M = [0.3, 0.8];
+const PATCH_WISH_UNDER_M = 0.3; // Wish floats: its lowest part is this far below its middle
+const PATCH_WISH_STRENGTH = 0.85; // and its patch is a little weaker
+const PATCH_WISH_REACH_M = 1; // it bobs in and out of low stones: less, and its patch blinks between top and ground
+const patchWidths = new WeakMap();
+
+function patchRadius(mesh, limits) {
+  const least = limits[0], most = limits[1];
+  let half = patchWidths.get(mesh);
+  if (half === undefined) {
+    const rig = mesh.userData.animalRig || mesh.userData.enemyRig;
+    if (rig && !rig.ready && !rig.failed) return least; // its model isn't there to measure yet
+    half = SoftPatches.halfWidth(mesh);
+    patchWidths.set(mesh, half);
+  }
+  return Math.min(most, Math.max(least, half * mesh.scale.x));
+}
+
+function patchUnder(list, limits) {
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i].mesh;
+    if (m.visible) SoftPatches.add(m.position.x, m.position.y, m.position.z, patchRadius(m, limits), 1, m);
+  }
+}
+
+/** This picture's patches, `dt` seconds after the last. When there are more bodies than patches, the last added go without. */
+function drawPatches(dt) {
+  if (typeof SoftPatches === 'undefined' || !SoftPatches.begin(camera, sun, dt)) return;
+  if (player.visible) SoftPatches.add(P.x, P.y, P.z, PATCH_HERO_M, 1, player);
+  const w = wish.mesh;
+  if (w.visible) SoftPatches.add(w.position.x, w.position.y - PATCH_WISH_UNDER_M, w.position.z, PATCH_WISH_M, PATCH_WISH_STRENGTH, w, PATCH_WISH_REACH_M);
+  patchUnder(glooms, PATCH_GLOOM_M);
+  patchUnder(wild, PATCH_ANIMAL_M);
+  for (let i = 0; i < cocoons.length; i++) {
+    const m = cocoons[i].mesh;
+    if (m.visible) SoftPatches.add(m.position.x, m.position.y, m.position.z, PATCH_COCOON_M, 1, m);
+  }
+  patchUnder(followers, PATCH_ANIMAL_M);
+  SoftPatches.end();
+}
 
 const playBtn = document.getElementById('playBtn');
 if (playBtn) {
@@ -4794,6 +5023,10 @@ const debugHandle = {
   isPaused: () => Flow.status.paused,
   setPaused,
   aquaticCritters,
+  timingWalks: TIMING_WALKS,
+  makeFrameTally,
+  addFrameToTally,
+  readFrameTally,
   worldLandmarks: typeof worldLandmarks !== 'undefined' ? worldLandmarks : null,
 };
 if (typeof window !== 'undefined') window.__GAME_DEBUG__ = debugHandle;
