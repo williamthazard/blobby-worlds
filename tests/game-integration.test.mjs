@@ -1068,6 +1068,7 @@ test('index.html fixes typo, loads scripts in exact order, and includes upgraded
 
   const scripts = [...html.matchAll(/<script\s+src="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(scripts, [
+    'home.js', // before the others: it puts the window's size right
     'vendor/three.min.js',
     'vendor/GLTFLoader.js',
     'vendor/SkeletonUtils.js',
